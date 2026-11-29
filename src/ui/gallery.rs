@@ -178,6 +178,7 @@ impl Gallery {
         schedule.form.repeat = true;
         schedule.form.unit = RepeatUnit::Weeks;
         schedule.form.weekdays = [true, false, true, false, true, false, false];
+        schedule.form.sync_weekdays();
         Self {
             section: Section::Actions,
             preview: false,
@@ -391,7 +392,9 @@ impl Gallery {
                 caption(&mut cols[0], "Repeat Interval");
                 repeat_frequency(&mut cols[0], &mut form.interval, &mut form.unit);
                 caption(&mut cols[1], "Occurrence Count");
-                cols[1].horizontal(|ui| occurrence_count_field(ui, &mut form.count));
+                cols[1].horizontal(|ui| {
+                    occurrence_count_field(ui, &mut form.count, Some(&mut form.after_weeks))
+                });
             });
         });
     }

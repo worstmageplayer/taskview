@@ -466,14 +466,33 @@ pub(super) fn date_offset_field(ui: &mut Ui, days: &mut u32, repeat: bool) -> bo
     .inner
 }
 
-pub(super) fn occurrence_count_field(ui: &mut Ui, count: &mut u32) {
+pub(super) fn occurrence_count_field(ui: &mut Ui, count: &mut u32, after_weeks: Option<&mut bool>) {
     let response = number_field(ui, count, 1..=u32::MAX);
-    let label = ui.label(if *count == 1 {
-        "Task Total"
-    } else {
-        "Tasks Total"
-    });
-    response.labelled_by(label.id);
+    match after_weeks {
+        Some(weeks) => {
+            let text = if *weeks {
+                if *count == 1 { "Week" } else { "Weeks" }
+            } else if *count == 1 {
+                "Task Total"
+            } else {
+                "Tasks Total"
+            };
+            let toggle = action(ui, text, ButtonKind::Secondary)
+                .on_hover_text("Click to switch between tasks total and weeks");
+            if toggle.clicked() {
+                *weeks = !*weeks;
+            }
+            response.labelled_by(toggle.id);
+        }
+        None => {
+            let label = ui.label(if *count == 1 {
+                "Task Total"
+            } else {
+                "Tasks Total"
+            });
+            response.labelled_by(label.id);
+        }
+    }
 }
 
 fn integer_input(value: DragValue<'_>) -> impl Widget + '_ {

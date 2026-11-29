@@ -77,6 +77,7 @@ pub enum Frequency {
 pub enum Ending {
     Never,
     Count(u32),
+    Weeks(u32),
     Until(Date),
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -90,13 +91,21 @@ impl Rule {
         if self.interval == 0 {
             return Err("Repeat interval must be at least 1.".into());
         }
-        if let Frequency::Weeks { weekdays } = &self.frequency
-            && (weekdays.is_empty() || weekdays.iter().any(|d| *d > 6))
-        {
-            return Err("Select at least one weekday.".into());
+        if let Frequency::Weeks { weekdays } = &self.frequency {
+            if weekdays.is_empty() || weekdays.iter().any(|d| *d > 6) {
+                return Err("Select at least one weekday.".into());
+            }
+            let dow = start.weekday().num_days_from_monday();
+            if !weekdays.contains(&dow) {
+                return Err("Weekly schedules must include the start date's weekday.".into());
+            }
         }
         match self.ending {
             Ending::Count(0) => return Err("Occurrence count must be at least 1.".into()),
+            Ending::Weeks(0) => return Err("Week count must be at least 1.".into()),
+            Ending::Weeks(_) if !matches!(self.frequency, Frequency::Weeks { .. }) => {
+                return Err("Week-based endings require a weekly schedule.".into());
+            }
             Ending::Until(end) if end < start => {
                 return Err("The end date must be on or after the start date.".into());
             }
@@ -107,9 +116,32 @@ impl Rule {
         }
         Ok(())
     }
+
+    pub fn remaining_ending(&self, start: Date, index: u32) -> Ending {
+        match (&self.frequency, &self.ending) {
+            (_, Ending::Count(n)) => Ending::Count(n.saturating_sub(index).max(1)),
+            (Frequency::Weeks { weekdays }, Ending::Weeks(w)) if !weekdays.is_empty() => {
+                let dow = start.weekday().num_days_from_monday();
+                let first_len = weekdays.range(dow..).count() as u32;
+                let elapsed_weeks = if index < first_len {
+                    0
+                } else {
+                    (index - first_len) / weekdays.len() as u32 + 1
+                };
+                Ending::Weeks(w.saturating_sub(elapsed_weeks).max(1))
+            }
+            (_, ending) => ending.clone(),
+        }
+    }
+
     // Calculate an ordinal directly: no scan across intervening calendar days.
     pub fn at(&self, start: Date, index: u32) -> Option<Date> {
-        if self.interval == 0 || matches!(self.ending, Ending::Count(n) if index >= n) {
+        if self.interval == 0
+            || matches!(self.ending, Ending::Count(n) if index >= n)
+            || matches!(self.ending, Ending::Weeks(0))
+            || (matches!(self.ending, Ending::Weeks(_))
+                && !matches!(self.frequency, Frequency::Weeks { .. }))
+        {
             return None;
         }
         let date = match &self.frequency {
@@ -137,15 +169,20 @@ impl Rule {
                 let dow = start.weekday().num_days_from_monday();
                 let first_start = days.partition_point(|&d| d < dow);
                 let first = &days[first_start..];
-                let offset = if (index as usize) < first.len() {
-                    i64::from(first[index as usize]) - i64::from(dow)
+                let (week_block, offset) = if (index as usize) < first.len() {
+                    (0u64, i64::from(first[index as usize]) - i64::from(dow))
                 } else {
                     let n = u64::from(index) - first.len() as u64;
                     let week = n / days.len() as u64 + 1;
                     let distance = week.checked_mul(u64::from(self.interval))?.checked_mul(7)?;
-                    i64::try_from(distance).ok()? + i64::from(days[n as usize % days.len()])
-                        - i64::from(dow)
+                    let offset = i64::try_from(distance).ok()?
+                        + i64::from(days[n as usize % days.len()])
+                        - i64::from(dow);
+                    (week, offset)
                 };
+                if matches!(self.ending, Ending::Weeks(w) if week_block >= u64::from(w)) {
+                    return None;
+                }
                 start.checked_add_signed(Duration::try_days(offset)?)?
             }
         };
@@ -157,6 +194,7 @@ impl Rule {
             Some(date)
         }
     }
+
     pub fn preview(&self, start: Date) -> Vec<Date> {
         (0..4).map_while(|i| self.at(start, i)).collect()
     }

@@ -87,6 +87,7 @@ pub(super) struct Form {
     pub(super) weekdays: [bool; 7],
     pub(super) ending: EndChoice,
     pub(super) count: u32,
+    pub(super) after_weeks: bool,
     pub(super) until: String,
 }
 
@@ -111,7 +112,27 @@ impl Form {
             }),
             ending: EndChoice::Never,
             count: 5,
+            after_weeks: false,
             until: today.to_string(),
+        }
+    }
+
+    pub(super) fn locked_weekday(&self) -> Option<usize> {
+        self.due_date()
+            .ok()
+            .flatten()
+            .map(|date| date.weekday().num_days_from_monday() as usize)
+    }
+
+    pub(super) fn sync_weekdays(&mut self) {
+        let Some(anchor) = self.locked_weekday() else {
+            return;
+        };
+        let selected_count = self.weekdays.iter().filter(|&&selected| selected).count();
+        if !self.repeat || selected_count <= 1 {
+            self.weekdays = std::array::from_fn(|n| n == anchor);
+        } else {
+            self.weekdays[anchor] = true;
         }
     }
 
@@ -132,15 +153,25 @@ impl Form {
         }
         match self.ending {
             EndChoice::Never => {}
-            EndChoice::Count => label.push_str(&format!(
-                " · {} {}",
-                self.count,
-                if self.count == 1 {
-                    "occurrence"
+            EndChoice::Count => {
+                if self.unit == RepeatUnit::Weeks && self.after_weeks {
+                    label.push_str(&format!(
+                        " · {} {}",
+                        self.count,
+                        if self.count == 1 { "week" } else { "weeks" }
+                    ));
                 } else {
-                    "occurrences"
+                    label.push_str(&format!(
+                        " · {} {}",
+                        self.count,
+                        if self.count == 1 {
+                            "occurrence"
+                        } else {
+                            "occurrences"
+                        }
+                    ));
                 }
-            )),
+            }
             EndChoice::Date => {
                 if let Ok(date) = parse_date(&self.until) {
                     label.push_str(&format!(" · until {}", date.format("%-d %b %Y")));
@@ -156,7 +187,11 @@ impl Form {
         until_input: &mut components::DateInput,
         today: Date,
     ) -> Vec<Date> {
+        let previous_unit = self.unit;
         components::repeat_frequency(ui, &mut self.interval, &mut self.unit);
+        if self.unit == RepeatUnit::Weeks && previous_unit != RepeatUnit::Weeks {
+            self.sync_weekdays();
+        }
         if self.unit == RepeatUnit::Weeks {
             self.weekly_controls(ui);
         }
@@ -164,7 +199,11 @@ impl Form {
             components::repeat_row_label(ui, "Ends");
             components::choice_menu(ui, "ending", &mut self.ending, EndChoice::OPTIONS, 128.0);
             if self.ending == EndChoice::Count {
-                components::occurrence_count_field(ui, &mut self.count);
+                components::occurrence_count_field(
+                    ui,
+                    &mut self.count,
+                    (self.unit == RepeatUnit::Weeks).then_some(&mut self.after_weeks),
+                );
             }
         });
         if self.ending == EndChoice::Date {
@@ -193,6 +232,10 @@ impl Form {
     }
 
     pub(super) fn weekly_controls(&mut self, ui: &mut Ui) {
+        let locked = self.locked_weekday();
+        if let Some(anchor) = locked {
+            self.weekdays[anchor] = true;
+        }
         Frame::new()
             .fill(RAIL)
             .corner_radius(CARD_RADIUS)
@@ -201,30 +244,65 @@ impl Form {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.spacing_mut().button_padding.x = 6.0;
-                    for (selected, name) in self.weekdays.iter_mut().zip(WEEKDAYS) {
-                        let fill = if *selected {
+                    for (index, (selected, name)) in
+                        self.weekdays.iter_mut().zip(WEEKDAYS).enumerate()
+                    {
+                        let is_locked = locked == Some(index);
+                        let is_selected = *selected || is_locked;
+                        let fill = if is_selected {
                             SELECTION
                         } else {
                             Color32::TRANSPARENT
                         };
-                        let day = components::surface(ui, fill, |ui| {
-                            ui.add_sized(
-                                [44.0, components::ACTION_HEIGHT],
-                                components::selection_button(*selected, name)
-                                    .fill(Color32::TRANSPARENT),
-                            )
-                        });
-                        if day.clicked() {
+                        let day = ui
+                            .scope(|ui| {
+                                if is_locked {
+                                    ui.visuals_mut().disabled_alpha = 1.0;
+                                }
+                                ui.add_enabled_ui(!is_locked, |ui| {
+                                    components::surface(ui, fill, |ui| {
+                                        ui.add_sized(
+                                            [44.0, components::ACTION_HEIGHT],
+                                            components::selection_button(is_selected, name)
+                                                .fill(Color32::TRANSPARENT),
+                                        )
+                                    })
+                                })
+                                .inner
+                            })
+                            .inner
+                            .on_disabled_hover_text(
+                                "Included automatically because the task starts on this day.",
+                            );
+                        if !is_locked && day.clicked() {
                             *selected = !*selected;
                         }
                     }
                 });
             });
+        let allow_weekdays = locked.is_none_or(|day| day < 5);
+        let allow_weekends = locked.is_none_or(|day| day >= 5);
         ui.horizontal(|ui| {
-            if components::action(ui, "Weekdays", components::ButtonKind::Secondary).clicked() {
+            let weekdays_btn = ui
+                .add_enabled_ui(allow_weekdays, |ui| {
+                    components::action(ui, "Weekdays", components::ButtonKind::Secondary)
+                })
+                .inner
+                .on_disabled_hover_text(
+                    "Change Starts On to a weekday (Mon–Fri) to use this preset.",
+                );
+            if weekdays_btn.clicked() {
                 self.weekdays = [true, true, true, true, true, false, false];
             }
-            if components::action(ui, "Weekends", components::ButtonKind::Secondary).clicked() {
+            let weekends_btn = ui
+                .add_enabled_ui(allow_weekends, |ui| {
+                    components::action(ui, "Weekends", components::ButtonKind::Secondary)
+                })
+                .inner
+                .on_disabled_hover_text(
+                    "Change Starts On to a weekend (Sat–Sun) to use this preset.",
+                );
+            if weekends_btn.clicked() {
                 self.weekdays = [false, false, false, false, false, true, true];
             }
         });
@@ -249,11 +327,13 @@ impl Form {
             }
             DateChoice::Date => {}
         }
+        self.sync_weekdays();
     }
 
     pub(super) fn set_rule(&mut self, rule: &Rule) {
         self.repeat = true;
         self.interval = rule.interval;
+        self.after_weeks = false;
         self.unit = match &rule.frequency {
             Frequency::Days => RepeatUnit::Days,
             Frequency::Weeks { weekdays } => {
@@ -268,11 +348,17 @@ impl Form {
                 self.ending = EndChoice::Count;
                 self.count = n;
             }
+            Ending::Weeks(w) => {
+                self.ending = EndChoice::Count;
+                self.count = w;
+                self.after_weeks = true;
+            }
             Ending::Until(d) => {
                 self.ending = EndChoice::Date;
                 self.until = d.to_string();
             }
         }
+        self.sync_weekdays();
     }
 
     fn due_date(&self) -> Result<Option<Date>> {
@@ -298,7 +384,13 @@ impl Form {
             interval: self.interval,
             ending: match self.ending {
                 EndChoice::Never => Ending::Never,
-                EndChoice::Count => Ending::Count(self.count),
+                EndChoice::Count => {
+                    if self.unit == RepeatUnit::Weeks && self.after_weeks {
+                        Ending::Weeks(self.count)
+                    } else {
+                        Ending::Count(self.count)
+                    }
+                }
                 EndChoice::Date => Ending::Until(parse_date(&self.until)?),
             },
         })
@@ -386,10 +478,9 @@ impl Editor {
         e.form.notes = task.notes.clone();
         e.form.priority = task.priority;
         if let Some(o) = &task.occurrence {
-            let mut rule = store.series[&o.series].rule.clone();
-            if let Ending::Count(n) = &mut rule.ending {
-                *n = n.saturating_sub(o.index).max(1);
-            }
+            let series = &store.series[&o.series];
+            let mut rule = series.rule.clone();
+            rule.ending = rule.remaining_ending(series.start, o.index);
             e.series_rule = Some(rule);
         }
         e.original = e.form.clone();
@@ -427,7 +518,10 @@ impl Editor {
             && self.form.interval == baseline.interval
             && (self.form.unit != RepeatUnit::Weeks || self.form.weekdays == baseline.weekdays)
             && self.form.ending == baseline.ending
-            && (self.form.ending != EndChoice::Count || self.form.count == baseline.count)
+            && (self.form.ending != EndChoice::Count
+                || (self.form.count == baseline.count
+                    && (self.form.unit != RepeatUnit::Weeks
+                        || self.form.after_weeks == baseline.after_weeks)))
             && (self.form.ending != EndChoice::Date || self.form.until == baseline.until))
     }
 
@@ -461,6 +555,7 @@ impl Editor {
                 }
                 self.due_input.show(ui, "due_date", today);
                 self.form.due = self.due_input.storage_text();
+                self.form.sync_weekdays();
             }
             DateChoice::Offset
                 if components::date_offset_field(ui, &mut self.form.in_days, self.form.repeat) =>
@@ -525,6 +620,7 @@ impl Editor {
                     self.form.interval = draft.interval;
                     self.form.ending = draft.ending;
                     self.form.count = draft.count;
+                    self.form.after_weeks = draft.after_weeks;
                     self.form.until = draft.until;
                 }
                 Some(components::RepeatAction::TurnOff) => self.form.repeat = false,
@@ -837,5 +933,166 @@ mod tests {
         let (close, command) = run(&mut editor, vec![ctrl_enter]);
         assert!(!close);
         assert!(matches!(command, Some(Command::Add(_))));
+    }
+
+    #[test]
+    fn weekly_weekdays_smart_swap_and_lock_starts_on_day() {
+        // 2026-11-24 is Tuesday (index 1); 2026-11-26 is Thursday (index 3).
+        let tue = Date::from_ymd_opt(2026, 11, 24).unwrap();
+        let thu = Date::from_ymd_opt(2026, 11, 26).unwrap();
+
+        // Changing due date before enabling repeat swaps the seeded weekday.
+        let mut form = Form::new(Some(tue), tue);
+        assert_eq!(
+            form.weekdays,
+            [false, true, false, false, false, false, false]
+        );
+        form.choose_date(DateChoice::Date, tue);
+        form.due = thu.to_string();
+        form.sync_weekdays();
+        assert_eq!(
+            form.weekdays,
+            [false, false, false, true, false, false, false]
+        );
+
+        // With repeat active and only one weekday selected, changing Starts On swaps it.
+        form.repeat = true;
+        form.unit = RepeatUnit::Weeks;
+        form.choose_date(DateChoice::Today, tue);
+        assert_eq!(
+            form.weekdays,
+            [false, true, false, false, false, false, false]
+        );
+
+        // With multiple weekdays selected, changing Starts On keeps old days and adds new day.
+        form.weekdays[4] = true; // Tue + Fri
+        form.in_days = 2; // Thu
+        form.choose_date(DateChoice::Offset, tue);
+        assert_eq!(
+            form.weekdays,
+            [false, true, false, true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn weekly_after_weeks_summary_draft_and_edit_remaining_weeks() {
+        // 2026-11-26 is Thursday (index 3).
+        let thu = Date::from_ymd_opt(2026, 11, 26).unwrap();
+        let mut form = Form::new(Some(thu), thu);
+        form.title = "Gym".into();
+        form.repeat = true;
+        form.unit = RepeatUnit::Weeks;
+        form.weekdays = [true, false, false, true, false, false, false]; // Mon, Thu
+        form.ending = EndChoice::Count;
+        form.count = 3;
+        form.after_weeks = true;
+
+        assert_eq!(form.schedule_summary(), "Mon, Thu · 3 weeks");
+        let draft = form.draft(true).unwrap();
+        assert_eq!(draft.rule.as_ref().unwrap().ending, Ending::Weeks(3));
+
+        // Verify Editor::edit computes remaining weeks when editing a later occurrence.
+        let mut store = Store::default();
+        store.add(&draft).unwrap();
+        store
+            .ensure(Date::from_ymd_opt(2026, 12, 31).unwrap())
+            .unwrap();
+        let mut occs: Vec<_> = store.tasks.values().collect();
+        occs.sort_by_key(|t| t.occurrence.as_ref().unwrap().index);
+        // Week 0: Thu Nov 26 (idx 0); Week 1: Mon Nov 30 (idx 1), Thu Dec 3 (idx 2);
+        // Week 2: Mon Dec 7 (idx 3), Thu Dec 10 (idx 4).
+        assert_eq!(occs.len(), 5);
+
+        let mut editor = Editor::edit(occs[1].id, &store, thu);
+        editor.future = true;
+        editor.form.set_rule(editor.series_rule.as_ref().unwrap());
+        assert!(editor.form.after_weeks);
+        assert_eq!(editor.form.count, 2);
+        assert!(!editor.changed());
+    }
+
+    #[test]
+    fn weekly_controls_lock_start_weekday_and_disable_conflicting_preset() {
+        let ctx = Context::default();
+        components::configure(&ctx);
+        // 2026-11-24 is Tuesday (weekday); 2026-11-28 is Saturday (weekend).
+        let tue = Date::from_ymd_opt(2026, 11, 24).unwrap();
+        let sat = Date::from_ymd_opt(2026, 11, 28).unwrap();
+
+        let mut form = Form::new(Some(tue), tue);
+        form.repeat = true;
+        form.unit = RepeatUnit::Weeks;
+        form.weekdays = [false, true, false, false, false, false, false];
+
+        let render = |form: &mut Form, events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    form.weekly_controls(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let label_pos = |output: &FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing label {label}"))
+        };
+        let click = |form: &mut Form, pos: Pos2| {
+            render(form, vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                render(
+                    form,
+                    vec![Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+
+        let out = render(&mut form, vec![]);
+        // Clicking locked Tue must not uncheck it.
+        click(&mut form, label_pos(&out, "Tue"));
+        assert!(form.weekdays[1]);
+        // Clicking disabled Weekends must not change weekdays.
+        click(&mut form, label_pos(&out, "Weekends"));
+        assert_eq!(
+            form.weekdays,
+            [false, true, false, false, false, false, false]
+        );
+        // Clicking enabled Weekdays selects Mon–Fri.
+        click(&mut form, label_pos(&out, "Weekdays"));
+        assert_eq!(form.weekdays, [true, true, true, true, true, false, false]);
+
+        // On a Saturday start, Weekdays is disabled and Weekends works.
+        form.choose_date(DateChoice::Date, sat);
+        form.due = sat.to_string();
+        form.weekdays = [false, false, false, false, false, true, false];
+        let out = render(&mut form, vec![]);
+        click(&mut form, label_pos(&out, "Weekdays"));
+        assert_eq!(
+            form.weekdays,
+            [false, false, false, false, false, true, false]
+        );
+        click(&mut form, label_pos(&out, "Weekends"));
+        assert_eq!(
+            form.weekdays,
+            [false, false, false, false, false, true, true]
+        );
     }
 }

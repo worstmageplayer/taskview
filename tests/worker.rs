@@ -273,7 +273,7 @@ fn replacement_preserves_completion_on_first_matching_weekday_beyond_horizon() {
                         interval: 1,
                         ending: Ending::Count(3),
                     }),
-                    ..draft("Completed", Some("2030-01-01".parse().unwrap()))
+                    ..draft("Completed", Some("2030-01-04".parse().unwrap()))
                 },
                 recurring,
             ),

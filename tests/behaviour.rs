@@ -320,3 +320,72 @@ fn exhausted_or_zero_next_id_is_rejected_without_mutation() {
     assert!(store.ensure_next(date("2026-01-31")).is_err());
     assert_eq!(store, snapshot);
 }
+
+#[test]
+fn weekly_validation_requires_start_weekday_and_valid_week_endings() {
+    // 2026-11-18 is Wednesday (dow 2).
+    let wed = date("2026-11-18");
+    let missing_start = Rule {
+        frequency: Frequency::Weeks {
+            weekdays: BTreeSet::from([0, 4]),
+        },
+        interval: 1,
+        ending: Ending::Never,
+    };
+    assert!(missing_start.validate(wed).is_err());
+
+    let includes_start = Rule {
+        frequency: Frequency::Weeks {
+            weekdays: BTreeSet::from([0, 2, 4]),
+        },
+        interval: 1,
+        ending: Ending::Weeks(0),
+    };
+    assert!(includes_start.validate(wed).is_err());
+
+    let daily_with_weeks = Rule {
+        frequency: Frequency::Days,
+        interval: 1,
+        ending: Ending::Weeks(2),
+    };
+    assert!(daily_with_weeks.validate(wed).is_err());
+
+    let monthly_with_weeks = Rule {
+        frequency: Frequency::Months,
+        interval: 1,
+        ending: Ending::Weeks(2),
+    };
+    assert!(monthly_with_weeks.validate(wed).is_err());
+}
+
+#[test]
+fn weekly_ending_in_weeks_uses_monday_sunday_blocks() {
+    // 2026-11-26 is Thursday (dow 3); Mon=0, Thu=3.
+    let thu = date("2026-11-26");
+    let every_week = Rule {
+        frequency: Frequency::Weeks {
+            weekdays: BTreeSet::from([0, 3]),
+        },
+        interval: 1,
+        ending: Ending::Weeks(2),
+    };
+    every_week.validate(thu).unwrap();
+    // Week 1 (partial): Thu Nov 26. Week 2: Mon Nov 30, Thu Dec 3.
+    assert_eq!(
+        every_week.preview(thu),
+        ["2026-11-26", "2026-11-30", "2026-12-03"].map(date)
+    );
+    assert_eq!(every_week.at(thu, 3), None);
+
+    // Every 2 weeks for 2 scheduled week blocks: Week 0 (Thu Nov 26), Week 2 (Mon Dec 7, Thu Dec 10).
+    let biweekly = Rule {
+        interval: 2,
+        ..every_week
+    };
+    biweekly.validate(thu).unwrap();
+    assert_eq!(
+        biweekly.preview(thu),
+        ["2026-11-26", "2026-12-07", "2026-12-10"].map(date)
+    );
+    assert_eq!(biweekly.at(thu, 3), None);
+}
