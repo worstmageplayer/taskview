@@ -1,0 +1,907 @@
+use crate::{
+    model::*,
+    persistence::{SaveOutcome, TaskFile},
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
+};
+
+#[derive(Clone)]
+pub struct Snapshot {
+    pub store: Store,
+    pub index: Index,
+}
+impl Snapshot {
+    pub fn new(store: Store, today: Date) -> Self {
+        let index = Index::new(&store, today);
+        Self { store, index }
+    }
+}
+pub enum Command {
+    Add(Draft),
+    Edit(Id, Draft, bool),
+    Remove(Id, bool),
+    UndoRemove,
+    UndoMove(u64),
+    ForgetMove(u64),
+    Toggle(Id),
+    Ensure(Date, Date),
+}
+pub struct Reply {
+    pub snapshot: std::result::Result<Arc<Snapshot>, String>,
+    pub mutation: bool,
+    pub toggle: Option<Id>,
+    pub warning: Option<String>,
+    pub preview: bool,
+    pub can_undo: bool,
+    pub saved_change: Option<SavedChange>,
+}
+
+pub enum SavedChange {
+    Added(Id),
+    Moved {
+        token: u64,
+        title: String,
+        due: Option<Date>,
+    },
+}
+
+#[derive(Clone)]
+struct Deletion {
+    tasks: Vec<Task>,
+    schedule: Option<(Id, Option<u32>)>,
+}
+
+struct SavedMove {
+    token: u64,
+    change: MoveUndo,
+    deletion_before: Option<Arc<Deletion>>,
+    deletion_after: Option<Arc<Deletion>>,
+}
+
+enum MoveUndo {
+    Date {
+        before: Task,
+        after: Task,
+    },
+    Schedule {
+        tasks: Vec<(Id, Option<Task>, Option<Task>)>,
+        previous_stop: Option<(Id, Option<u32>, u32)>,
+        selected: Id,
+        replacement: Id,
+    },
+}
+
+impl MoveUndo {
+    fn between(before: &Store, after: &Store, id: Id, replacement: Option<Id>) -> Self {
+        let original = &before.tasks[&id];
+        let Some(replacement) = replacement else {
+            return Self::Date {
+                before: original.clone(),
+                after: after.tasks[&id].clone(),
+            };
+        };
+        let previous_stop = original.occurrence.as_ref().map(|occurrence| {
+            let series = &before.series[&occurrence.series];
+            (
+                series.id,
+                series.stopped_before,
+                series
+                    .stopped_before
+                    .unwrap_or(u32::MAX)
+                    .min(occurrence.index),
+            )
+        });
+        let mut tasks: Vec<_> = before
+            .tasks
+            .iter()
+            .filter_map(|(&id, task)| {
+                let edited = after.tasks.get(&id);
+                (Some(task) != edited).then(|| (id, Some(task.clone()), edited.cloned()))
+            })
+            .collect();
+        tasks.extend(
+            after
+                .tasks
+                .range(replacement..)
+                .filter(|&(&id, task)| id == replacement || Self::in_series(task, replacement))
+                .map(|(&id, task)| (id, None, Some(task.clone()))),
+        );
+        Self::Schedule {
+            tasks,
+            previous_stop,
+            selected: id,
+            replacement,
+        }
+    }
+
+    fn in_series(task: &Task, series: Id) -> bool {
+        task.occurrence.as_ref().is_some_and(|o| o.series == series)
+    }
+
+    fn same_except_done(a: &Task, b: &Task) -> bool {
+        a.id == b.id
+            && a.title == b.title
+            && a.notes == b.notes
+            && a.due == b.due
+            && a.priority == b.priority
+            && a.occurrence == b.occurrence
+    }
+
+    fn restore(&self, store: &mut Store, through: Date, deletion: Option<&Deletion>) -> Result<()> {
+        let conflict =
+            || "The move can no longer be undone because the task or schedule changed.".to_owned();
+        match self {
+            Self::Date { before, after } => {
+                let task = store.tasks.get_mut(&before.id).ok_or_else(conflict)?;
+                if task.due != after.due || task.occurrence != after.occurrence {
+                    return Err(conflict());
+                }
+                let date_only = task.title == before.title
+                    && task.notes == before.notes
+                    && task.priority == before.priority;
+                task.due = before.due;
+                if date_only {
+                    task.occurrence.clone_from(&before.occurrence);
+                }
+            }
+            Self::Schedule {
+                tasks,
+                previous_stop,
+                selected,
+                replacement,
+            } => {
+                if deletion.is_some_and(|entry| {
+                    entry
+                        .tasks
+                        .iter()
+                        .any(|task| task.id == *replacement || Self::in_series(task, *replacement))
+                }) {
+                    return Err(conflict());
+                }
+                let mut selected_done = None;
+                for (id, before, after) in tasks {
+                    let current = store.tasks.get(id);
+                    match (current, after) {
+                        (Some(current), Some(after)) => {
+                            if !Self::same_except_done(current, after) {
+                                return Err(conflict());
+                            }
+                        }
+                        (None, None) => {}
+                        _ => return Err(conflict()),
+                    }
+                    if before.is_none() {
+                        let task = current.ok_or_else(conflict)?;
+                        if *id == *replacement
+                            || task.occurrence.as_ref().is_some_and(|o| o.index == 0)
+                        {
+                            selected_done = Some(task.done);
+                        } else if task.done {
+                            return Err(conflict());
+                        }
+                    }
+                }
+                if let Some((id, previous, expected)) = previous_stop {
+                    let series = store.series.get_mut(id).ok_or_else(conflict)?;
+                    if series.stopped_before != Some(*expected) {
+                        return Err(conflict());
+                    }
+                    series.stopped_before = *previous;
+                }
+                let replacement_is_series = store.series.remove(replacement);
+                if let Some(series) = replacement_is_series {
+                    if series.stopped_before.is_some() {
+                        return Err(conflict());
+                    }
+                    let mut dependent_change = false;
+                    store.tasks.retain(|id, task| {
+                        if !Self::in_series(task, *replacement)
+                            || tasks.binary_search_by_key(id, |entry| entry.0).is_ok()
+                        {
+                            return true;
+                        }
+                        dependent_change |=
+                            task.done || task.occurrence.as_ref().is_some_and(|o| o.modified);
+                        false
+                    });
+                    if dependent_change {
+                        return Err(conflict());
+                    }
+                }
+                for (id, before, _) in tasks {
+                    if let Some(before) = before {
+                        let mut task = before.clone();
+                        if let Some(current) = store.tasks.get(id) {
+                            task.done = current.done;
+                        } else if id == selected {
+                            task.done = selected_done.unwrap_or(task.done);
+                        }
+                        store.tasks.insert(*id, task);
+                    } else {
+                        store.tasks.remove(id);
+                    }
+                }
+                store.ensure(through)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Deletion {
+    fn between(before: &Store, after: &Store, id: Id, future: bool) -> Self {
+        let schedule = if future {
+            before.tasks[&id].occurrence.as_ref().map(|occurrence| {
+                let series = &before.series[&occurrence.series];
+                (series.id, series.stopped_before)
+            })
+        } else {
+            None
+        };
+        let tasks = if schedule.is_some() {
+            before
+                .tasks
+                .iter()
+                .filter(|(id, _)| !after.tasks.contains_key(id))
+                .map(|(_, task)| task.clone())
+                .collect()
+        } else {
+            vec![before.tasks[&id].clone()]
+        };
+        Self { tasks, schedule }
+    }
+
+    fn restore(&self, store: &mut Store) {
+        if let Some((id, stopped_before)) = self.schedule
+            && let Some(series) = store.series.get_mut(&id)
+        {
+            series.stopped_before = stopped_before;
+        }
+        store
+            .tasks
+            .extend(self.tasks.iter().map(|task| (task.id, task.clone())));
+    }
+
+    fn preserve_later_edit(&mut self, occurrence: &Occurrence) {
+        if let Some((id, stop)) = &mut self.schedule
+            && *id == occurrence.series
+        {
+            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+        }
+        self.tasks.retain(|task| {
+            task.done
+                || task.occurrence.as_ref().is_none_or(|deleted| {
+                    deleted.modified
+                        || deleted.series != occurrence.series
+                        || deleted.index < occurrence.index
+                })
+        });
+    }
+}
+pub struct Worker {
+    pub send: mpsc::Sender<Command>,
+    pub receive: mpsc::Receiver<Reply>,
+}
+impl Worker {
+    pub fn start(path: PathBuf, today: Date, wake: eframe::egui::Context) -> Self {
+        Self::start_with_save(path, today, wake, false, TaskFile::save)
+    }
+
+    pub(crate) fn start_optimistic(
+        path: PathBuf,
+        today: Date,
+        wake: eframe::egui::Context,
+    ) -> Self {
+        Self::start_with_save(path, today, wake, true, TaskFile::save)
+    }
+
+    fn start_with_save(
+        path: PathBuf,
+        today: Date,
+        wake: eframe::egui::Context,
+        optimistic: bool,
+        save: impl FnMut(&TaskFile, &Store) -> Result<SaveOutcome> + Send + 'static,
+    ) -> Self {
+        Self::start_with_storage(today, wake, optimistic, move || TaskFile::open(&path), save)
+    }
+
+    pub(crate) fn start_sample(store: Store, today: Date, wake: eframe::egui::Context) -> Self {
+        Self::start_with_storage(
+            today,
+            wake,
+            true,
+            move || Ok(((), store)),
+            |_, _| Ok(SaveOutcome { warning: None }),
+        )
+    }
+
+    fn start_with_storage<S>(
+        today: Date,
+        wake: eframe::egui::Context,
+        optimistic: bool,
+        open: impl FnOnce() -> Result<(S, Store)> + Send + 'static,
+        mut save: impl FnMut(&S, &Store) -> Result<SaveOutcome> + Send + 'static,
+    ) -> Self {
+        let (send, commands) = mpsc::channel();
+        let (replies, receive) = mpsc::channel();
+        thread::spawn(move || {
+            let opened = open().and_then(|(file, mut store)| {
+                let generated = store.ensure(horizon(today))?;
+                let warning = if store.ensure_next(today)? || generated {
+                    save(&file, &store)?.warning
+                } else {
+                    None
+                };
+                Ok((file, store, warning))
+            });
+            let (file, store, mut warning) = match opened {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = replies.send(Reply {
+                        snapshot: Err(error),
+                        mutation: false,
+                        toggle: None,
+                        warning: None,
+                        preview: false,
+                        can_undo: false,
+                        saved_change: None,
+                    });
+                    wake.request_repaint();
+                    return;
+                }
+            };
+            // The worker and UI share the accepted immutable state. A mutation needs
+            // one candidate copy, which becomes published after file replacement.
+            // A post-commit durability warning must not roll that state back.
+            let mut current = Arc::new(Snapshot::new(store, today));
+            let _ = replies.send(Reply {
+                snapshot: Ok(current.clone()),
+                mutation: false,
+                toggle: None,
+                warning: warning.clone(),
+                preview: false,
+                can_undo: false,
+                saved_change: None,
+            });
+            wake.request_repaint();
+            let mut through = horizon(today);
+            let mut clock = today;
+            let mut deletion: Option<Arc<Deletion>> = None;
+            let mut move_sequence = 0;
+            let mut last_move: Option<SavedMove> = None;
+            while let Ok(command) = commands.recv() {
+                if let Command::ForgetMove(token) = command {
+                    if last_move.as_ref().is_some_and(|entry| entry.token == token) {
+                        last_move = None;
+                    }
+                    continue;
+                }
+                let mutation = !matches!(command, Command::Ensure(..));
+                let toggle = if let Command::Toggle(id) = &command {
+                    Some(*id)
+                } else {
+                    None
+                };
+                let (next_through, next_clock) = match &command {
+                    Command::Ensure(end, today) => (through.max(*end), *today),
+                    _ => (through, clock),
+                };
+                // Every accepted state already has its next upcoming occurrence.
+                // With the same date and no series to advance, reuse it verbatim.
+                if !mutation && next_clock == clock && !current.store.needs_ensure(next_through) {
+                    through = next_through;
+                    if replies
+                        .send(Reply {
+                            snapshot: Ok(current.clone()),
+                            mutation,
+                            toggle,
+                            warning: warning.clone(),
+                            preview: false,
+                            can_undo: deletion.is_some(),
+                            saved_change: None,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    wake.request_repaint();
+                    continue;
+                }
+                let mut candidate = current.store.clone();
+                let mut removed = None;
+                let mut later_edit = None;
+                let mut added = None;
+                let mut moved = None;
+                let mut saved_change = None;
+                let undo = matches!(&command, Command::UndoRemove);
+                let undo_move = matches!(&command, Command::UndoMove(_));
+                let snapshot = match command {
+                    Command::Add(d) => candidate.add(&d).and_then(|id| {
+                        if d.rule.is_some() {
+                            candidate.generate_new_series(id, through, false)?;
+                        }
+                        let first = d
+                            .rule
+                            .as_ref()
+                            .zip(d.due)
+                            .and_then(|(rule, due)| rule.at(due, 0));
+                        added = Some((id, first));
+                        Ok(())
+                    }),
+                    Command::Edit(id, d, future) => {
+                        if future {
+                            later_edit = current
+                                .store
+                                .tasks
+                                .get(&id)
+                                .and_then(|task| task.occurrence.clone());
+                        }
+                        candidate
+                            .edit_with_replacement(id, &d, future, through)
+                            .map(|replacement| {
+                                let due = if let (Some(_), Some(rule), Some(date)) =
+                                    (replacement, &d.rule, d.due)
+                                {
+                                    rule.at(date, 0)
+                                } else {
+                                    d.due
+                                };
+                                if current.store.tasks[&id].due != due {
+                                    moved = Some((id, replacement, d.title, due));
+                                }
+                            })
+                    }
+                    Command::Remove(id, future) => candidate.remove(id, future).map(|()| {
+                        removed = Some(Deletion::between(&current.store, &candidate, id, future));
+                    }),
+                    Command::UndoRemove => deletion
+                        .as_ref()
+                        .ok_or_else(|| "There is no deletion to undo.".to_owned())
+                        .map(|deleted| deleted.restore(&mut candidate)),
+                    Command::UndoMove(token) => last_move
+                        .as_ref()
+                        .filter(|entry| entry.token == token)
+                        .ok_or_else(|| "There is no move to undo.".to_owned())
+                        .and_then(|entry| {
+                            entry
+                                .change
+                                .restore(&mut candidate, through, deletion.as_deref())
+                        }),
+                    Command::ForgetMove(_) => Ok(()),
+                    Command::Toggle(id) => candidate.toggle(id),
+                    Command::Ensure(..) => candidate.ensure(next_through).map(|_| ()),
+                }
+                .and_then(|_| {
+                    // Completing a one-off cannot consume a series' upcoming occurrence.
+                    if toggle.is_none_or(|id| candidate.tasks[&id].occurrence.is_some()) {
+                        candidate.ensure_next(next_clock)?;
+                    }
+                    let changed = toggle.is_some() || candidate != current.store;
+                    let index = if let Some(id) = toggle
+                        && candidate.tasks.len() == current.store.tasks.len()
+                    {
+                        current.index.after_toggle(&candidate, id, next_clock)
+                    } else {
+                        Index::new(&candidate, next_clock)
+                    };
+                    let next = Arc::new(Snapshot {
+                        store: candidate,
+                        index,
+                    });
+                    if optimistic && mutation && toggle.is_none() && changed {
+                        let _ = replies.send(Reply {
+                            snapshot: Ok(next.clone()),
+                            mutation,
+                            toggle,
+                            warning: warning.clone(),
+                            preview: true,
+                            can_undo: removed.is_some() || !undo && deletion.is_some(),
+                            saved_change: None,
+                        });
+                        wake.request_repaint();
+                    }
+                    if changed {
+                        warning = save(&file, &next.store)?.warning;
+                    }
+                    let mut deletion_before_edit = None;
+                    if let Some(removed) = removed {
+                        deletion = Some(Arc::new(removed));
+                    } else if undo {
+                        deletion = None;
+                    } else if undo_move {
+                        if let Some(entry) = last_move.take()
+                            && let Some(after) = entry.deletion_after
+                            && deletion
+                                .as_ref()
+                                .is_some_and(|entry| Arc::ptr_eq(entry, &after))
+                        {
+                            deletion = entry.deletion_before;
+                        }
+                    } else if let (Some(deleted), Some(occurrence)) = (&mut deletion, later_edit) {
+                        if moved.is_some() {
+                            deletion_before_edit = Some(deleted.clone());
+                        }
+                        Arc::make_mut(deleted).preserve_later_edit(&occurrence);
+                    }
+                    if let Some((id, date)) = added {
+                        let id = date.map_or(Some(id), |date| {
+                            next.index
+                                .on(date)
+                                .iter()
+                                .copied()
+                                .find(|task| MoveUndo::in_series(&next.store.tasks[task], id))
+                        });
+                        saved_change = id.map(SavedChange::Added);
+                    }
+                    if let Some((id, replacement, title, due)) = moved {
+                        move_sequence += 1;
+                        last_move = Some(SavedMove {
+                            token: move_sequence,
+                            change: MoveUndo::between(&current.store, &next.store, id, replacement),
+                            deletion_after: deletion_before_edit
+                                .as_ref()
+                                .and_then(|_| deletion.clone()),
+                            deletion_before: deletion_before_edit,
+                        });
+                        saved_change = Some(SavedChange::Moved {
+                            token: move_sequence,
+                            title: title.trim().to_owned(),
+                            due,
+                        });
+                    }
+                    current = next;
+                    through = next_through;
+                    clock = next_clock;
+                    Ok(current.clone())
+                });
+                if replies
+                    .send(Reply {
+                        snapshot,
+                        mutation,
+                        toggle,
+                        warning: warning.clone(),
+                        preview: false,
+                        can_undo: deletion.is_some(),
+                        saved_change,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                wake.request_repaint();
+            }
+        });
+        Self { send, receive }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn draft(title: &str) -> Draft {
+        Draft {
+            title: title.into(),
+            notes: String::new(),
+            due: None,
+            priority: 5,
+            rule: None,
+        }
+    }
+    fn receive(worker: &Worker) -> Reply {
+        worker
+            .receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    }
+
+    #[test]
+    fn optimistic_snapshot_precedes_the_write_and_failed_state_is_never_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let (finish, waits) = mpsc::channel();
+        let worker = Worker::start_with_save(
+            path.clone(),
+            "2026-11-18".parse().unwrap(),
+            Default::default(),
+            true,
+            move |file, store| match waits.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(true) => file.save(store),
+                _ => Err("Write failed before replacement".into()),
+            },
+        );
+        let empty = receive(&worker).snapshot.unwrap();
+        worker
+            .send
+            .send(Command::Add(draft("Unsaved task")))
+            .unwrap();
+        let opening = receive(&worker);
+        assert!(opening.preview && !path.exists());
+        assert_eq!(opening.snapshot.unwrap().store.tasks.len(), 1);
+        finish.send(false).unwrap();
+        assert!(receive(&worker).snapshot.is_err());
+        assert!(!path.exists());
+        worker
+            .send
+            .send(Command::Add(draft("Retried task")))
+            .unwrap();
+        let preview = receive(&worker).snapshot.unwrap();
+        assert_eq!(
+            preview.store.tasks[&empty.store.next_id].title,
+            "Retried task"
+        );
+        finish.send(true).unwrap();
+        let committed = receive(&worker);
+        assert!(
+            matches!(committed.saved_change, Some(SavedChange::Added(id)) if id == empty.store.next_id)
+        );
+        assert!(!committed.preview && Arc::ptr_eq(&preview, &committed.snapshot.unwrap()));
+    }
+
+    #[test]
+    fn undo_recurring_move_restores_the_schedule_and_preserves_other_saved_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let today = "2026-11-18".parse().unwrap();
+        let mut fail_undo = false;
+        let worker = Worker::start_with_save(
+            dir.path().join("tasks.json"),
+            today,
+            Default::default(),
+            false,
+            move |file, store| {
+                if store.series.len() == 1
+                    && !fail_undo
+                    && store
+                        .tasks
+                        .values()
+                        .any(|task| task.title == "Unrelated task")
+                {
+                    fail_undo = true;
+                    return Err("Undo write failed before replacement".into());
+                }
+                file.save(store)
+            },
+        );
+        receive(&worker).snapshot.unwrap();
+        let rule = Rule {
+            frequency: Frequency::Days,
+            interval: 1,
+            ending: Ending::Count(5),
+        };
+        let original = Draft {
+            due: Some(today),
+            rule: Some(rule.clone()),
+            ..draft("Daily task")
+        };
+        worker.send.send(Command::Add(original.clone())).unwrap();
+        let added = receive(&worker);
+        let Some(SavedChange::Added(first)) = added.saved_change else {
+            panic!("missing initial occurrence")
+        };
+        let added = added.snapshot.unwrap();
+        assert_eq!(added.store.tasks[&first].due, Some(today));
+        let ids: Vec<_> = added.store.tasks.keys().copied().collect();
+        worker.send.send(Command::Toggle(ids[2])).unwrap();
+        receive(&worker).snapshot.unwrap();
+
+        let due = today + chrono::Duration::days(10);
+        let moved_draft = Draft {
+            due: Some(due),
+            rule: Some(Rule {
+                ending: Ending::Count(4),
+                ..rule
+            }),
+            ..original
+        };
+        worker
+            .send
+            .send(Command::Edit(ids[1], moved_draft, true))
+            .unwrap();
+        let moved = receive(&worker);
+        let Some(SavedChange::Moved {
+            token,
+            due: Some(saved_due),
+            ..
+        }) = moved.saved_change
+        else {
+            panic!("missing move notice");
+        };
+        assert_eq!(saved_due, due);
+        let moved = moved.snapshot.unwrap();
+        let replacement = moved.index.on(due)[0];
+        assert!(!moved.store.tasks.contains_key(&ids[1]));
+        assert!(moved.store.tasks[&ids[2]].done);
+        worker.send.send(Command::Toggle(replacement)).unwrap();
+        receive(&worker).snapshot.unwrap();
+        worker
+            .send
+            .send(Command::Add(draft("Unrelated task")))
+            .unwrap();
+        let unrelated = receive(&worker);
+        let Some(SavedChange::Added(unrelated_id)) = unrelated.saved_change else {
+            panic!("missing added task")
+        };
+        unrelated.snapshot.unwrap();
+
+        worker.send.send(Command::UndoMove(token)).unwrap();
+        assert!(receive(&worker).snapshot.is_err());
+        worker.send.send(Command::UndoMove(token)).unwrap();
+        let restored = receive(&worker).snapshot.unwrap();
+        assert_eq!(restored.store.series, added.store.series);
+        assert_eq!(
+            restored.store.tasks[&ids[1]].due,
+            added.store.tasks[&ids[1]].due
+        );
+        assert!(restored.store.tasks[&ids[1]].done && restored.store.tasks[&ids[2]].done);
+        assert_eq!(restored.store.tasks[&unrelated_id].title, "Unrelated task");
+        assert!(!restored.store.tasks.contains_key(&replacement));
+        restored.store.validate().unwrap();
+    }
+
+    #[test]
+    fn undo_bulk_deletion_restores_occurrences_without_replacing_other_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let today = "2026-11-18".parse().unwrap();
+        let (file, mut store) = TaskFile::open(&path).unwrap();
+        let series = store
+            .add(&Draft {
+                due: Some(today),
+                rule: Some(Rule {
+                    frequency: Frequency::Days,
+                    interval: 1,
+                    ending: Ending::Count(5),
+                }),
+                ..draft("Daily task")
+            })
+            .unwrap();
+        store.ensure(horizon(today)).unwrap();
+        let ids: Vec<_> = store.tasks.keys().copied().collect();
+        store.toggle(ids[2]).unwrap();
+        let mut edited = Draft::from(&store.tasks[&ids[3]]);
+        edited.title = "An exception".into();
+        store.edit(ids[3], &edited, false, horizon(today)).unwrap();
+        file.save(&store).unwrap();
+        drop(file);
+
+        let mut fail_restore_once = true;
+        let worker = Worker::start_with_save(
+            path.clone(),
+            today,
+            Default::default(),
+            false,
+            move |file, store| {
+                if store.tasks.len() == 6 && std::mem::take(&mut fail_restore_once) {
+                    return Err("Undo write failed before replacement".into());
+                }
+                file.save(store)
+            },
+        );
+        receive(&worker).snapshot.unwrap();
+        worker.send.send(Command::Remove(ids[1], true)).unwrap();
+        let removed = receive(&worker);
+        assert!(removed.can_undo);
+        let removed = removed.snapshot.unwrap();
+        assert!(
+            !removed.store.tasks.contains_key(&ids[1])
+                && !removed.store.tasks.contains_key(&ids[4])
+        );
+        assert!(
+            removed.store.tasks.contains_key(&ids[2]) && removed.store.tasks.contains_key(&ids[3])
+        );
+        worker
+            .send
+            .send(Command::Add(draft("Added after deletion")))
+            .unwrap();
+        assert!(receive(&worker).can_undo);
+        worker.send.send(Command::UndoRemove).unwrap();
+        let failed = receive(&worker);
+        assert!(failed.can_undo && failed.snapshot.is_err());
+        worker.send.send(Command::UndoRemove).unwrap();
+        let done = receive(&worker);
+        assert!(!done.can_undo);
+        let restored = done.snapshot.unwrap();
+        for id in ids {
+            assert_eq!(restored.store.tasks[&id], store.tasks[&id]);
+        }
+        assert_eq!(restored.store.series[&series], store.series[&series]);
+        assert_eq!(
+            restored.store.tasks[&store.next_id].title,
+            "Added after deletion"
+        );
+        let disk: Store = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(restored.store, disk);
+    }
+
+    #[test]
+    fn committed_warning_publishes_snapshot_survives_noop_and_clears_after_durable_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let mut warned = false;
+        let worker = Worker::start_with_save(
+            path.clone(),
+            "2026-11-18".parse().unwrap(),
+            Default::default(),
+            false,
+            move |file, store| {
+                let mut outcome = file.save(store)?;
+                if !warned {
+                    outcome.warning = Some("Committed directory-sync warning".into());
+                    warned = true;
+                }
+                Ok(outcome)
+            },
+        );
+        receive(&worker).snapshot.unwrap();
+        worker.send.send(Command::Add(draft("First"))).unwrap();
+        let reply = receive(&worker);
+        assert!(reply.warning.is_some());
+        let first = reply.snapshot.unwrap();
+        assert_eq!(first.store.tasks.len(), 1);
+        let disk: Store = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk, first.store);
+        let today: Date = "2026-11-18".parse().unwrap();
+        worker
+            .send
+            .send(Command::Ensure(horizon(today), today))
+            .unwrap();
+        let noop = receive(&worker);
+        assert!(noop.warning.is_some());
+        assert!(Arc::ptr_eq(&first, &noop.snapshot.unwrap()));
+        worker.send.send(Command::Add(draft("Second"))).unwrap();
+        let next = receive(&worker);
+        assert!(next.warning.is_none());
+        let snapshot = next.snapshot.unwrap();
+        assert_eq!(snapshot.store.tasks.len(), 2);
+        assert!(
+            snapshot
+                .store
+                .tasks
+                .values()
+                .any(|task| task.title == "First")
+        );
+        let disk: Store = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(disk, snapshot.store);
+    }
+
+    #[test]
+    fn startup_generation_publishes_committed_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let today: Date = "2026-11-18".parse().unwrap();
+        let (file, mut store) = TaskFile::open(&path).unwrap();
+        store
+            .add(&Draft {
+                due: Some(today),
+                rule: Some(Rule {
+                    frequency: Frequency::Days,
+                    interval: 1,
+                    ending: Ending::Count(2),
+                }),
+                ..draft("Recurring")
+            })
+            .unwrap();
+        file.save(&store).unwrap();
+        drop(file);
+        let worker = Worker::start_with_save(
+            path.clone(),
+            today,
+            Default::default(),
+            false,
+            |file, store| {
+                file.save(store)?;
+                Ok(SaveOutcome {
+                    warning: Some("Startup directory-sync warning".into()),
+                })
+            },
+        );
+        let reply = receive(&worker);
+        assert!(reply.warning.is_some());
+        let snapshot = reply.snapshot.unwrap();
+        assert_eq!(snapshot.store.tasks.len(), 2);
+        let disk: Store = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(disk, snapshot.store);
+    }
+}

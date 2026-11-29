@@ -1,0 +1,2285 @@
+use crate::model::Id;
+use crate::{
+    model::*,
+    worker::{Command, SavedChange, Snapshot, Worker},
+};
+use chrono::{Datelike, Duration, Local};
+use eframe::egui::{self, *};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+mod components;
+use components::{
+    Notification, NotificationBanner, NotificationEvent, TaskCompletion, TaskView, draw_task,
+    task_height,
+};
+mod calendar_style;
+use calendar_style::{
+    DateMarker, day_surface, month_day_fill, month_weekday, year_date_markers, year_month_height,
+    year_month_title, year_month_weekday, year_task_badge,
+};
+mod editor;
+use editor::*;
+pub mod gallery;
+mod list;
+use list::*;
+mod month;
+use month::*;
+mod motion;
+mod rows;
+use rows::*;
+mod sidebar_motion;
+mod theme;
+use theme::*;
+mod year;
+use year::*;
+
+const OUTER_GUTTER: i8 = 12;
+const MONTH_GAP: f32 = 1.0;
+pub const MIN_RESIZE_SIZE: [f32; 2] = [256.0, 256.0];
+pub const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 500.0];
+const MIN_MONTH_DAY_WIDTH: f32 = 102.0;
+const MIN_CALENDAR_SIDEBAR_WIDTH: f32 = 156.0;
+const SIDEBAR_WIDTH: f32 = 300.0;
+const DAY_PADDING: f32 = 6.0;
+const DAY_ACTION_GAP: f32 = 8.0;
+const TASK_GAP: f32 = 8.0;
+const PERIOD_HEADING: f32 = 66.0;
+const MONTH_TASK_TOP: f32 = 44.0;
+
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Year,
+    Month,
+    Day,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ListView {
+    Tasks,
+    Completed,
+}
+
+impl ListView {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Tasks => "Tasks",
+            Self::Completed => "Completed",
+        }
+    }
+}
+
+mod transition;
+use transition::*;
+
+#[derive(Clone, Copy)]
+enum Action {
+    New(Option<Date>),
+    Edit(Id),
+    Toggle(Id),
+    Day(Date),
+    Month(Date),
+    Stage(Stage),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CalendarAnchor {
+    Date,
+    Period,
+}
+
+struct CalendarScroll {
+    anchor: CalendarAnchor,
+    motion: motion::Scroll,
+}
+
+impl CalendarScroll {
+    fn starting_period(&self) -> bool {
+        self.anchor == CalendarAnchor::Period
+            && matches!(self.motion, motion::Scroll::Requested { .. })
+    }
+}
+
+#[derive(Default)]
+struct PendingCompletion {
+    refresh_sidebar: bool,
+}
+
+#[derive(Default)]
+struct TaskCompletions {
+    pending: BTreeMap<Id, PendingCompletion>,
+    failed: BTreeMap<Id, String>,
+}
+
+impl TaskCompletions {
+    fn done(&self, task: &Task) -> bool {
+        task.done ^ self.pending.contains_key(&task.id)
+    }
+
+    fn date_changes(&self, store: &Store) -> BTreeMap<Date, isize> {
+        let mut changes = BTreeMap::new();
+        for id in self.pending.keys() {
+            if let Some(task) = store.tasks.get(id)
+                && let Some(date) = task.due
+            {
+                *changes.entry(date).or_default() += if task.done { 1 } else { -1 };
+            }
+        }
+        changes
+    }
+
+    fn state(&self, id: Id) -> TaskCompletion {
+        if self.pending.contains_key(&id) {
+            TaskCompletion::Pending
+        } else if self.failed.contains_key(&id) {
+            TaskCompletion::Failed
+        } else {
+            TaskCompletion::Saved
+        }
+    }
+
+    fn counts(
+        &self,
+        snapshot: &Snapshot,
+        today: Date,
+        excluded: Option<Date>,
+    ) -> (usize, usize, usize) {
+        let (mut unfinished, mut overdue, mut undated) = (0, 0, 0);
+        for id in self.pending.keys() {
+            if let Some(task) = snapshot.store.tasks.get(id) {
+                let change = if task.done { 1 } else { -1 };
+                unfinished += change;
+                match task.due {
+                    Some(date) if date < today && Some(date) != excluded => overdue += change,
+                    None => undated += change,
+                    _ => {}
+                }
+            }
+        }
+        let index = &snapshot.index;
+        let hidden_overdue = excluded
+            .filter(|date| *date < today)
+            .and_then(|date| index.counts.get(&date))
+            .copied()
+            .unwrap_or(0);
+        (
+            index.unfinished.saturating_add_signed(unfinished),
+            index
+                .overdue
+                .len()
+                .saturating_sub(hidden_overdue)
+                .saturating_add_signed(overdue),
+            index.unfinished_undated.saturating_add_signed(undated),
+        )
+    }
+}
+
+const UNDO_LIFETIME: std::time::Duration = std::time::Duration::from_secs(8);
+const SHOW_TASK_LIFETIME: std::time::Duration = std::time::Duration::from_secs(6);
+
+struct CancelledDraft {
+    editor: Editor,
+    focus: Option<egui::Id>,
+    notice: Notification,
+}
+
+#[derive(Clone, Copy)]
+enum TaskNoticeAction {
+    UndoMove(u64),
+    RecoverDraft(usize),
+    RetryCalendar,
+    CompletionError,
+    StorageError,
+    SaveWarning,
+    ShowTask(Id),
+}
+
+impl TaskNoticeAction {
+    fn priority(self) -> u8 {
+        match self {
+            Self::UndoMove(_) => 6,
+            Self::RecoverDraft(_) => 5,
+            Self::RetryCalendar => 4,
+            Self::CompletionError => 3,
+            Self::StorageError => 2,
+            Self::SaveWarning => 1,
+            Self::ShowTask(_) => 0,
+        }
+    }
+
+    fn label(self) -> Option<&'static str> {
+        match self {
+            Self::UndoMove(_) => Some("Undo"),
+            Self::RecoverDraft(_) => Some("Recover Draft"),
+            Self::RetryCalendar => Some("Retry Calendar"),
+            Self::ShowTask(_) => Some("Show Task"),
+            Self::CompletionError | Self::StorageError | Self::SaveWarning => None,
+        }
+    }
+}
+
+struct TaskNotice {
+    notice: Notification,
+    action: TaskNoticeAction,
+}
+
+fn notice_title(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub struct CalendarApp {
+    context: Context,
+    return_focus: Option<egui::Id>,
+    pending_range: Option<(Date, Date)>,
+    failed_range_at: Option<Date>,
+    failed_range_clock: Option<Date>,
+    worker: Worker,
+    snapshot: Option<Arc<Snapshot>>,
+    today: Date,
+    selected: Date,
+    stage: Stage,
+    stage_zoom: Option<StageZoom>,
+    target_stage: Option<Stage>,
+    reveal_stage: Option<Stage>,
+    calendar_paint: Option<CalendarPaint>,
+    visible_cards: BTreeMap<Date, Rect>,
+    list: bool,
+    list_view: ListView,
+    pending: bool,
+    rollback_snapshot: Option<Arc<Snapshot>>,
+    submitted_editor: Option<Editor>,
+    recoverable_drafts: Vec<Editor>,
+    cancelled_draft: Option<CancelledDraft>,
+    notice_sequence: u64,
+    banner: NotificationBanner,
+    deletion_notice: Option<Notification>,
+    submitted_deletion: Option<Notification>,
+    task_notices: Vec<TaskNotice>,
+    added_task: Option<Id>,
+    undo_in_flight: bool,
+    undo_move_in_flight: Option<u64>,
+    can_undo: bool,
+    undo_queued: bool,
+    completions: TaskCompletions,
+    error: Option<String>,
+    save_warning: Option<String>,
+    editor: Option<Editor>,
+    calendar_sidebar: Rows,
+    day_rows: Rows,
+    day_flights: sidebar_motion::DaySidebarFlights,
+    list_state: ListState,
+    hidden_rows_dirty: bool,
+    view_switch_started: Option<f64>,
+    calendar_scroll: Option<CalendarScroll>,
+    sidebar_overdue: Vec<Id>,
+    month_layouts: BTreeMap<Date, MonthLayout>,
+    opening_month: bool,
+    month_start: Date,
+    month_heights: Vec<f32>,
+    month_width: f32,
+    calendar_offset: Option<f32>,
+    month_scroll_top: f32,
+    year_start: i32,
+    year_offset: Option<f32>,
+    year_heights: Vec<f32>,
+    ensured: Date,
+}
+impl CalendarApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, path: PathBuf) -> Self {
+        Self::from_context(&cc.egui_ctx, path)
+    }
+    pub fn from_context(ctx: &Context, path: PathBuf) -> Self {
+        style(ctx);
+        let today = Local::now().date_naive();
+        Self::with_worker(
+            ctx,
+            today,
+            Worker::start_optimistic(path, today, ctx.clone()),
+        )
+    }
+    fn with_worker(ctx: &Context, today: Date, worker: Worker) -> Self {
+        Self {
+            context: ctx.clone(),
+            return_focus: None,
+            pending_range: None,
+            failed_range_at: None,
+            failed_range_clock: None,
+            worker,
+            snapshot: None,
+            today,
+            selected: today,
+            stage: Stage::Month,
+            stage_zoom: None,
+            target_stage: None,
+            reveal_stage: None,
+            calendar_paint: None,
+            visible_cards: BTreeMap::new(),
+            list: false,
+            list_view: ListView::Tasks,
+            pending: false,
+            rollback_snapshot: None,
+            submitted_editor: None,
+            recoverable_drafts: Vec::new(),
+            cancelled_draft: None,
+            notice_sequence: 0,
+            banner: NotificationBanner::default(),
+            deletion_notice: None,
+            submitted_deletion: None,
+            task_notices: Vec::new(),
+            added_task: None,
+            undo_in_flight: false,
+            undo_move_in_flight: None,
+            can_undo: false,
+            undo_queued: false,
+            completions: TaskCompletions::default(),
+            error: None,
+            save_warning: None,
+            editor: None,
+            calendar_sidebar: Rows::default(),
+            day_rows: Rows::default(),
+            day_flights: sidebar_motion::DaySidebarFlights::default(),
+            list_state: ListState::default(),
+            hidden_rows_dirty: true,
+            view_switch_started: None,
+            calendar_scroll: None,
+            sidebar_overdue: Vec::new(),
+            opening_month: true,
+            month_start: shift_month(month(today), -3).unwrap_or_else(|| month(today)),
+            month_layouts: BTreeMap::new(),
+            month_heights: Vec::new(),
+            month_width: 0.0,
+            calendar_offset: None,
+            month_scroll_top: 0.0,
+            year_start: (today.year() - 2).max(1),
+            year_offset: None,
+            year_heights: Vec::new(),
+            ensured: horizon(today),
+        }
+    }
+    fn can_create_task(&self) -> bool {
+        self.list || self.visible_stage() != Stage::Year
+    }
+    fn send(&mut self, command: Command) -> bool {
+        if self.pending {
+            return false;
+        }
+        let deletion_message = match &command {
+            Command::Remove(_, true) => Some("This and Future Occurrences Deleted".to_owned()),
+            Command::Remove(id, false) => Some(
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.store.tasks.get(id))
+                    .map_or_else(
+                        || "Task Deleted".to_owned(),
+                        |task| format!("Deleted “{}”", notice_title(&task.title)),
+                    ),
+            ),
+            _ => None,
+        };
+        let restoring = matches!(command, Command::UndoRemove);
+        let undo_move = match &command {
+            Command::UndoMove(token) => Some(*token),
+            _ => None,
+        };
+        if self.worker.send.send(command).is_ok() {
+            self.pending = true;
+            self.error = None;
+            self.task_notices
+                .retain(|entry| !matches!(entry.action, TaskNoticeAction::StorageError));
+            if let Some(message) = deletion_message {
+                self.submitted_deletion = Some(self.undo_notice(message));
+            }
+            self.undo_in_flight = restoring;
+            self.undo_move_in_flight = undo_move;
+            if self.submitted_deletion.is_some() || restoring {
+                self.can_undo = false;
+            }
+            self.context.request_repaint();
+            true
+        } else {
+            let message = "The storage worker is unavailable. Close and reopen the app.".to_owned();
+            self.error = Some(message.clone());
+            self.error_notice(message, TaskNoticeAction::StorageError);
+            false
+        }
+    }
+
+    fn undo_notice(&mut self, message: impl Into<String>) -> Notification {
+        self.new_notice(message, Some(UNDO_LIFETIME))
+    }
+
+    fn new_notice(
+        &mut self,
+        message: impl Into<String>,
+        lifetime: Option<std::time::Duration>,
+    ) -> Notification {
+        self.notice_sequence += 1;
+        Notification::new(self.notice_sequence, message, lifetime)
+    }
+
+    fn task_notice(
+        &mut self,
+        message: String,
+        action: TaskNoticeAction,
+        lifetime: Option<std::time::Duration>,
+    ) {
+        self.task_notices
+            .retain(|entry| entry.action.priority() != action.priority());
+        let notice = self.new_notice(message, lifetime);
+        self.task_notices.push(TaskNotice { notice, action });
+    }
+
+    fn error_notice(&mut self, message: String, action: TaskNoticeAction) {
+        self.task_notices
+            .retain(|entry| entry.action.priority() != action.priority());
+        self.notice_sequence += 1;
+        let notice = Notification::error(self.notice_sequence, message);
+        self.task_notices.push(TaskNotice { notice, action });
+    }
+
+    fn undo_deletion(&mut self) {
+        if self.pending {
+            self.undo_queued = true;
+        } else {
+            self.send(Command::UndoRemove);
+        }
+    }
+
+    fn discard_recoverable_draft(&mut self, index: usize) {
+        if index < self.recoverable_drafts.len() {
+            self.recoverable_drafts.remove(index);
+            self.task_notices.retain_mut(|entry| {
+                if let TaskNoticeAction::RecoverDraft(target) = &mut entry.action {
+                    if *target == index {
+                        return false;
+                    }
+                    *target -= usize::from(*target > index);
+                }
+                true
+            });
+        }
+    }
+
+    fn recover_draft_at(&mut self, index: usize) {
+        if index < self.recoverable_drafts.len() {
+            let editor = self.recoverable_drafts.remove(index);
+            self.task_notices.retain_mut(|entry| {
+                if let TaskNoticeAction::RecoverDraft(target) = &mut entry.action {
+                    if *target == index {
+                        return false;
+                    }
+                    *target -= usize::from(*target > index);
+                }
+                true
+            });
+            let focus = self.context.memory(|memory| memory.focused());
+            self.reopen_draft(editor, focus);
+        }
+    }
+
+    fn reopen_draft(&mut self, mut editor: Editor, return_focus: Option<egui::Id>) {
+        if editor.id.is_some_and(|id| {
+            self.snapshot
+                .as_ref()
+                .is_some_and(|s| !s.store.tasks.contains_key(&id))
+        }) {
+            editor.id = None;
+            editor.series_rule = None;
+        }
+        editor.focus = true;
+        editor.repeat_panel_open = false;
+        editor.schedule_draft = None;
+        self.return_focus = return_focus;
+        self.editor = Some(editor);
+    }
+
+    fn refresh_after_task_change(&mut self) {
+        self.hidden_rows_dirty = true;
+        self.refresh_rows(true);
+        self.month_width = 0.0;
+        self.month_layouts.clear();
+    }
+
+    fn poll(&mut self) {
+        while let Ok(reply) = self.worker.receive.try_recv() {
+            self.can_undo = reply.can_undo;
+            if reply.preview {
+                if let Ok(snapshot) = reply.snapshot {
+                    self.rollback_snapshot = self.snapshot.replace(snapshot);
+                    self.refresh_after_task_change();
+                }
+                continue;
+            }
+            let is_toggle = reply.toggle.is_some();
+            let affects_later = reply.toggle.is_some_and(|id| self.affects_later(id));
+            let overdue = reply.toggle.and_then(|id| self.overdue_task(id));
+            let affects_overdue = overdue.is_some();
+            let reopened_overdue = overdue.filter(|task| task.done).map(|task| task.id);
+            let refresh_after_edit = reply.mutation && !is_toggle;
+            let mut submitted = None;
+            let mut undone_move = None;
+            let refresh_sidebar = if let Some(id) = reply.toggle {
+                self.completions
+                    .pending
+                    .remove(&id)
+                    .is_some_and(|completion| completion.refresh_sidebar)
+            } else {
+                self.pending = false;
+                self.undo_in_flight = false;
+                undone_move = self.undo_move_in_flight.take();
+                submitted = self.submitted_editor.take();
+                false
+            };
+            let range = if !reply.mutation {
+                self.pending_range.take()
+            } else {
+                None
+            };
+            let mut clock_changed = false;
+            let previous_warning = self.save_warning.clone();
+            self.save_warning = reply.warning;
+            match (&previous_warning, &self.save_warning) {
+                (_, Some(warning)) if previous_warning.as_deref() != Some(warning.as_str()) => {
+                    self.error_notice(warning.clone(), TaskNoticeAction::SaveWarning);
+                }
+                (Some(_), None) => {
+                    self.task_notices
+                        .retain(|entry| !matches!(entry.action, TaskNoticeAction::SaveWarning));
+                }
+                _ => {}
+            }
+            match reply.snapshot {
+                Ok(snapshot) => {
+                    if let Some((through, clock)) = range {
+                        self.ensured = through;
+                        clock_changed = self.today != clock;
+                        self.today = clock;
+                    }
+                    if !is_toggle {
+                        self.error = None;
+                    }
+                    if refresh_after_edit {
+                        self.completions
+                            .failed
+                            .retain(|id, _| snapshot.store.tasks.contains_key(id));
+                    }
+                    let has_failed_completion = !self.completions.failed.is_empty();
+                    self.task_notices.retain(|entry| match entry.action {
+                        TaskNoticeAction::UndoMove(token) => Some(token) != undone_move,
+                        TaskNoticeAction::ShowTask(id) => snapshot.store.tasks.contains_key(&id),
+                        TaskNoticeAction::RecoverDraft(_) | TaskNoticeAction::SaveWarning => true,
+                        TaskNoticeAction::RetryCalendar => range.is_none(),
+                        TaskNoticeAction::StorageError => is_toggle,
+                        TaskNoticeAction::CompletionError => has_failed_completion,
+                    });
+                    match reply.saved_change {
+                        Some(SavedChange::Added(id)) => self.added_task = Some(id),
+                        Some(SavedChange::Moved { token, title, due }) => {
+                            let title = notice_title(&title);
+                            let message = due.map_or_else(
+                                || format!("Removed the Due Date from “{title}”"),
+                                |date| format!("Moved “{title}” to {}", date.format("%A, %-d %B")),
+                            );
+                            self.task_notice(
+                                message,
+                                TaskNoticeAction::UndoMove(token),
+                                Some(UNDO_LIFETIME),
+                            );
+                        }
+                        None => {}
+                    }
+                    if !is_toggle {
+                        self.rollback_snapshot = None;
+                        if let Some(notice) = self.submitted_deletion.take() {
+                            self.deletion_notice = (!notice.expired()).then_some(notice);
+                        } else if !self.can_undo {
+                            self.deletion_notice = None;
+                        }
+                        if std::mem::take(&mut self.undo_queued) && self.can_undo {
+                            self.send(Command::UndoRemove);
+                        }
+                    }
+                    let unchanged = self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|old| Arc::ptr_eq(old, &snapshot));
+                    // Completion changes paint, not text or row heights. Recurrence
+                    // can add another occurrence, which still needs a full refresh.
+                    let completion_only = is_toggle
+                        && self
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|old| old.store.tasks.len() == snapshot.store.tasks.len());
+                    if !self.list
+                        && let Some(task) =
+                            reopened_overdue.and_then(|id| snapshot.store.tasks.get(&id))
+                        && !task.done
+                        && task.due.is_some_and(|date| date < self.today)
+                        && let Err(position) =
+                            overdue_position(&self.sidebar_overdue, &snapshot.store, task)
+                    {
+                        self.sidebar_overdue.insert(position, task.id);
+                    }
+                    self.snapshot = Some(snapshot);
+                    if reopened_overdue.is_some() {
+                        self.refresh_overdue();
+                    }
+                    if !unchanged {
+                        self.hidden_rows_dirty = true;
+                    }
+                    if affects_later {
+                        self.refresh_later();
+                    }
+                    let refresh = clock_changed;
+                    if !refresh
+                        && !refresh_sidebar
+                        && (unchanged || (completion_only && !self.list))
+                    {
+                        continue;
+                    }
+                    self.refresh_rows(
+                        refresh_sidebar
+                            || refresh
+                            || refresh_after_edit
+                            || (!self.list && self.calendar_sidebar.values.is_empty()),
+                    );
+                    if !completion_only {
+                        self.month_width = 0.0;
+                        self.month_layouts.clear();
+                    }
+                }
+                Err(error) => {
+                    if let Some((_, clock)) = range {
+                        self.failed_range_at = Some(self.selected);
+                        self.failed_range_clock = Some(clock);
+                    }
+                    if let Some(id) = reply.toggle {
+                        let message = format!("Could Not Save Task Completion. {error}");
+                        self.completions.failed.insert(id, error);
+                        self.error_notice(message, TaskNoticeAction::CompletionError);
+                        if affects_overdue {
+                            self.refresh_overdue();
+                        }
+                        self.hidden_rows_dirty = true;
+                        if self.list {
+                            self.rebuild_list();
+                        }
+                        if affects_later {
+                            self.refresh_later();
+                        }
+                    } else {
+                        self.undo_queued = false;
+                        let save_failed = self.submitted_deletion.take().is_none();
+                        if let Some(snapshot) = self.rollback_snapshot.take() {
+                            self.snapshot = Some(snapshot);
+                            self.refresh_after_task_change();
+                        }
+                        let mut notified = false;
+                        if range.is_some() {
+                            self.error_notice(error.clone(), TaskNoticeAction::RetryCalendar);
+                            notified = true;
+                        }
+                        if let Some(mut editor) = submitted {
+                            editor.error = Some(error.clone());
+                            editor.delete = false;
+                            if save_failed {
+                                let title = notice_title(&editor.form.title);
+                                self.error_notice(
+                                    format!("Couldn’t Save “{title}”"),
+                                    TaskNoticeAction::RecoverDraft(self.recoverable_drafts.len()),
+                                );
+                                notified = true;
+                            }
+                            self.recoverable_drafts.push(editor);
+                        }
+                        if !notified {
+                            self.error_notice(error.clone(), TaskNoticeAction::StorageError);
+                        }
+                        self.error = Some(error);
+                    }
+                }
+            }
+        }
+    }
+
+    fn deletion_banner_available(&self) -> bool {
+        self.can_undo
+            && !self.undo_in_flight
+            && !self.undo_queued
+            && (self.submitted_deletion.is_none() || self.rollback_snapshot.is_some())
+    }
+
+    fn show_task(&mut self, id: Id) {
+        let Some(task) = self.snapshot.as_ref().and_then(|s| s.store.tasks.get(&id)) else {
+            return;
+        };
+        if self.list {
+            let target = if self.completions.done(task) {
+                ListView::Completed
+            } else {
+                ListView::Tasks
+            };
+            let same_view = self.list_view == target;
+            let undated = task.due.is_none();
+            if !same_view {
+                self.set_list_view(target);
+            }
+            self.list_state.reveal_task(id, undated, same_view);
+        } else if let Some(date) = task.due {
+            let same_view =
+                self.stage == Stage::Day && self.stage_zoom.is_none() && self.selected == date;
+            self.stop_transition();
+            if !same_view {
+                self.selected = date;
+                self.stage = Stage::Day;
+                self.reset_calendar();
+            } else {
+                self.refresh(true);
+            }
+            self.day_flights.settle(self.stage == Stage::Day);
+            self.day_rows.reveal_task(id, same_view);
+        } else {
+            self.calendar_sidebar.reveal_task(id, true);
+        }
+    }
+
+    fn catch_notification(&mut self, ui: &mut Ui) {
+        let can_catch = self.editor.is_none()
+            && self.banner.moving_notice().is_some_and(|id| {
+                self.cancelled_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.notice.id == id)
+                    || (self.deletion_banner_available()
+                        && self
+                            .submitted_deletion
+                            .as_ref()
+                            .or(self.deletion_notice.as_ref())
+                            .is_some_and(|notice| notice.id == id && !notice.expired()))
+                    || self.task_notices.iter().any(|entry| entry.notice.id == id)
+            });
+        if self.banner.catch_flight(ui.ctx(), can_catch) {
+            ui.visuals_mut().disabled_alpha = 1.0;
+            ui.disable();
+        }
+    }
+
+    /// Returns the task ID when the banner opens a task in the active view.
+    fn show_notification_banner(&mut self, ctx: &Context, bottom_edge: f32) -> Option<Id> {
+        if self.editor.is_some() {
+            self.banner.clear_exit();
+        }
+        let provisional = self.submitted_deletion.is_some();
+        let deletion_available = self.deletion_banner_available();
+        let now = ctx.input(|input| input.time);
+        if (provisional || !deletion_available)
+            && let Some(previous) = &mut self.deletion_notice
+        {
+            previous.pause(now);
+        }
+        let deletion = if !deletion_available {
+            None
+        } else if provisional {
+            self.submitted_deletion.as_mut()
+        } else {
+            self.deletion_notice.as_mut()
+        }
+        .filter(|notice| !notice.expired());
+        let draft = self.cancelled_draft.as_mut().map(|draft| &mut draft.notice);
+        let active = self.banner.active_notice();
+        let show_draft = draft.as_ref().is_some_and(|draft| {
+            deletion.as_ref().is_none_or(|deletion| {
+                active == Some(draft.id) || (active != Some(deletion.id) && draft.id > deletion.id)
+            })
+        });
+        let notice = if self.editor.is_some() {
+            if let Some(notice) = draft {
+                notice.pause(now);
+            }
+            if let Some(notice) = deletion {
+                notice.pause(now);
+            }
+            None
+        } else if show_draft {
+            if let Some(notice) = deletion {
+                notice.pause(now);
+            }
+            draft
+        } else {
+            if let Some(notice) = draft {
+                notice.pause(now);
+            }
+            deletion
+        };
+        let task_notice = self
+            .task_notices
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                !self.pending || !matches!(entry.action, TaskNoticeAction::UndoMove(_))
+            })
+            .max_by_key(|(_, entry)| (active == Some(entry.notice.id), entry.action.priority()))
+            .map(|(index, _)| index);
+        let show_task_notice = self.editor.is_none()
+            && (notice.is_none()
+                || active.is_some_and(|id| {
+                    task_notice.is_some_and(|index| self.task_notices[index].notice.id == id)
+                }));
+        let task_notice = task_notice.filter(|_| show_task_notice);
+        for (index, entry) in self.task_notices.iter_mut().enumerate() {
+            if Some(index) != task_notice {
+                entry.notice.pause(now);
+            }
+        }
+        let notice = if let Some(index) = task_notice {
+            if let Some(notice) = notice {
+                notice.pause(now);
+            }
+            let entry = &mut self.task_notices[index];
+            Some((&mut entry.notice, entry.action.label()))
+        } else {
+            notice.map(|notice| (notice, Some("Undo")))
+        };
+        let event = self
+            .banner
+            .show(ctx, egui::Id::unique("undo_banner"), bottom_edge, notice);
+        if let Some(event) = event {
+            let id = match event {
+                NotificationEvent::Action(id) | NotificationEvent::Dismissed(id) => id,
+            };
+            if let Some(index) = self
+                .task_notices
+                .iter()
+                .position(|entry| entry.notice.id == id)
+            {
+                if let TaskNoticeAction::UndoMove(token) = self.task_notices[index].action
+                    && matches!(event, NotificationEvent::Action(_))
+                {
+                    self.send(Command::UndoMove(token));
+                    ctx.request_repaint();
+                    return None;
+                }
+                let entry = self.task_notices.remove(index);
+                match (entry.action, event) {
+                    (TaskNoticeAction::UndoMove(token), NotificationEvent::Dismissed(_)) => {
+                        let _ = self.worker.send.send(Command::ForgetMove(token));
+                    }
+                    (TaskNoticeAction::RecoverDraft(index), NotificationEvent::Action(_)) => {
+                        self.recover_draft_at(index);
+                    }
+                    (TaskNoticeAction::RecoverDraft(index), NotificationEvent::Dismissed(_)) => {
+                        self.discard_recoverable_draft(index);
+                    }
+                    (TaskNoticeAction::RetryCalendar, NotificationEvent::Action(_)) => {
+                        self.failed_range_at = None;
+                        self.failed_range_clock = None;
+                        self.error = None;
+                    }
+                    (
+                        TaskNoticeAction::RetryCalendar | TaskNoticeAction::StorageError,
+                        NotificationEvent::Dismissed(_),
+                    ) => {
+                        self.error = None;
+                    }
+                    (TaskNoticeAction::SaveWarning, NotificationEvent::Dismissed(_)) => {
+                        self.save_warning = None;
+                    }
+                    (TaskNoticeAction::ShowTask(id), NotificationEvent::Action(_)) => {
+                        self.show_task(id);
+                        ctx.request_repaint();
+                        return Some(id);
+                    }
+                    _ => {}
+                }
+                ctx.request_repaint();
+                return None;
+            }
+        }
+        match event {
+            Some(NotificationEvent::Action(id)) => {
+                if let Some(draft) = self.cancelled_draft.take_if(|draft| draft.notice.id == id) {
+                    self.reopen_draft(draft.editor, draft.focus);
+                } else if self
+                    .submitted_deletion
+                    .as_ref()
+                    .or(self.deletion_notice.as_ref())
+                    .is_some_and(|notice| notice.id == id)
+                {
+                    self.undo_deletion();
+                }
+            }
+            Some(NotificationEvent::Dismissed(id)) => {
+                if self
+                    .cancelled_draft
+                    .as_ref()
+                    .is_some_and(|draft| draft.notice.id == id)
+                {
+                    self.cancelled_draft = None;
+                }
+                if let Some(notice) = self
+                    .submitted_deletion
+                    .as_mut()
+                    .filter(|notice| notice.id == id)
+                {
+                    notice.expire();
+                }
+                if self
+                    .deletion_notice
+                    .as_ref()
+                    .is_some_and(|notice| notice.id == id)
+                {
+                    self.deletion_notice = None;
+                }
+            }
+            None => return None,
+        }
+        ctx.request_repaint();
+        None
+    }
+    fn refresh(&mut self, sidebar: bool) {
+        if sidebar {
+            self.refresh_sidebar_after_pending_completions();
+        }
+        self.refresh_rows(sidebar);
+    }
+
+    fn refresh_sidebar_after_pending_completions(&mut self) {
+        for completion in self.completions.pending.values_mut() {
+            completion.refresh_sidebar = true;
+        }
+    }
+
+    fn set_list_view(&mut self, view: ListView) {
+        self.list_state.switch_view(self.list_view, view);
+        self.list_view = view;
+        self.view_switch_started = None;
+        self.rebuild_list();
+    }
+
+    fn switch_screen(&mut self, list: bool, now: f64) {
+        if self.list == list {
+            return;
+        }
+        if list {
+            let destination = self.target_stage.or(self.reveal_stage);
+            self.stop_transition();
+            if let Some(stage) = destination
+                && self.stage != stage
+            {
+                self.stage = stage;
+                self.reset_calendar();
+            }
+        }
+        self.calendar_sidebar.sidebar_motion = None;
+        self.calendar_sidebar.reveal = None;
+        self.day_flights.settle(!list && self.stage == Stage::Day);
+        self.list_state.clear_motion();
+        self.day_rows.reveal = None;
+        self.list = list;
+        if !list {
+            self.refresh_sidebar_after_pending_completions();
+        }
+        if std::mem::take(&mut self.hidden_rows_dirty) {
+            self.refresh_rows(true);
+        } else if list && self.list_state.groups.is_empty() && self.list_view == ListView::Tasks {
+            self.rebuild_list();
+        } else if !list
+            && let Some(snapshot) = &self.snapshot
+            && self.sidebar_overdue != snapshot.index.overdue
+        {
+            self.sidebar_overdue.clone_from(&snapshot.index.overdue);
+            self.refresh_overdue();
+        }
+        self.view_switch_started = Some(now);
+        self.context.request_repaint();
+    }
+
+    fn refresh_rows(&mut self, sidebar: bool) {
+        if self.list {
+            self.rebuild_list();
+            return;
+        }
+        let Some(s) = self.snapshot.clone() else {
+            return;
+        };
+        let next_sidebar = if sidebar {
+            self.sidebar_overdue.clone_from(&s.index.overdue);
+            let mut rows = self.overdue_rows(&s);
+            let today_tasks = s.index.on(self.today);
+            if self.sidebar_excluded_date() != Some(self.today) && !today_tasks.is_empty() {
+                rows.push(Row::Today);
+                rows.extend(today_tasks.iter().copied().map(Row::Task));
+            }
+            if !s.index.undated.is_empty() {
+                rows.push(Row::Undated);
+                rows.extend(s.index.undated.iter().copied().map(Row::Task));
+            }
+            let ids = self.later_sidebar_ids(&s);
+            if !ids.is_empty() {
+                rows.push(Row::Later);
+                rows.extend(ids.into_iter().map(Row::Task));
+            }
+            Some(rows)
+        } else {
+            None
+        };
+        let mut next_day: Vec<Row> = s
+            .index
+            .on(self.selected)
+            .iter()
+            .map(|id| Row::Task(*id))
+            .collect();
+        if next_day.is_empty() {
+            next_day.push(Row::Empty(
+                "A little breathing room. Add a task when you're ready.".into(),
+            ));
+        }
+        self.day_flights.prepare_refresh(
+            &self.context,
+            &s,
+            self.today,
+            &mut self.calendar_sidebar,
+            next_sidebar.as_deref(),
+            &self.day_rows,
+            &next_day,
+            self.stage == Stage::Day,
+        );
+        if let Some(rows) = next_sidebar {
+            self.calendar_sidebar.set(rows);
+        } else {
+            self.calendar_sidebar.width = 0.0;
+        }
+        self.day_rows.set(next_day);
+    }
+
+    fn overdue_task(&self, id: Id) -> Option<&Task> {
+        self.snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.store.tasks.get(&id))
+            .filter(|task| task.due.is_some_and(|date| date < self.today))
+    }
+
+    fn sidebar_excluded_date(&self) -> Option<Date> {
+        (!self.list && self.stage == Stage::Day).then_some(self.selected)
+    }
+
+    fn later_sidebar_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
+        let mut ids = snapshot
+            .index
+            .later_with(&snapshot.store, self.today, |task| {
+                self.completions.done(task)
+            });
+        if let Some(day) = self
+            .sidebar_excluded_date()
+            .filter(|date| *date > self.today)
+        {
+            ids.retain(|id| snapshot.store.tasks[id].due != Some(day));
+        }
+        ids
+    }
+
+    fn has_active_overdue(&self, snapshot: &Snapshot) -> bool {
+        self.completions
+            .counts(snapshot, self.today, self.sidebar_excluded_date())
+            .1
+            > 0
+    }
+
+    fn overdue_rows(&self, snapshot: &Snapshot) -> Vec<Row> {
+        if !self.has_active_overdue(snapshot) {
+            return Vec::new();
+        }
+        // Keep saved members (including cards retained for quick reopening) and
+        // add pending reopens until the worker confirms their membership.
+        let mut ids = self.sidebar_overdue.clone();
+        for id in self.completions.pending.keys() {
+            if let Some(task) = snapshot.store.tasks.get(id)
+                && task.done
+                && task.due.is_some_and(|date| date < self.today)
+                && let Err(position) = overdue_position(&ids, &snapshot.store, task)
+            {
+                ids.insert(position, *id);
+            }
+        }
+        if let Some(day) = self
+            .sidebar_excluded_date()
+            .filter(|date| *date < self.today)
+        {
+            ids.retain(|id| snapshot.store.tasks[id].due != Some(day));
+        }
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        std::iter::once(Row::Heading("Overdue".into()))
+            .chain(ids.into_iter().map(Row::Task))
+            .collect()
+    }
+
+    fn refresh_overdue(&mut self) {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| !self.list) else {
+            return;
+        };
+        let overdue = self.overdue_rows(snapshot);
+        let sidebar = &mut self.calendar_sidebar;
+        let end = if sidebar.values.first().is_some_and(s_starts_overdue) {
+            1 + sidebar.values[1..]
+                .iter()
+                .take_while(|row| matches!(row, Row::Task(_)))
+                .count()
+        } else {
+            0
+        };
+        if sidebar.values[..end] != overdue {
+            sidebar.values.splice(..end, overdue);
+            sidebar.width = 0.0;
+        }
+    }
+
+    fn affects_later(&self, id: Id) -> bool {
+        !self.list
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.store.tasks.get(&id))
+                .is_some_and(|task| {
+                    task.occurrence.is_some() && task.due.is_some_and(|date| date >= self.today)
+                })
+    }
+
+    fn refresh_later(&mut self) {
+        let Some(s) = &self.snapshot else {
+            return;
+        };
+        let ids = self.later_sidebar_ids(s);
+        let rows = &mut self.calendar_sidebar;
+        let start = rows
+            .values
+            .iter()
+            .position(|row| matches!(row, Row::Later))
+            .unwrap_or(rows.values.len());
+        if rows.values[start..]
+            .iter()
+            .skip(1)
+            .map(|row| match row {
+                Row::Task(id) => Some(*id),
+                _ => None,
+            })
+            .eq(ids.iter().copied().map(Some))
+        {
+            return;
+        }
+        rows.values.truncate(start);
+        if !ids.is_empty() {
+            rows.values.push(Row::Later);
+            rows.values.extend(ids.into_iter().map(Row::Task));
+        }
+        rows.width = 0.0;
+    }
+    fn reset_calendar(&mut self) {
+        self.calendar_scroll = None;
+        self.day_rows.reveal = None;
+        self.month_start = shift_month(month(self.selected), -3).unwrap_or(month(self.selected));
+        self.month_heights.clear();
+        self.calendar_offset = None;
+        self.year_start = (self.selected.year() - 2).max(1);
+        self.year_offset = None;
+        self.year_heights.clear();
+        self.refresh(true);
+    }
+    fn navigate(&mut self, amount: i32) {
+        if self.list {
+            return;
+        }
+        let next = match self.stage {
+            Stage::Day => self
+                .selected
+                .checked_add_signed(Duration::days(i64::from(amount))),
+            Stage::Month => shift_month(self.selected, amount),
+            Stage::Year => shift_month(self.selected, amount * 12),
+        };
+        if let Some(next) = next.filter(|d| (1..=9999).contains(&d.year())) {
+            self.scroll_calendar_to(self.stage, next, CalendarAnchor::Period);
+        }
+    }
+    fn go_to_today(&mut self) {
+        if self
+            .calendar_scroll
+            .as_ref()
+            .is_some_and(|scroll| scroll.anchor == CalendarAnchor::Date)
+        {
+            return;
+        }
+        self.scroll_calendar_to(self.visible_stage(), self.today, CalendarAnchor::Date);
+    }
+
+    fn scroll_calendar_to(&mut self, stage: Stage, date: Date, anchor: CalendarAnchor) {
+        let direction = (date - self.selected).num_days().signum() as f32;
+        let recenter = self.stage != stage
+            || match stage {
+                Stage::Month => !(0..7).contains(&months_between(self.month_start, month(date))),
+                Stage::Year => !(0..5).contains(&(date.year() - self.year_start)),
+                Stage::Day => true,
+            };
+        self.stop_transition();
+        self.stage = stage;
+        self.selected = date;
+        if recenter {
+            self.reset_calendar();
+        } else {
+            self.refresh(true);
+        }
+        if stage != Stage::Day {
+            self.calendar_scroll = Some(CalendarScroll {
+                anchor,
+                motion: motion::Scroll::Requested {
+                    approach: recenter.then_some(direction),
+                },
+            });
+            self.context.request_repaint();
+        }
+    }
+
+    fn calendar_scroll_offset(&mut self, ui: &Ui, current: f32, target: f32, extent: f32) -> f32 {
+        let Some(scroll) = self.calendar_scroll.as_mut() else {
+            return current;
+        };
+        let (offset, finished) = scroll.motion.offset(ui, current, target, extent);
+        if finished {
+            self.calendar_scroll = None;
+        }
+        offset
+    }
+
+    fn set_stage(&mut self, destination: Stage) {
+        self.view_switch_started = None;
+        self.calendar_scroll = None;
+        if motion::reduced(&self.context) {
+            self.stop_transition();
+            if self.stage != destination {
+                self.stage = destination;
+                self.reset_calendar();
+                self.context.request_repaint();
+            }
+            return;
+        }
+        self.target_stage = Some(destination);
+        if self.stage_zoom.is_some() {
+            return;
+        }
+        if self.stage == destination {
+            self.target_stage = None;
+            return;
+        }
+        let stage = match (self.stage, destination) {
+            (Stage::Year, _) | (Stage::Day, _) => Stage::Month,
+            (Stage::Month, stage) => stage,
+        };
+        let inward = (stage as u8) > (self.stage as u8);
+        let anchor = if self.stage == Stage::Year {
+            month(self.selected)
+        } else {
+            self.selected
+        };
+        if inward
+            && self
+                .calendar_paint
+                .as_ref()
+                .is_some_and(|paint| !paint.cards.contains_key(&anchor))
+        {
+            self.reveal_stage = Some(destination);
+            self.reset_calendar();
+            self.context.request_repaint();
+            return;
+        }
+        self.reveal_stage = None;
+        self.stage_zoom = self.calendar_paint.clone().map(|source| StageZoom {
+            started: None,
+            prepared_frame: None,
+            source,
+            middle: None,
+            from_stage: self.stage,
+            to_stage: destination,
+            date: self.selected,
+        });
+        self.stage = stage;
+        self.reset_calendar();
+        self.context.request_repaint();
+    }
+    fn stop_transition(&mut self) {
+        self.calendar_scroll = None;
+        self.stage_zoom = None;
+        self.target_stage = None;
+        self.reveal_stage = None;
+    }
+    fn zoom(&mut self, amount: i32) {
+        if self.list {
+            return;
+        }
+        let stage = match (self.target_stage.unwrap_or(self.stage), amount < 0) {
+            (Stage::Year, false) | (Stage::Day, true) => Stage::Month,
+            (Stage::Month, true) => Stage::Year,
+            (Stage::Month, false) => Stage::Day,
+            (x, _) => x,
+        };
+        self.set_stage(stage);
+    }
+    fn act(&mut self, action: Action) {
+        if self.editor.is_some() || self.snapshot.is_none() {
+            return;
+        }
+        let previous_focus = self.context.memory(|m| m.focused());
+        match action {
+            Action::New(due) if self.can_create_task() => {
+                let due = due.or_else(|| {
+                    (!self.list && self.visible_stage() == Stage::Day).then_some(self.selected)
+                });
+                self.editor = Some(Editor::new(due, self.today));
+            }
+            Action::Edit(id) => {
+                if let Some(s) = &self.snapshot
+                    && s.store.tasks.contains_key(&id)
+                    && self
+                        .rollback_snapshot
+                        .as_ref()
+                        .is_none_or(|old| old.store.tasks.contains_key(&id))
+                {
+                    self.editor = Some(Editor::edit(id, &s.store, self.today));
+                }
+            }
+            Action::Toggle(id) => {
+                if self.completions.pending.contains_key(&id)
+                    || self
+                        .rollback_snapshot
+                        .as_ref()
+                        .is_some_and(|old| !old.store.tasks.contains_key(&id))
+                {
+                    return;
+                }
+                if self.worker.send.send(Command::Toggle(id)).is_ok() {
+                    let completing = self
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.store.tasks.get(&id))
+                        .is_some_and(|task| !self.completions.done(task));
+                    if self.list {
+                        let now = self.context.input(|i| i.time);
+                        self.list_state
+                            .begin_toggle_animation(&self.context, id, completing, now);
+                    }
+                    self.completions.failed.remove(&id);
+                    if self.completions.failed.is_empty() {
+                        self.task_notices.retain(|entry| {
+                            !matches!(entry.action, TaskNoticeAction::CompletionError)
+                        });
+                    }
+                    self.completions
+                        .pending
+                        .insert(id, PendingCompletion::default());
+                    if !self.list
+                        && let Some(task) = self.overdue_task(id)
+                        && (task.done
+                            || self
+                                .snapshot
+                                .as_ref()
+                                .is_some_and(|s| !self.has_active_overdue(s)))
+                    {
+                        self.refresh_overdue();
+                    }
+                    self.hidden_rows_dirty = true;
+                    if self.list {
+                        self.rebuild_list();
+                    }
+                    if self.affects_later(id) {
+                        self.refresh_later();
+                    }
+                } else {
+                    let error = "The storage worker is unavailable. Close and reopen the app.";
+                    self.completions.failed.insert(id, error.into());
+                    self.error_notice(
+                        format!("Could Not Save Task Completion. {error}"),
+                        TaskNoticeAction::CompletionError,
+                    );
+                }
+                self.context.request_repaint();
+            }
+            Action::Stage(stage) => self.set_stage(stage),
+            Action::Day(d) => {
+                self.selected = d;
+                self.set_stage(Stage::Day);
+            }
+            Action::Month(d) => {
+                self.selected = d;
+                self.set_stage(Stage::Month);
+            }
+            _ => {}
+        }
+        if self.editor.is_some() {
+            self.return_focus = previous_focus;
+        }
+    }
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.poll();
+        let available = ui.available_size();
+        if available.x < MIN_WINDOW_SIZE[0] || available.y < MIN_WINDOW_SIZE[1] {
+            self.show_too_small(ui, available);
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        self.catch_notification(ui);
+        let required = self
+            .stage_zoom
+            .as_ref()
+            .map_or_else(Default::default, |z| z.source.month_sections.clone());
+        begin_capture(&ctx, self.selected, required);
+        track_added_task(&ctx, self.added_task);
+        let frame_time = ctx.input(|i| i.time);
+        if let Some(zoom) = &mut self.stage_zoom
+            && zoom.started.is_none()
+            && zoom
+                .prepared_frame
+                .is_some_and(|frame| frame < ctx.cumulative_frame_nr())
+        {
+            zoom.started = Some(frame_time);
+        }
+        let ordinary_scroll = !ctx.input(|i| i.modifiers.alt) && motion::wheel_moved(&ctx);
+        if ordinary_scroll || self.editor.is_some() {
+            self.view_switch_started = None;
+        }
+        let view_progress = self.view_switch_started.map_or(1.0, |started| {
+            motion::progress(&ctx, started, motion::MOVEMENT)
+        });
+        if view_progress >= 1.0 {
+            self.view_switch_started = None;
+        }
+        if ordinary_scroll || self.list || self.editor.is_some() {
+            if ordinary_scroll
+                && let (Some(zoom), Some(paint)) = (&self.stage_zoom, &self.calendar_paint)
+            {
+                let stage = zoom.scroll_stage(paint, frame_time);
+                if self.stage != stage {
+                    self.stage = stage;
+                    self.reset_calendar();
+                }
+            }
+            if ordinary_scroll {
+                self.day_flights
+                    .settle(!self.list && self.stage == Stage::Day);
+            }
+            self.stop_transition();
+        } else if self.stage_zoom.as_ref().is_some_and(|z| {
+            z.started
+                .is_some_and(|start| frame_time - start >= z.duration())
+        }) {
+            self.stage_zoom = None;
+        }
+        if let Some(zoom) = &self.stage_zoom {
+            self.selected = zoom.date;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        let now = Local::now().date_naive();
+        if ctx.input(|i| i.viewport().close_requested()) {
+            if let Some(editor) = self.editor.take_if(|editor| editor.changed()) {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                Popup::close_all(&ctx);
+                self.dismiss_editor(&ctx, editor);
+            } else if self.pending || !self.completions.pending.is_empty() {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+        }
+        if self.editor.is_none() && self.snapshot.is_some() {
+            let wheel = ctx.input(|i| {
+                if !self.list
+                    && i.modifiers.alt
+                    && i.pointer.hover_pos().is_some_and(|p| {
+                        self.calendar_paint
+                            .as_ref()
+                            .is_some_and(|paint| paint.bounds.contains(p))
+                    })
+                {
+                    i.raw
+                        .events
+                        .iter()
+                        .filter_map(|e| {
+                            if let Event::MouseWheel { delta, .. } = e {
+                                Some(delta.y)
+                            } else {
+                                None
+                            }
+                        })
+                        .sum::<f32>()
+                } else {
+                    0.0
+                }
+            });
+            if wheel != 0.0 {
+                self.zoom(if wheel > 0.0 { -1 } else { 1 });
+                ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::N)) {
+                self.act(Action::New(None));
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowUp)) {
+                self.zoom(-1);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowDown)) {
+                self.zoom(1);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.zoom(-1);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+                self.navigate(-1);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+                self.navigate(1);
+            }
+        }
+        let blocked = self.editor.is_some() || self.snapshot.is_none();
+        let mut actions = Vec::new();
+        let mut prepare_next = None;
+        let (_, overdue, undated) = self.snapshot.as_ref().map_or((0, 0, 0), |s| {
+            self.completions
+                .counts(s, self.today, self.sidebar_excluded_date())
+        });
+        let toolbar = Panel::top("toolbar")
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(Margin::symmetric(20, 12)),
+            )
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!blocked, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(strong_text("Taskview", 13.0).color(MUTED));
+                        ui.add_space(28.0);
+                        let to = usize::from(self.list);
+                        let from = if self.view_switch_started.is_some() {
+                            1 - to
+                        } else {
+                            to
+                        };
+                        for (index, button) in components::animated_selection(
+                            ui,
+                            &["Calendar", "List"],
+                            from,
+                            to,
+                            view_progress,
+                        )
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if button.clicked() {
+                                self.switch_screen(index == 1, frame_time);
+                            }
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if self.list {
+                            ui.label(strong_text(self.list_view.title(), 30.0).color(INK));
+                        } else {
+                            self.period_heading(
+                                ui,
+                                self.stage_zoom.as_ref().map_or(self.stage, |z| z.to_stage),
+                                30.0,
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if self.list {
+                                let active = self.list_view == ListView::Completed;
+                                if self
+                                    .list_state
+                                    .completed_button(ui, active, frame_time)
+                                    .clicked()
+                                {
+                                    self.set_list_view(if active {
+                                        ListView::Tasks
+                                    } else {
+                                        ListView::Completed
+                                    });
+                                }
+                            } else {
+                                let stages = [Stage::Day, Stage::Month, Stage::Year];
+                                let (from, to, progress) = self.stage_zoom.as_ref().map_or(
+                                    (self.stage, self.stage, 1.0),
+                                    |zoom| {
+                                        (zoom.from_stage, zoom.to_stage, zoom.progress(frame_time))
+                                    },
+                                );
+                                let buttons = components::animated_selection(
+                                    ui,
+                                    &["Day", "Month", "Year"],
+                                    2 - from as usize,
+                                    2 - to as usize,
+                                    progress,
+                                );
+                                for (stage, button) in stages.into_iter().zip(buttons) {
+                                    if button.clicked() {
+                                        actions.push(Action::Stage(stage));
+                                    }
+                                }
+                                ui.add_space(18.0);
+                                if components::period_action(
+                                    ui,
+                                    components::PeriodAction::Next,
+                                    components::ButtonKind::Secondary,
+                                    "Next · Right Arrow",
+                                )
+                                .clicked()
+                                {
+                                    self.navigate(1);
+                                }
+                                if components::period_action(
+                                    ui,
+                                    components::PeriodAction::Today,
+                                    components::ButtonKind::Secondary,
+                                    "Return to Today",
+                                )
+                                .clicked()
+                                {
+                                    self.go_to_today();
+                                }
+                                if components::period_action(
+                                    ui,
+                                    components::PeriodAction::Previous,
+                                    components::ButtonKind::Secondary,
+                                    "Previous · Left Arrow",
+                                )
+                                .clicked()
+                                {
+                                    self.navigate(-1);
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        let toolbar_rect = toolbar.response.rect;
+        ui.painter().line_segment(
+            [toolbar_rect.left_bottom(), toolbar_rect.right_bottom()],
+            Stroke::new(1.0, LINE),
+        );
+        if let Some(snapshot) = self.snapshot.clone() {
+            let changes = self.completions.date_changes(&snapshot.store);
+            let count_on = |date| {
+                snapshot
+                    .index
+                    .counts
+                    .get(&date)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add_signed(changes.get(&date).copied().unwrap_or(0))
+            };
+            if self.list {
+                self.list_state.begin_frame();
+                self.day_flights.settle(false);
+            } else {
+                self.day_flights.begin_frame(
+                    frame_time,
+                    &mut self.calendar_sidebar,
+                    &mut self.day_rows,
+                    motion::reduced(&ctx),
+                );
+            }
+            if self.list && self.list_state.has_sidebar() {
+                let sidebar_width = self.list_sidebar_width(ui.available_width());
+                Panel::right("sidebar_rail")
+                    .exact_size(sidebar_width)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(Frame::new().fill(RAIL).inner_margin(16))
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(!blocked, |ui| {
+                            self.list_state.render_sidebar(
+                                ui,
+                                &snapshot,
+                                self.today,
+                                self.list_view,
+                                &self.completions,
+                                &mut actions,
+                            );
+                        });
+                    });
+            }
+            let sidebar = &mut self.calendar_sidebar;
+            let show_sidebar = !sidebar.values.is_empty()
+                || sidebar
+                    .sidebar_motion
+                    .as_ref()
+                    .is_some_and(|motion| motion.has_visible_rows());
+            if !self.list && !show_sidebar && sidebar.sidebar_motion.is_none() {
+                sidebar.sidebar_motion =
+                    Some(Box::new(sidebar_motion::SidebarMotion::empty_initialized()));
+            }
+            if !self.list && show_sidebar {
+                let sidebar_width = self.list_sidebar_width(ui.available_width());
+                Panel::right("sidebar_rail")
+                    .exact_size(sidebar_width)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(Frame::new().fill(RAIL).inner_margin(16))
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(!blocked, |ui| {
+                            render_rows(
+                                ui,
+                                TaskView::Sidebar,
+                                &mut self.calendar_sidebar,
+                                &snapshot,
+                                self.today,
+                                false,
+                                overdue,
+                                undated,
+                                &self.completions,
+                                &mut actions,
+                            );
+                        });
+                    });
+            }
+            CentralPanel::default()
+                .frame(
+                    Frame::new()
+                        .fill(PAPER)
+                        .inner_margin(Margin::symmetric(OUTER_GUTTER, 12)),
+                )
+                .show(ui, |pane| {
+                    self.visible_cards.clear();
+                    let pane_rect = pane.max_rect().intersect(pane.clip_rect());
+                    let action_row = Rect::from_min_max(
+                        pos2(
+                            pane_rect.left(),
+                            pane_rect.bottom() - components::ACTION_HEIGHT,
+                        ),
+                        pane_rect.right_bottom(),
+                    );
+                    let mut bounds = pane_rect;
+                    if self.list {
+                        bounds.max.y = action_row.top() - 8.0;
+                    } else if self.stage == Stage::Day {
+                        bounds.max += vec2(DAY_ACTION_GAP, DAY_ACTION_GAP);
+                    }
+                    let mut content = pane.new_child(
+                        UiBuilder::new()
+                            .id_salt(("main_content", self.list.then_some(self.list_view)))
+                            .max_rect(bounds),
+                    );
+                    content.set_clip_rect(bounds);
+                    let ui = &mut content;
+                    capture_enabled(&ctx, !self.list);
+                    let start = paint_index(ui);
+                    let surface = match self.stage {
+                        Stage::Month => Some(ElementId::MonthSurface(month(self.selected))),
+                        Stage::Day => None,
+                        Stage::Year => None,
+                    };
+                    if !self.list
+                        && let Some(key) = surface
+                    {
+                        element(ui, key, |ui| ui.painter().rect_filled(bounds, 0, PAPER));
+                    }
+                    ui.scope(|ui| {
+                        if self.stage_zoom.is_some() {
+                            ui.visuals_mut().disabled_alpha = 1.0;
+                            ui.disable();
+                        }
+                        ui.add_enabled_ui(!blocked, |ui| {
+                            if !self.list && self.stage == Stage::Day {
+                                self.day_panel(ui, &snapshot, &mut actions);
+                            } else if self.list {
+                                self.list_state.render_main(
+                                    ui,
+                                    &snapshot,
+                                    self.today,
+                                    self.list_view,
+                                    &self.completions,
+                                    &mut actions,
+                                );
+                            } else {
+                                match self.stage {
+                                    Stage::Month => self.months(ui, &snapshot, &mut actions),
+                                    Stage::Year => self.years(ui, &count_on, &mut actions),
+                                    Stage::Day => {}
+                                }
+                            }
+                        });
+                    });
+                    if !self.list {
+                        capture_span(ui, start);
+                    }
+                    capture_enabled(&ctx, false);
+                    if !self.list {
+                        let mut paint =
+                            CalendarPaint::capture(&ctx, bounds, self.visible_cards.clone());
+                        let required = self
+                            .stage_zoom
+                            .as_ref()
+                            .map_or_else(Default::default, |z| z.source.month_sections.clone());
+                        paint.complete_year_months(ui, &required, &count_on, self.today);
+                        if let Some(zoom) = &mut self.stage_zoom {
+                            zoom.source.complete_year_months(
+                                ui,
+                                &paint.month_sections,
+                                &count_on,
+                                self.today,
+                            );
+                            if zoom.prepare(self.stage, &paint, ctx.cumulative_frame_nr()) {
+                                prepare_next = Some(zoom.to_stage);
+                            }
+                            zoom.paint(ui, &paint, frame_time);
+                        }
+                        self.calendar_paint = Some(paint);
+                    }
+                    if self.new_task_action(pane, action_row, frame_time, blocked) {
+                        actions.push(Action::New(None));
+                    }
+                });
+            if !self.list {
+                self.day_flights.finish_frame(
+                    ui,
+                    &ctx,
+                    &snapshot,
+                    self.today,
+                    frame_time,
+                    &mut self.calendar_sidebar,
+                    &self.day_rows,
+                    &self.completions,
+                );
+            }
+        } else {
+            CentralPanel::default()
+                .frame(Frame::new().fill(PAPER))
+                .show(ui, |ui| {
+                    if self.error.is_none() {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("Opening Your Calendar…").color(MUTED));
+                        });
+                    }
+                });
+        }
+        if self.list {
+            self.list_state.paint_flights(&ctx, frame_time);
+        }
+        for action in actions {
+            self.act(action);
+        }
+        if let Some(stage) = prepare_next
+            && self.stage_zoom.is_some()
+        {
+            self.stage = stage;
+            self.reset_calendar();
+        }
+        if self.stage_zoom.is_none()
+            && !self.list
+            && !blocked
+            && let Some(stage) = self.reveal_stage.take().or(self.target_stage)
+        {
+            self.set_stage(stage);
+        }
+        let clock = if self.editor.is_some() {
+            self.today
+        } else {
+            now
+        };
+        if self
+            .failed_range_at
+            .is_some_and(|date| date != self.selected)
+            || self
+                .failed_range_clock
+                .is_some_and(|failed_clock| failed_clock != clock)
+        {
+            self.failed_range_at = None;
+            self.failed_range_clock = None;
+        }
+        let through = horizon(self.selected).max(horizon(clock)).max(self.ensured);
+        if !self.pending
+            && self.completions.pending.is_empty()
+            && self.snapshot.is_some()
+            && self.failed_range_at != Some(self.selected)
+            && (through > self.ensured || clock != self.today)
+            && self.send(Command::Ensure(through, clock))
+        {
+            self.pending_range = Some((through, clock));
+            self.failed_range_at = None;
+            self.failed_range_clock = None;
+        }
+        if let Some(id) = self.added_task.take()
+            && !added_task_visible(&ctx)
+            && let Some(task) = self.snapshot.as_ref().and_then(|s| s.store.tasks.get(&id))
+        {
+            let title = notice_title(&task.title);
+            let message = task.due.map_or_else(
+                || format!("Added “{title}” with No Due Date"),
+                |date| format!("Added “{title}” for {}", date.format("%-d %B")),
+            );
+            self.task_notice(
+                message,
+                TaskNoticeAction::ShowTask(id),
+                Some(SHOW_TASK_LIFETIME),
+            );
+        }
+        self.show_notification_banner(&ctx, ctx.content_rect().bottom());
+        self.show_editor(&ctx);
+        components::focus_feedback(&ctx);
+    }
+
+    fn new_task_action(&self, pane: &mut Ui, row: Rect, now: f64, blocked: bool) -> bool {
+        let visibility = if let Some(zoom) = &self.stage_zoom {
+            let elapsed = zoom
+                .started
+                .map_or(0.0, |start| (now - start) / zoom.duration());
+            let reveal = |progress: f64| motion::ease_out(((progress - 0.55) / 0.45) as f32);
+            match (zoom.from_stage, zoom.to_stage) {
+                (Stage::Year, _) => reveal(elapsed),
+                (_, Stage::Year) => reveal(1.0 - elapsed),
+                _ => 1.0,
+            }
+        } else if self.can_create_task() {
+            1.0
+        } else {
+            0.0
+        };
+        if visibility == 0.0 {
+            return false;
+        }
+        let mut ui = pane.new_child(
+            UiBuilder::new()
+                .id_salt("new_task_action")
+                .max_rect(row.translate(vec2(0.0, (1.0 - visibility) * row.height())))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        ui.set_clip_rect(row);
+        if !blocked {
+            ui.visuals_mut().disabled_alpha = 1.0;
+        }
+        if blocked || visibility < 1.0 || !self.can_create_task() {
+            ui.disable();
+        }
+        primary(&mut ui, "+  New Task").clicked()
+    }
+
+    fn day_panel(&mut self, ui: &mut Ui, snapshot: &Snapshot, actions: &mut Vec<Action>) {
+        let panel = ui.max_rect().intersect(ui.clip_rect());
+        self.visible_cards.insert(self.selected, panel);
+        element(ui, ElementId::DaySurface(self.selected), |ui| {
+            ui.painter().add(day_surface(panel, BASE, Stage::Day))
+        });
+        let inner = panel.shrink(16.0);
+        let marker = Rect::from_min_size(inner.min, DateMarker::DAY.size);
+        DateMarker::DAY.paint(
+            ui,
+            self.selected,
+            marker,
+            self.selected == self.today,
+            false,
+        );
+        let day_overdue = self.selected < self.today
+            && snapshot
+                .index
+                .counts
+                .get(&self.selected)
+                .copied()
+                .unwrap_or(0)
+                > 0;
+        paint_aligned_text(
+            ui,
+            pos2(marker.right() + 10.0, marker.center().y),
+            Align2::LEFT_CENTER,
+            relative_label(self.selected, self.today),
+            if day_overdue {
+                strong_font(14.0)
+            } else {
+                FontId::proportional(14.0)
+            },
+            if day_overdue { RED } else { MUTED },
+        );
+        let content = Rect::from_min_max(pos2(inner.left(), marker.bottom() + 12.0), inner.max);
+        ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(content));
+            render_rows(
+                ui,
+                TaskView::Day,
+                &mut self.day_rows,
+                snapshot,
+                self.today,
+                true,
+                0,
+                0,
+                &self.completions,
+                actions,
+            );
+        });
+    }
+    fn visible_stage(&self) -> Stage {
+        self.stage_zoom
+            .as_ref()
+            .map_or(self.stage, |z| z.from_stage)
+    }
+    fn period_heading(&self, ui: &mut Ui, stage: Stage, size: f32) {
+        if ui.layout().is_vertical() {
+            ui.horizontal(|ui| self.period_heading(ui, stage, size));
+            return;
+        }
+
+        let date = self.selected;
+        let month_key = ElementId::MonthName(month(date));
+        let weekday = ElementId::Weekday(month(date), date.weekday().num_days_from_monday());
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let text = |ui: &mut Ui, key, value: String| {
+                element(ui, key, |ui| ui.label(strong_text(value, size).color(INK)))
+            };
+            match stage {
+                Stage::Year => {
+                    text(ui, ElementId::Year(date.year()), date.year().to_string());
+                }
+                Stage::Month => {
+                    text(ui, month_key, date.format("%B").to_string());
+                    ui.label(RichText::new(" ").size(size));
+                    text(ui, ElementId::Year(date.year()), date.year().to_string());
+                }
+                Stage::Day => {
+                    text(ui, weekday, date.format("%A, ").to_string());
+                    let number = text(ui, ElementId::DayNumber(date), date.day().to_string());
+                    if date == self.today {
+                        element(ui, ElementId::Highlight(date), |ui| {
+                            ui.painter()
+                                .rect_filled(number.rect, 0, Color32::TRANSPARENT)
+                        });
+                    }
+                    ui.label(RichText::new(" ").size(size));
+                    text(ui, month_key, date.format("%B").to_string());
+                    ui.label(RichText::new(" ").size(size));
+                    text(ui, ElementId::Year(date.year()), date.year().to_string());
+                }
+            }
+        });
+    }
+    fn show_too_small(&self, ui: &mut Ui, available: Vec2) {
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, PAPER);
+
+        let reduced = motion::reduced(&ctx);
+        if !reduced {
+            ctx.request_repaint();
+        }
+        let time = if reduced { 0.0 } else { ctx.input(|i| i.time) };
+        let (outer_gap, squish) = corner_push_pose(time);
+        let short_side = rect.width().min(rect.height());
+        let base_len = (short_side * 0.08).clamp(16.0, 26.0);
+        let arm_len = base_len * (1.0 + 0.40 * squish);
+        let thick = 6.0 * (1.0 - 0.35 * squish);
+        // Keep the stroke's outer edge at `outer_gap` from the window wall so `outer_gap == 0`
+        // pins the bracket flush against the corner while it compresses thinner and spreads longer.
+        let inset = outer_gap + thick * 0.5;
+        let bracket_color = ACCENT.gamma_multiply(0.85);
+        for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            let corner = pos2(
+                if sx < 0.0 {
+                    rect.left() + inset
+                } else {
+                    rect.right() - inset
+                },
+                if sy < 0.0 {
+                    rect.top() + inset
+                } else {
+                    rect.bottom() - inset
+                },
+            );
+            let h_tip = corner + vec2(-sx * arm_len, 0.0);
+            let v_tip = corner + vec2(0.0, -sy * arm_len);
+            ui.painter().add(epaint::PathShape::line(
+                vec![h_tip, corner, v_tip],
+                Stroke::new(thick, bracket_color),
+            ));
+        }
+
+        let w = available.x.round() as u32;
+        let h = available.y.round() as u32;
+        let w_color = hot_cold_color(available.x, MIN_RESIZE_SIZE[0], MIN_WINDOW_SIZE[0]);
+        let h_color = hot_cold_color(available.y, MIN_RESIZE_SIZE[1], MIN_WINDOW_SIZE[1]);
+        let title_size = (short_side * 0.075).clamp(16.0, 22.0);
+        let size_text_size = (short_side * 0.055).clamp(13.0, 16.0);
+
+        let title = ui.painter().layout_no_wrap(
+            "Window Too Small".to_owned(),
+            FontId::new(title_size, FontFamily::Name("semibold".into())),
+            INK,
+        );
+        let mut job = egui::text::LayoutJob::default();
+        let size_font = FontId::new(size_text_size, FontFamily::Name("semibold".into()));
+        job.append(
+            &w.to_string(),
+            0.0,
+            egui::TextFormat::simple(size_font.clone(), w_color),
+        );
+        job.append(
+            " × ",
+            0.0,
+            egui::TextFormat::simple(size_font.clone(), MUTED),
+        );
+        job.append(
+            &h.to_string(),
+            0.0,
+            egui::TextFormat::simple(size_font, h_color),
+        );
+        let size_galley = ui.painter().layout_job(job);
+
+        let gap = 8.0;
+        let total_h = title.size().y + gap + size_galley.size().y;
+        let center = rect.center();
+        let title_pos = pos2(center.x - title.size().x * 0.5, center.y - total_h * 0.5);
+        let size_pos = pos2(
+            center.x - size_galley.size().x * 0.5,
+            title_pos.y + title.size().y + gap,
+        );
+        ui.painter().galley(title_pos, title, INK);
+        ui.painter().galley(size_pos, size_galley, INK);
+    }
+}
+
+fn hot_cold_color(value: f32, min_resize: f32, target: f32) -> Color32 {
+    if value >= target {
+        return Color32::from_rgb(30, 122, 75);
+    }
+    let t = ((value - min_resize) / (target - min_resize)).clamp(0.0, 1.0);
+    let cold = (178.0_f32, 48.0_f32, 68.0_f32);
+    let warm = (186.0_f32, 118.0_f32, 28.0_f32);
+    Color32::from_rgb(
+        (cold.0 + (warm.0 - cold.0) * t).round() as u8,
+        (cold.1 + (warm.1 - cold.1) * t).round() as u8,
+        (cold.2 + (warm.2 - cold.2) * t).round() as u8,
+    )
+}
+
+fn corner_push_pose(time: f64) -> (f32, f32) {
+    const CYCLE: f64 = 2.30;
+    let t = time.rem_euclid(CYCLE) as f32;
+    let rest = 18.0_f32;
+    let rebound = 4.5_f32;
+    if t < 0.40 {
+        (rest, 0.0)
+    } else if t < 0.76 {
+        // Accelerate into rigid wall contact (cubic ease-in).
+        let u = (t - 0.40) / 0.36;
+        let ease = u * u * u;
+        (rest * (1.0 - ease), 0.0)
+    } else if t < 0.84 {
+        // Fast forceful compression against the corner.
+        let u = (t - 0.76) / 0.08;
+        let ease = 1.0 - (1.0 - u).powi(3);
+        (0.0, ease)
+    } else if t < 0.89 {
+        // Brief hold under pressure.
+        (0.0, 1.0)
+    } else if t < 1.07 {
+        // Slower sponge-like unsquish while staying pressed flush against the wall.
+        let u = (t - 0.89) / 0.18;
+        let sponge = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 + 0.45 * u);
+        (0.0, (1.0 - sponge).max(0.0))
+    } else if t < 1.27 {
+        // Slight, smooth elastic rebound off the corner before driving back in.
+        let u = (t - 1.07) / 0.20;
+        let gap = if u < 0.45 {
+            let v = u / 0.45;
+            rebound * (3.0 * v * v - 2.0 * v * v * v)
+        } else {
+            let v = (u - 0.45) / 0.55;
+            rebound * (1.0 - v * v)
+        };
+        (gap, 0.0)
+    } else if t < 1.34 {
+        // Second forceful squish directly against the corner.
+        let u = (t - 1.27) / 0.07;
+        let ease = 1.0 - (1.0 - u).powi(3);
+        (0.0, 0.85 * ease)
+    } else if t < 1.39 {
+        // Brief second hold under pressure.
+        (0.0, 0.85)
+    } else if t < 1.58 {
+        // Sponge unsquish back to unstrained shape while still flush at the corner.
+        let u = (t - 1.39) / 0.19;
+        let sponge = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 + 0.45 * u);
+        (0.0, (0.85 * (1.0 - sponge)).max(0.0))
+    } else if t < 1.90 {
+        // Smooth glide back to rest position.
+        let u = (t - 1.58) / 0.32;
+        let ease = 1.0 - (1.0 - u).powi(2);
+        (rest * ease, 0.0)
+    } else {
+        (rest, 0.0)
+    }
+}
+impl eframe::App for CalendarApp {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+fn style(ctx: &Context) {
+    components::configure(ctx);
+}
+fn selectable<'a>(ui: &mut Ui, selected: bool, text: impl IntoAtoms<'a>) -> Response {
+    components::selectable(ui, selected, text)
+}
+fn selectable_value<'a, T: PartialEq>(
+    ui: &mut Ui,
+    current: &mut T,
+    value: T,
+    text: impl IntoAtoms<'a>,
+) -> Response {
+    let mut response = selectable(ui, *current == value, text);
+    if response.clicked() && *current != value {
+        *current = value;
+        response.mark_changed();
+    }
+    response
+}
+
+fn occurrence_scope(ui: &mut Ui, future: &mut bool) {
+    ui.horizontal_wrapped(|ui| {
+        for (scope, label) in [
+            (false, "Only This Occurrence"),
+            (true, "This and Future Occurrences"),
+        ] {
+            selectable_value(ui, future, scope, label);
+        }
+    });
+}
+
+fn primary(ui: &mut Ui, text: &str) -> Response {
+    components::action(ui, text, components::ButtonKind::Primary)
+}
+// Center visible glyph ink rather than the font's ascender/descender box.
+// Kept shared with animation geometry so entering/leaving a view cannot nudge text.
+fn aligned_galley(at: Pos2, anchor: Align2, text: Arc<egui::Galley>, color: Color32) -> Shape {
+    let bounds = if text.mesh_bounds.is_finite() && text.mesh_bounds.is_positive() {
+        text.mesh_bounds
+    } else {
+        text.rect
+    };
+    let placed = anchor.anchor_size(at, bounds.size());
+    Shape::galley(placed.min - bounds.min.to_vec2(), text, color)
+}
+fn paint_aligned_text(
+    ui: &Ui,
+    at: Pos2,
+    anchor: Align2,
+    text: impl Into<String>,
+    font: FontId,
+    color: Color32,
+) -> Rect {
+    let text = ui.painter().layout_no_wrap(text.into(), font, color);
+    let shape = aligned_galley(at, anchor, text, color);
+    let bounds = shape.visual_bounding_rect();
+    ui.painter().add(shape);
+    bounds
+}
+fn galley(ui: &Ui, text: String, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+    components::balanced_text(
+        ui,
+        text::LayoutJob::simple(text, FontId::proportional(size), color, width.max(15.0)),
+    )
+}
+
+#[cfg(test)]
+mod tests;

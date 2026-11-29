@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Taskview
+Comment=Linux desktop calendar for dated, undated, and recurring tasks
+Exec=taskview
+Terminal=false
+Categories=Office;Calendar;
+Keywords=taskview;tasks;calendar;
+StartupWMClass=taskview

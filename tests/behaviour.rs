@@ -1,0 +1,322 @@
+use std::collections::BTreeSet;
+use taskview::{model::*, persistence::TaskFile};
+fn date(s: &str) -> Date {
+    s.parse().unwrap()
+}
+fn draft(title: &str, due: Option<&str>) -> Draft {
+    Draft {
+        title: title.into(),
+        notes: String::new(),
+        due: due.map(date),
+        priority: 5,
+        rule: None,
+    }
+}
+fn repeating(frequency: Frequency, ending: Ending) -> Draft {
+    Draft {
+        rule: Some(Rule {
+            frequency,
+            interval: 1,
+            ending,
+        }),
+        ..draft("Repeat", Some("2026-01-31"))
+    }
+}
+fn ids(store: &Store) -> Vec<Id> {
+    let mut values: Vec<_> = store.tasks.values().collect();
+    values.sort_by_key(|t| t.occurrence.as_ref().unwrap().index);
+    values.iter().map(|t| t.id).collect()
+}
+
+#[test]
+fn monthly_dates_recover_after_short_months() {
+    let rule = Rule {
+        frequency: Frequency::Months,
+        interval: 1,
+        ending: Ending::Never,
+    };
+    assert_eq!(
+        rule.preview(date("2028-01-31")),
+        ["2028-01-31", "2028-02-29", "2028-03-31", "2028-04-30"].map(date)
+    );
+    assert_eq!(rule.at(date("2026-01-31"), 1), Some(date("2026-02-28")));
+}
+#[test]
+fn weekly_anchor_and_inclusive_limits() {
+    let mut rule = Rule {
+        frequency: Frequency::Weeks {
+            weekdays: BTreeSet::from([0, 4]),
+        },
+        interval: 2,
+        ending: Ending::Count(4),
+    };
+    assert_eq!(
+        rule.preview(date("2026-11-18")),
+        ["2026-11-20", "2026-11-30", "2026-12-04", "2026-12-14"].map(date)
+    );
+    assert_eq!(rule.at(date("2026-11-18"), 4), None);
+    rule.ending = Ending::Until(date("2026-12-04"));
+    assert_eq!(rule.preview(date("2026-11-18")).len(), 3);
+    rule.ending = Ending::Until(date("2026-11-19"));
+    assert!(rule.validate(date("2026-11-18")).is_err());
+}
+#[test]
+fn invalid_rules_fail_before_mutation() {
+    let mut store = Store::default();
+    let before = store.clone();
+    assert!(store.add(&draft("  ", None)).is_err());
+    let d = repeating(
+        Frequency::Weeks {
+            weekdays: BTreeSet::new(),
+        },
+        Ending::Never,
+    );
+    assert!(store.add(&d).is_err());
+    assert_eq!(store, before);
+}
+#[test]
+fn counts_order_and_completion_are_independent() {
+    let mut store = Store::default();
+    let b = store.add(&draft("Beta", Some("2026-11-16"))).unwrap();
+    let a = store.add(&draft("alpha", Some("2026-11-16"))).unwrap();
+    let high = store
+        .add(&Draft {
+            priority: 1,
+            ..draft("Urgent", Some("2026-11-16"))
+        })
+        .unwrap();
+    store.toggle(a).unwrap();
+    let index = Index::new(&store, date("2026-11-17"));
+    assert_eq!(index.on(date("2026-11-16")), &[high, a, b]);
+    assert_eq!(index.counts[&date("2026-11-16")], 2);
+    assert_eq!(index.overdue, vec![high, b]);
+    store.toggle(a).unwrap();
+    assert_eq!(
+        Index::new(&store, date("2026-11-17")).on(date("2026-11-16")),
+        &[high, a, b]
+    );
+}
+#[test]
+fn individual_moved_or_deleted_occurrences_never_regenerate() {
+    let mut store = Store::default();
+    store
+        .add(&repeating(Frequency::Months, Ending::Count(5)))
+        .unwrap();
+    store.ensure(date("2026-12-31")).unwrap();
+    let ids = ids(&store);
+    store
+        .edit(
+            ids[1],
+            &draft("Moved", Some("2026-06-10")),
+            false,
+            date("2026-12-31"),
+        )
+        .unwrap();
+    store.remove(ids[2], false).unwrap();
+    store.ensure(date("2028-12-31")).unwrap();
+    assert_eq!(store.tasks.len(), 4);
+    assert_eq!(store.tasks[&ids[1]].due, Some(date("2026-06-10")));
+    assert_eq!(store.tasks[&ids[3]].due, Some(date("2026-04-30")));
+}
+#[test]
+fn future_edits_preserve_completed_and_customized_slots_without_duplicates() {
+    let mut store = Store::default();
+    store
+        .add(&repeating(Frequency::Months, Ending::Count(5)))
+        .unwrap();
+    store.ensure(date("2026-12-31")).unwrap();
+    let ids = ids(&store);
+    store.toggle(ids[1]).unwrap();
+    store.toggle(ids[2]).unwrap();
+    store
+        .edit(
+            ids[3],
+            &draft("Custom", Some("2026-08-01")),
+            false,
+            date("2026-12-31"),
+        )
+        .unwrap();
+    let mut replacement = repeating(Frequency::Months, Ending::Count(4));
+    replacement.due = Some(date("2026-02-28"));
+    replacement.title = "New schedule".into();
+    store
+        .edit(ids[1], &replacement, true, date("2026-12-31"))
+        .unwrap();
+    assert_eq!(store.tasks.len(), 5);
+    assert!(store.tasks[&ids[2]].done);
+    assert_eq!(store.tasks[&ids[3]].title, "Custom");
+    assert_eq!(store.tasks[&ids[3]].due, Some(date("2026-08-01")));
+    assert!(
+        store
+            .tasks
+            .values()
+            .find(|t| t.title == "New schedule" && t.due == Some(date("2026-02-28")))
+            .unwrap()
+            .done
+    );
+    store.validate().unwrap();
+    let before = store.clone();
+    store.ensure(date("2030-01-01")).unwrap();
+    assert_eq!(before, store);
+}
+#[test]
+fn future_delete_preserves_history_and_exceptions_but_removes_selected() {
+    let mut store = Store::default();
+    store
+        .add(&repeating(Frequency::Months, Ending::Count(5)))
+        .unwrap();
+    store.ensure(date("2026-12-31")).unwrap();
+    let ids = ids(&store);
+    store.toggle(ids[1]).unwrap();
+    store.toggle(ids[2]).unwrap();
+    store
+        .edit(ids[3], &draft("Custom", None), false, date("2026-12-31"))
+        .unwrap();
+    store.remove(ids[1], true).unwrap();
+    store.ensure(date("2027-12-31")).unwrap();
+    assert_eq!(
+        store.tasks.keys().copied().collect::<Vec<_>>(),
+        vec![ids[0], ids[2], ids[3]]
+    );
+}
+#[test]
+fn later_only_shows_next_unfinished_upcoming_per_series() {
+    let today = date("2026-01-31");
+    let mut store = Store::default();
+    store
+        .add(&repeating(Frequency::Months, Ending::Count(5)))
+        .unwrap();
+    store.ensure(date("2026-12-31")).unwrap();
+    let list = ids(&store);
+    assert!(Index::new(&store, today).later(&store, today).is_empty());
+    store.toggle(list[0]).unwrap();
+    assert_eq!(
+        Index::new(&store, today).later(&store, today),
+        vec![list[1]]
+    );
+    store.toggle(list[1]).unwrap();
+    assert_eq!(
+        Index::new(&store, today).later(&store, today),
+        vec![list[2]]
+    );
+}
+#[test]
+fn later_includes_tomorrow_and_completed_one_offs_but_not_today_or_undated() {
+    let today = date("2026-11-16");
+    let mut store = Store::default();
+    for (title, due) in [
+        ("Overdue", Some("2026-11-15")),
+        ("Today", Some("2026-11-16")),
+        ("Undated", None),
+    ] {
+        store.add(&draft(title, due)).unwrap();
+    }
+    let tomorrow = store.add(&draft("s", Some("2026-11-17"))).unwrap();
+    let december = store.add(&draft("December", Some("2026-12-01"))).unwrap();
+    let january = store.add(&draft("January", Some("2027-01-01"))).unwrap();
+    store.toggle(december).unwrap();
+    assert_eq!(
+        Index::new(&store, today).later(&store, today),
+        vec![tomorrow, december, january]
+    );
+}
+
+#[test]
+fn json_roundtrip_and_exclusive_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let (file, mut store) = TaskFile::open(&path).unwrap();
+    assert!(TaskFile::open(&path).is_err());
+    store.add(&draft("Keep me", None)).unwrap();
+    file.save(&store).unwrap();
+    drop(file);
+    let (_, loaded) = TaskFile::open(&path).unwrap();
+    assert_eq!(store, loaded);
+}
+#[test]
+fn invalid_or_old_json_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    for content in [
+        "broken",
+        r#"{"version":1,"tasks":[],"series":[]}"#,
+        r#"{"version":2,"next_id":1,"tasks":{},"series":null}"#,
+    ] {
+        std::fs::write(&path, content).unwrap();
+        assert!(TaskFile::open(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    }
+}
+#[test]
+fn huge_intervals_and_calendar_bounds_do_not_panic() {
+    for frequency in [
+        Frequency::Days,
+        Frequency::Months,
+        Frequency::Weeks {
+            weekdays: BTreeSet::from([0]),
+        },
+    ] {
+        let rule = Rule {
+            frequency,
+            interval: u32::MAX,
+            ending: Ending::Never,
+        };
+        assert_eq!(rule.at(date("2026-11-16"), u32::MAX), None);
+    }
+    assert_eq!(shift_month(date("9999-12-31"), 1), None);
+}
+
+#[test]
+fn sparse_series_keeps_next_upcoming_occurrence_available() {
+    let today = date("2026-01-31");
+    let mut store = Store::default();
+    let mut d = repeating(Frequency::Months, Ending::Count(3));
+    d.rule.as_mut().unwrap().interval = 120;
+    store.add(&d).unwrap();
+    store.ensure(horizon(today)).unwrap();
+    store.toggle(ids(&store)[0]).unwrap();
+    assert!(store.ensure_next(today).unwrap());
+    let next = Index::new(&store, today).later(&store, today);
+    assert_eq!(next.len(), 1);
+    assert_eq!(store.tasks[&next[0]].due, Some(date("2036-01-31")));
+    assert!(!store.ensure_next(today).unwrap());
+    store.toggle(next[0]).unwrap();
+    store.ensure_next(today).unwrap();
+    assert_eq!(store.tasks.len(), 3);
+    store.validate().unwrap();
+}
+
+#[test]
+fn failed_validation_leaves_saved_file_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let (file, mut store) = TaskFile::open(&path).unwrap();
+    let id = store.add(&draft("Original", None)).unwrap();
+    file.save(&store).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    store.tasks.get_mut(&id).unwrap().priority = 0;
+    assert!(file.save(&store).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn exhausted_or_zero_next_id_is_rejected_without_mutation() {
+    let zero = Store {
+        next_id: 0,
+        ..Store::default()
+    };
+    assert!(zero.validate().is_err());
+
+    let mut store = Store::default();
+    store
+        .add(&repeating(Frequency::Days, Ending::Count(3)))
+        .unwrap();
+    store.next_id = u64::MAX;
+    let snapshot = store.clone();
+    assert!(store.add(&draft("Overflow", None)).is_err());
+    assert_eq!(store, snapshot);
+    assert!(store.ensure(date("2026-12-31")).is_err());
+    assert_eq!(store, snapshot);
+    assert!(store.ensure_next(date("2026-01-31")).is_err());
+    assert_eq!(store, snapshot);
+}

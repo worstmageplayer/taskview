@@ -1,0 +1,24 @@
+[package]
+name = "taskview"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.95"
+description = "Linux desktop calendar built with Rust (egui/eframe) for dated, undated, and recurring tasks"
+license = "GPL-3.0-only"
+readme = "README.md"
+
+[dependencies]
+chrono = { version = "0.4.45", features = ["serde"] }
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "clipboard", "glow", "wayland", "x11", "accesskit"] }
+fastrand = "2.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+[[bin]]
+name = "taskview"
+path = "src/main.rs"

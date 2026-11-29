@@ -1,0 +1,14 @@
+# Build artifacts
+/target/
+
+# Local runtime task data
+/data/
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

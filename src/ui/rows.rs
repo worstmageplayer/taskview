@@ -1,0 +1,397 @@
+//! Indexed task-list rows shared by Day and the Calendar sidebar.
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Row {
+    Heading(String),
+    Today,
+    Later,
+    Task(Id),
+    Empty(String),
+    Undated,
+}
+
+impl Row {
+    pub(super) fn height_in_ctx(
+        &self,
+        ctx: &Context,
+        snapshot: &Snapshot,
+        width: f32,
+        today: Date,
+        details: bool,
+        view: TaskView,
+    ) -> f32 {
+        match self {
+            Self::Task(id) => {
+                snapshot.store.tasks.get(id).map_or(0.0, |t| {
+                    components::task_height_in_ctx(
+                        ctx,
+                        t,
+                        width,
+                        today,
+                        view == TaskView::Sidebar && t.due != Some(today),
+                        details,
+                        view,
+                    )
+                }) + TASK_GAP
+            }
+            Self::Heading(_) | Self::Today | Self::Undated => 45.0,
+            Self::Later => 60.0,
+            Self::Empty(_) => 38.0,
+        }
+    }
+
+    pub(super) fn height(
+        &self,
+        ui: &Ui,
+        snapshot: &Snapshot,
+        width: f32,
+        today: Date,
+        details: bool,
+        view: TaskView,
+    ) -> f32 {
+        self.height_in_ctx(ui.ctx(), snapshot, width, today, details, view)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Rows {
+    pub(super) reveal: Option<TaskReveal>,
+    pub(super) scroll_top: f32,
+    pub(super) sidebar_motion: Option<Box<sidebar_motion::SidebarMotion>>,
+    pub(super) sidebar_heights: sidebar_motion::SidebarHeights,
+    pub(super) values: Vec<Row>,
+    pub(super) offsets: Vec<f32>,
+    pub(super) width: f32,
+    pub(super) origin: Pos2,
+    pub(super) hidden: BTreeSet<Id>,
+    pub(super) suppress_leaving: BTreeSet<Id>,
+}
+
+impl Rows {
+    pub(super) fn reveal_task(&mut self, id: Id, animate: bool) {
+        self.reveal = Some(TaskReveal {
+            id,
+            index: None,
+            motion: animate.then_some(motion::Scroll::Requested { approach: None }),
+        });
+    }
+
+    pub(super) fn record_scroll(
+        &mut self,
+        ui: &Ui,
+        state: scroll_area::State,
+        reveal: Option<(f32, Option<Id>)>,
+    ) {
+        self.scroll_top = state.clamped_offset().y;
+        if let Some((offset, None)) = reveal
+            && ui.input(|input| input.pointer.primary_down())
+            && (state.unclamped_offset().y - offset).abs() > 0.5
+        {
+            // A drag of the scrollbar or scroll area took control of the offset.
+            self.reveal = None;
+        }
+    }
+
+    pub(super) fn set(&mut self, values: Vec<Row>) {
+        self.values = values;
+        self.width = 0.0;
+    }
+
+    pub(super) fn day_task_rect(&self, id: Id) -> Option<Rect> {
+        if self.width <= 0.0 || self.offsets.len() != self.values.len() + 1 {
+            return None;
+        }
+        let index = self.values.iter().position(|r| *r == Row::Task(id))?;
+        let top = self.offsets[index];
+        let bottom = self.offsets[index + 1];
+        Some(Rect::from_min_size(
+            self.origin + vec2(0.0, top),
+            vec2(self.width, (bottom - top - TASK_GAP).max(0.0)),
+        ))
+    }
+
+    pub(super) fn sidebar_task_rect(
+        &mut self,
+        ctx: &Context,
+        snapshot: &Snapshot,
+        today: Date,
+        id: Id,
+    ) -> Option<Rect> {
+        if self.width <= 0.0 || self.sidebar_heights.len() != self.values.len() {
+            return None;
+        }
+        let index = self.values.iter().position(|r| *r == Row::Task(id))?;
+        let width = self.width;
+        if index < 256 {
+            let upto = self.sidebar_heights.top(index);
+            let values = &self.values;
+            self.sidebar_heights.prepare(0.0, upto, &|i| {
+                values[i].height_in_ctx(ctx, snapshot, width, today, false, TaskView::Sidebar)
+            });
+        }
+        let top = self.sidebar_heights.top(index);
+        let row_h = self.sidebar_heights.row_height(index).unwrap_or_else(|| {
+            self.values[index].height_in_ctx(ctx, snapshot, width, today, false, TaskView::Sidebar)
+        });
+        Some(Rect::from_min_size(
+            self.origin + vec2(0.0, top),
+            vec2(width, (row_h - TASK_GAP).max(0.0)),
+        ))
+    }
+
+    fn layout(
+        &mut self,
+        ui: &Ui,
+        snapshot: &Snapshot,
+        width: f32,
+        today: Date,
+        details: bool,
+        view: TaskView,
+    ) {
+        if (self.width - width).abs() < 0.5 && self.offsets.len() == self.values.len() + 1 {
+            return;
+        }
+        self.width = width;
+        self.offsets.clear();
+        self.offsets.reserve(self.values.len() + 1);
+        let mut y = 0.0;
+        self.offsets.push(y);
+        for row in &self.values {
+            y += row.height(ui, snapshot, width, today, details, view);
+            self.offsets.push(y);
+        }
+    }
+}
+
+pub(super) struct TaskReveal {
+    pub(super) id: Id,
+    pub(super) index: Option<usize>,
+    pub(super) motion: Option<motion::Scroll>,
+}
+
+impl TaskReveal {
+    pub(super) fn offset(
+        pending: &mut Option<Self>,
+        ui: &Ui,
+        rows: &[Row],
+        current: f32,
+        extent: f32,
+        row_top: impl FnOnce(usize) -> f32,
+    ) -> Option<(f32, Option<Id>)> {
+        let mut reveal = pending.take()?;
+        if !ui.is_enabled()
+            || (ui.rect_contains_pointer(ui.max_rect()) && motion::wheel_moved(ui.ctx()))
+        {
+            return None;
+        }
+        let row = Row::Task(reveal.id);
+        let index = reveal
+            .index
+            .filter(|&index| rows.get(index) == Some(&row))
+            .or_else(|| rows.iter().position(|candidate| *candidate == row))?;
+        let target = row_top(index);
+        if let Some(scroll) = &mut reveal.motion {
+            let (offset, finished) = scroll.offset(ui, current, target, extent);
+            if !finished {
+                reveal.index = Some(index);
+                *pending = Some(reveal);
+                return Some((offset, None));
+            }
+            return Some((offset, Some(reveal.id)));
+        }
+        Some((target, Some(reveal.id)))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_rows(
+    ui: &mut Ui,
+    view: TaskView,
+    rows: &mut Rows,
+    snapshot: &Snapshot,
+    today: Date,
+    details: bool,
+    overdue: usize,
+    undated: usize,
+    completions: &TaskCompletions,
+    actions: &mut Vec<Action>,
+) {
+    let day = view == TaskView::Day;
+    let width = ui.available_width() - if day { 0.0 } else { 12.0 };
+    if view == TaskView::Sidebar {
+        sidebar_motion::render(
+            ui,
+            rows,
+            snapshot,
+            today,
+            overdue,
+            undated,
+            completions,
+            actions,
+            width,
+        );
+        return;
+    }
+    rows.layout(ui, snapshot, width, today, details, view);
+    let end_padding = if day { components::ACTION_HEIGHT } else { 0.0 };
+    let extent = rows.offsets.last().copied().unwrap_or(0.0) + end_padding;
+    let reveal = TaskReveal::offset(
+        &mut rows.reveal,
+        ui,
+        &rows.values,
+        rows.scroll_top,
+        extent,
+        |index| rows.offsets[index],
+    );
+    let mut scroll = ScrollArea::vertical()
+        .id_salt(view.salt())
+        .auto_shrink([false, false]);
+    if let Some((offset, _)) = reveal {
+        scroll = scroll.vertical_scroll_offset(offset);
+    }
+    let result = scroll.show_viewport(ui, |ui, viewport| {
+        ui.set_min_height(extent);
+        let origin = ui.min_rect().min;
+        rows.origin = origin;
+        let start = rows
+            .offsets
+            .partition_point(|y| *y < viewport.min.y - 12.0)
+            .saturating_sub(1);
+        for n in start..rows.values.len() {
+            if rows.offsets[n] > viewport.max.y + 12.0 {
+                break;
+            }
+            if matches!(rows.values[n], Row::Task(id) if rows.hidden.contains(&id)) {
+                continue;
+            }
+            let top = rows.offsets[n];
+            let bottom = rows.offsets[n + 1];
+            let rect = Rect::from_min_size(
+                origin + vec2(0.0, top),
+                vec2(width, bottom - top - TASK_GAP),
+            );
+            draw_row(
+                ui,
+                &rows.values[n],
+                rect,
+                snapshot,
+                today,
+                overdue,
+                undated,
+                false,
+                details,
+                view,
+                reveal.and_then(|(_, focus)| focus),
+                completions,
+                actions,
+            );
+        }
+    });
+    rows.record_scroll(ui, result.state, reveal);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_row(
+    ui: &mut Ui,
+    row: &Row,
+    rect: Rect,
+    snapshot: &Snapshot,
+    today: Date,
+    overdue: usize,
+    undated: usize,
+    show_dates: bool,
+    details: bool,
+    view: TaskView,
+    focus: Option<Id>,
+    completions: &TaskCompletions,
+    actions: &mut Vec<Action>,
+) {
+    match row {
+        Row::Task(id) => {
+            if let Some(t) = snapshot.store.tasks.get(id) {
+                if focus == Some(*id) && ui.is_rect_visible(rect) {
+                    ui.memory_mut(|memory| {
+                        memory.request_focus(ui.scope_id().with((view.salt(), *id)))
+                    });
+                }
+                draw_task(
+                    ui,
+                    t,
+                    rect,
+                    today,
+                    show_dates && t.due != Some(today),
+                    details,
+                    view,
+                    completions.state(*id),
+                    actions,
+                );
+            }
+        }
+        Row::Heading(s) => {
+            let overdue_heading =
+                s_starts_overdue(row) || (view == TaskView::List && s.contains("Overdue"));
+            let s = if s == "Overdue" {
+                format!("! Overdue · {overdue}")
+            } else {
+                s.clone()
+            };
+            paint_aligned_text(
+                ui,
+                rect.left_center(),
+                Align2::LEFT_CENTER,
+                s,
+                strong_font(13.0),
+                if overdue_heading { RED } else { MUTED },
+            );
+        }
+        Row::Later => {
+            ui.painter().text(
+                rect.min + vec2(0.0, 10.0),
+                Align2::LEFT_TOP,
+                "Later",
+                strong_font(13.0),
+                SIDEBAR_LATER,
+            );
+            ui.painter().text(
+                rect.min + vec2(0.0, 32.0),
+                Align2::LEFT_TOP,
+                "From Tomorrow",
+                FontId::proportional(12.0),
+                MUTED,
+            );
+        }
+        Row::Today => {
+            paint_aligned_text(
+                ui,
+                rect.left_center(),
+                Align2::LEFT_CENTER,
+                "Today",
+                strong_font(13.0),
+                SIDEBAR_TODAY,
+            );
+        }
+        Row::Undated => {
+            paint_aligned_text(
+                ui,
+                rect.left_center(),
+                Align2::LEFT_CENTER,
+                format!("Undated · {undated}"),
+                strong_font(13.0),
+                SIDEBAR_UNDATED,
+            );
+        }
+        Row::Empty(s) => {
+            ui.painter().galley(
+                rect.min + vec2(0.0, 5.0),
+                galley(ui, s.clone(), 13.0, MUTED, rect.width()),
+                MUTED,
+            );
+        }
+    }
+}
+
+pub(super) fn s_starts_overdue(row: &Row) -> bool {
+    matches!(row, Row::Heading(s) if s == "Overdue")
+}

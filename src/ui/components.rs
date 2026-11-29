@@ -1,0 +1,1363 @@
+//! Shared controls and layout rules for the application and component gallery.
+use super::{RepeatUnit, motion, theme::*};
+use eframe::egui::*;
+use std::sync::Arc;
+mod date_input;
+mod notification;
+mod task_card;
+pub(super) use date_input::DateInput;
+pub(super) use notification::{Notification, NotificationBanner, NotificationEvent};
+pub(super) use task_card::{
+    TaskCompletion, TaskView, draw_flying_task, draw_task, task_height, task_height_in_ctx,
+};
+
+// Shared container rules; compact menus and control internals have their own insets.
+pub(super) const CONTAINER_PADDING: i8 = 24;
+pub(super) const ACTION_HEIGHT: f32 = 38.0;
+pub(super) const DIALOG_ACTION_GAP: f32 = 16.0;
+const PICKER_GAP: f32 = 6.0;
+
+pub(super) fn balanced_text(ui: &Ui, mut job: text::LayoutJob) -> Arc<Galley> {
+    if !job.wrap.max_width.is_finite() {
+        return ui.fonts_mut(|fonts| fonts.layout_job(job));
+    }
+    ui.fonts_mut(|fonts| {
+        let mut widest = job.wrap.max_width;
+        let original = fonts.layout_job(job.clone());
+        if original.elided
+            || original
+                .rows
+                .windows(2)
+                .all(|rows| rows[0].ends_with_newline)
+        {
+            return trim_wrapped_leading_whitespace(fonts, original);
+        }
+        let score = |galley: &Galley| {
+            let (mut widows, mut raggedness) = (0, 0.0);
+            for paragraph in galley.rows.split_inclusive(|row| row.ends_with_newline) {
+                if let [first, rest @ .., last] = paragraph {
+                    let mean = paragraph.iter().map(|row| row.size.x).sum::<f32>()
+                        / paragraph.len() as f32;
+                    raggedness += (first.size.x - mean).powi(2)
+                        + (last.size.x - mean).powi(2)
+                        + rest
+                            .iter()
+                            .map(|row| (row.size.x - mean).powi(2))
+                            .sum::<f32>();
+                    let mut words = last
+                        .glyphs
+                        .split(|glyph| glyph.chr.is_whitespace())
+                        .filter(|word| !word.is_empty());
+                    widows += usize::from(words.next().is_some() && words.next().is_none());
+                }
+            }
+            let split_words = galley
+                .rows
+                .windows(2)
+                .filter(|pair| {
+                    !pair[0].ends_with_newline
+                        && pair[0]
+                            .glyphs
+                            .last()
+                            .is_some_and(|glyph| glyph.chr.is_alphanumeric())
+                        && pair[1]
+                            .glyphs
+                            .first()
+                            .is_some_and(|glyph| glyph.chr.is_alphanumeric())
+                })
+                .count();
+            (split_words, widows, raggedness)
+        };
+        let mut best = original.clone();
+        let mut best_score = score(&best);
+        if best_score.0 == 0 && best_score.1 == 0 && best_score.2 <= (widest * 0.08).powi(2) {
+            return trim_wrapped_leading_whitespace(fonts, original);
+        }
+        let mut narrowest = widest * 0.5;
+        // Keep the original line count and hard breaks. Bound the extra layout
+        // work and let egui cache the candidate jobs alongside the natural wrap.
+        for _ in 0..4 {
+            let middle = (narrowest + widest) * 0.5;
+            job.wrap.max_width = middle;
+            let candidate = fonts.layout_job(job.clone());
+            if !candidate.elided
+                && candidate.size().y == original.size().y
+                && candidate.rows.len() == original.rows.len()
+                && candidate
+                    .rows
+                    .iter()
+                    .zip(&original.rows)
+                    .all(|(a, b)| a.ends_with_newline == b.ends_with_newline)
+            {
+                let candidate_score = score(&candidate);
+                if candidate_score < best_score {
+                    best = candidate;
+                    best_score = candidate_score;
+                }
+                widest = middle;
+            } else {
+                narrowest = middle;
+            }
+        }
+        trim_wrapped_leading_whitespace(fonts, best)
+    })
+}
+
+fn trim_wrapped_leading_whitespace(
+    fonts: &mut epaint::FontsView<'_>,
+    galley: Arc<Galley>,
+) -> Arc<Galley> {
+    let needs_trim = galley.rows.windows(2).any(|pair| {
+        !pair[0].ends_with_newline
+            && pair[1]
+                .glyphs
+                .first()
+                .is_some_and(|glyph| glyph.chr.is_whitespace())
+    });
+    if !needs_trim {
+        return galley;
+    }
+
+    let old_text = &galley.job.text;
+    let mut new_text = String::with_capacity(old_text.len() + galley.rows.len());
+    let mut old_to_new = vec![0usize; old_text.len() + 1];
+    let mut chars = old_text.char_indices().peekable();
+    let mut prev_ends_with_newline = true;
+    let last_row_idx = galley.rows.len().saturating_sub(1);
+
+    for (row_idx, row) in galley.rows.iter().enumerate() {
+        let mut remaining_glyphs = row.glyphs.len();
+        if row_idx > 0 && !prev_ends_with_newline {
+            let leading_ws = row
+                .glyphs
+                .iter()
+                .take_while(|glyph| glyph.chr.is_whitespace())
+                .count();
+            if leading_ws > 0 {
+                let before_newline = new_text.len();
+                new_text.push('\n');
+                let after_newline = new_text.len();
+                for skipped_idx in 0..leading_ws {
+                    if let Some((byte_idx, _)) = chars.next() {
+                        old_to_new[byte_idx] = if skipped_idx == 0 {
+                            before_newline
+                        } else {
+                            after_newline
+                        };
+                    }
+                }
+                remaining_glyphs -= leading_ws;
+            }
+        }
+
+        if row_idx == last_row_idx && galley.elided {
+            for (byte_idx, ch) in chars.by_ref() {
+                old_to_new[byte_idx] = new_text.len();
+                new_text.push(ch);
+            }
+            break;
+        }
+
+        for _ in 0..remaining_glyphs {
+            if let Some((byte_idx, ch)) = chars.next() {
+                old_to_new[byte_idx] = new_text.len();
+                new_text.push(ch);
+            }
+        }
+
+        if row.ends_with_newline
+            && let Some((byte_idx, ch)) = chars.next()
+        {
+            old_to_new[byte_idx] = new_text.len();
+            new_text.push(ch);
+        }
+
+        prev_ends_with_newline = row.ends_with_newline;
+    }
+
+    for (byte_idx, ch) in chars {
+        old_to_new[byte_idx] = new_text.len();
+        new_text.push(ch);
+    }
+    old_to_new[old_text.len()] = new_text.len();
+
+    let mut new_job = (*galley.job).clone();
+    new_job.text = new_text;
+    for section in &mut new_job.sections {
+        let start = old_to_new[section.byte_range.start.0.min(old_text.len())];
+        let end = old_to_new[section.byte_range.end.0.min(old_text.len())];
+        section.byte_range = text::ByteIndex(start)..text::ByteIndex(end.max(start));
+    }
+
+    fonts.layout_job(new_job)
+}
+
+pub(super) fn balanced_label(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
+    let mut job = Arc::unwrap_or_clone(text.into().into_layout_job(
+        ui.style(),
+        FontSelection::Default,
+        ui.text_valign(),
+    ));
+    job.wrap.max_width = ui.available_width();
+    let galley = balanced_text(ui, job);
+    ui.label(galley)
+}
+
+pub(super) fn dialog(ctx: &Context, id: &str) -> Modal {
+    let id = Id::unique(id);
+    let remaining = 1.0 - motion::appearance(ctx, id.with("dialog_motion"));
+    Modal::new(id)
+        .area(Modal::default_area(id).fade_in(false))
+        .backdrop_color(Color32::from_black_alpha((100.0 * (1.0 - remaining)) as u8))
+        .frame(
+            Frame::popup(&ctx.style_of(Theme::Light))
+                .inner_margin(CONTAINER_PADDING)
+                .corner_radius(DIALOG_RADIUS),
+        )
+}
+
+fn dialog_footer(body: Rect) -> Rect {
+    Rect::from_min_size(
+        pos2(body.left(), body.bottom() + DIALOG_ACTION_GAP),
+        vec2(body.width(), ACTION_HEIGHT),
+    )
+}
+
+pub(super) fn scroll_dialog_body(
+    ui: &mut Ui,
+    id: &str,
+    fields: impl FnOnce(&mut Ui),
+) -> (Rect, Rect) {
+    let padding = f32::from(CONTAINER_PADDING);
+    let max_height = (ui.ctx().content_rect().height() - 2.0 * padding).min(680.0);
+    let heading_height = ui.next_widget_position().y - ui.min_rect().top();
+    let body_limit =
+        max_height - 2.0 * padding - heading_height - ACTION_HEIGHT - DIALOG_ACTION_GAP;
+    // Give the form its own bounds so sizing it cannot reset the heading's cursor.
+    let bounds = Rect::from_min_size(
+        ui.next_widget_position(),
+        vec2(ui.available_width(), body_limit.max(1.0)),
+    );
+    let scroll = ui
+        .scope_builder(UiBuilder::new().max_rect(bounds), |ui| {
+            ScrollArea::vertical()
+                .id_salt(id)
+                .min_scrolled_height(0.0)
+                .auto_shrink([false, true])
+                .show(ui, fields)
+        })
+        .inner;
+    let body = Rect::from_min_size(
+        scroll.inner_rect.min,
+        vec2(
+            ui.available_width(),
+            scroll.content_size.y.min(scroll.inner_rect.height()),
+        ),
+    );
+    (body, dialog_footer(body))
+}
+
+pub(super) fn field_label(ui: &mut Ui, text: &str) -> Response {
+    ui.label(strong_text(text, 14.0).color(INK))
+}
+
+pub(super) fn priority_field(ui: &mut Ui, priority: &mut u32, overdue: bool) {
+    ui.vertical(|ui| {
+        let label = field_label(ui, "Priority");
+        ui.horizontal(|ui| {
+            priority_stepper(ui, priority, overdue, label.id);
+            ui.label(RichText::new("1 is highest").size(12.0).color(MUTED));
+        });
+    });
+}
+
+fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id) {
+    const STEPPER_WIDTH: f32 = 24.0;
+    const TOTAL_WIDTH: f32 = 100.0;
+    let (rest, hover, pressed) = task_card_colors(*priority, overdue, false);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        ui.visuals_mut().button_frame = false;
+        ui.visuals_mut().text_edit_bg_color = Some(Color32::TRANSPARENT);
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [
+            &mut widgets.noninteractive,
+            &mut widgets.inactive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            widget.bg_fill = Color32::TRANSPARENT;
+            widget.weak_bg_fill = Color32::TRANSPARENT;
+        }
+        let background = ui.painter().add(Shape::Noop);
+        let group = ui.horizontal(|ui| {
+            let input = ui
+                .add_sized(
+                    [TOTAL_WIDTH - STEPPER_WIDTH, ACTION_HEIGHT],
+                    integer_input(DragValue::new(priority).range(1..=u32::MAX)),
+                )
+                .labelled_by(label_id);
+            let half_height = ACTION_HEIGHT * 0.5;
+            let (inc, dec) = ui
+                .vertical(|ui| {
+                    let inc = stepper_arrow(
+                        ui,
+                        vec2(STEPPER_WIDTH, half_height),
+                        true,
+                        *priority > 1,
+                        "Increase Priority",
+                        hover,
+                        pressed,
+                    );
+                    let dec = stepper_arrow(
+                        ui,
+                        vec2(STEPPER_WIDTH, half_height),
+                        false,
+                        *priority < u32::MAX,
+                        "Decrease Priority",
+                        hover,
+                        pressed,
+                    );
+                    (inc, dec)
+                })
+                .inner;
+            if inc.clicked() {
+                *priority = (*priority).saturating_sub(1).max(1);
+            }
+            if dec.clicked() {
+                *priority = priority.saturating_add(1);
+            }
+            (input, inc, dec)
+        });
+        let (input, inc, dec) = group.inner;
+        let rect = group.response.rect;
+        if ui.is_rect_visible(rect) {
+            let fill = motion::background(ui, &input, rest, hover, pressed);
+            ui.painter()
+                .set(background, Shape::rect_filled(rect, CONTROL_RADIUS, fill));
+            let divider_x = rect.right() - STEPPER_WIDTH;
+            ui.painter().line_segment(
+                [
+                    pos2(divider_x, rect.top() + 1.0),
+                    pos2(divider_x, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0, FIELD_STROKE),
+            );
+            ui.painter().line_segment(
+                [
+                    pos2(divider_x, rect.center().y),
+                    pos2(rect.right() - 1.0, rect.center().y),
+                ],
+                Stroke::new(1.0, FIELD_STROKE),
+            );
+            if !input.has_focus() && !inc.has_focus() && !dec.has_focus() {
+                ui.painter().rect_stroke(
+                    rect,
+                    CONTROL_RADIUS,
+                    Stroke::new(1.0, FIELD_STROKE),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+    });
+}
+
+fn stepper_arrow(
+    ui: &mut Ui,
+    size: Vec2,
+    up: bool,
+    enabled: bool,
+    description: &str,
+    hover: Color32,
+    pressed: Color32,
+) -> Response {
+    let background = ui.painter().add(Shape::Noop);
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let response = if enabled {
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, description));
+    if ui.is_rect_visible(rect) {
+        if enabled {
+            let fill = motion::background(ui, &response, Color32::TRANSPARENT, hover, pressed);
+            let r = CONTROL_RADIUS;
+            let rounding = if up {
+                CornerRadius {
+                    nw: 0,
+                    ne: r,
+                    sw: 0,
+                    se: 0,
+                }
+            } else {
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 0,
+                    se: r,
+                }
+            };
+            ui.painter()
+                .set(background, Shape::rect_filled(rect, rounding, fill));
+        }
+        let center = rect.center();
+        let dy = if up { -1.0 } else { 1.0 };
+        ui.painter().add(Shape::convex_polygon(
+            vec![
+                center + vec2(-3.5, -1.5 * dy),
+                center + vec2(3.5, -1.5 * dy),
+                center + vec2(0.0, 2.5 * dy),
+            ],
+            if enabled { INK } else { MUTED },
+            Stroke::NONE,
+        ));
+    }
+    response
+}
+
+pub(super) fn date_offset_field(ui: &mut Ui, days: &mut u32, repeat: bool) -> bool {
+    ui.horizontal(|ui| {
+        let label = ui.label(if repeat { "Starts In" } else { "Due In" });
+        let response = number_field(ui, days, 0..=365000).labelled_by(label.id);
+        ui.label(if *days == 1 { "Day" } else { "Days" });
+        response.changed()
+    })
+    .inner
+}
+
+pub(super) fn occurrence_count_field(ui: &mut Ui, count: &mut u32) {
+    let response = number_field(ui, count, 1..=u32::MAX);
+    let label = ui.label(if *count == 1 {
+        "Task Total"
+    } else {
+        "Tasks Total"
+    });
+    response.labelled_by(label.id);
+}
+
+fn integer_input(value: DragValue<'_>) -> impl Widget + '_ {
+    move |ui: &mut Ui| {
+        digits_only(ui, ui.next_auto_id());
+        value
+            .custom_parser(|text| decimal_digits(text).then_some(text)?.parse().ok())
+            .ui(ui)
+    }
+}
+
+fn digits_only(ui: &Ui, id: Id) {
+    if !ui.memory(|memory| memory.has_focus(id)) {
+        return;
+    }
+    // Filter before TextEdit processes replacements so rejected input leaves
+    // the value and its selection intact.
+    ui.input_mut(|input| {
+        input.events.retain(|event| match event {
+            Event::Text(text)
+            | Event::Paste(text)
+            | Event::Ime(ImeEvent::Preedit { text, .. } | ImeEvent::Commit(text)) => {
+                decimal_digits(text)
+            }
+            Event::AccessKitActionRequest(accesskit::ActionRequest {
+                target_node,
+                data: Some(accesskit::ActionData::Value(text)),
+                ..
+            }) if *target_node == id.accesskit_id() => decimal_digits(text),
+            _ => true,
+        });
+    });
+}
+
+fn decimal_digits(text: &str) -> bool {
+    text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn keep_popup_above_modal(ui: &Ui, popup_id: Id) {
+    let popup_layer = LayerId::new(Order::Foreground, popup_id);
+    if ui.layer_id().order != popup_layer.order {
+        return;
+    }
+    // A pointer press can raise the modal (or Repeat popup) while a popup is still open.
+    let mut root = ui.layer_id();
+    let mut nested = false;
+    while let Some(parent) = ui.ctx().memory(|mem| mem.areas().parent_layer(root)) {
+        if parent == root {
+            break;
+        }
+        root = parent;
+        nested = true;
+    }
+    ui.ctx().set_sublayer(root, popup_layer);
+    if nested {
+        ui.ctx()
+            .memory_mut(|mem| mem.areas_mut().move_to_top(popup_layer));
+    }
+}
+
+pub(super) const REPEAT_PANEL_WIDTH: f32 = 424.0;
+
+pub(super) fn repeat_panel(
+    ui: &mut Ui,
+    open: &mut bool,
+    summary: Option<&str>,
+    contents: impl FnOnce(&mut Ui) -> Vec<crate::model::Date>,
+) -> Option<RepeatAction> {
+    let label = field_label(ui, "Repeat");
+    let text = summary.unwrap_or("Off");
+    let button = surface(
+        ui,
+        if summary.is_some() || *open {
+            SELECTION
+        } else {
+            PAPER
+        },
+        |ui| {
+            ui.add_sized(
+                [ui.available_width(), ACTION_HEIGHT],
+                Button::new(text)
+                    .right_text("  ")
+                    .truncate()
+                    .fill(Color32::TRANSPARENT),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+        },
+    )
+    .labelled_by(label.id);
+    dropdown_arrow(ui, &button);
+    let close_from_trigger = button.clicked() && *open;
+    *open |= button.clicked();
+    if !*open {
+        return None;
+    }
+    keep_popup_above_modal(ui, Popup::default_response_id(&button));
+
+    let viewport = ui.ctx().content_rect().shrink(12.0);
+    let panel_width = viewport.width().min(REPEAT_PANEL_WIDTH);
+    let below = viewport.bottom() - button.rect.bottom() - PICKER_GAP;
+    let above = button.rect.top() - viewport.top() - PICKER_GAP;
+    // Use the room needed by a typical schedule so changing its fields doesn't flip the popup.
+    let (align, room) = if below >= 320.0 || below >= above {
+        (RectAlign::BOTTOM_START, below)
+    } else {
+        (RectAlign::TOP_START, above)
+    };
+    let nested_popup_open = Popup::is_any_open(ui.ctx());
+    let popup = Popup::from_response(&button)
+        .gap(PICKER_GAP)
+        .align(align)
+        .align_alternatives(&[])
+        .width(panel_width)
+        .accessible_name("Repeat Schedule")
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(Frame::NONE);
+    let previous_size = popup.get_expected_size();
+    if let Some(popup) = popup.show(|ui| {
+        // Paint the frame and its controls together at full opacity.
+        ui.set_opacity(1.0);
+        let frame = picker_frame(ui)
+            .fill(BASE)
+            .stroke(Stroke::new(1.0, LINE))
+            .inner_margin(12);
+        let content_size =
+            (vec2(panel_width, room.min(484.0)) - frame.total_margin().sum()).max(Vec2::splat(1.0));
+        frame
+            .show(ui, |ui| {
+                ui.set_max_size(content_size);
+                ui.set_width(content_size.x);
+                let date_height =
+                    ui.fonts_mut(|fonts| fonts.row_height(&FontId::proportional(13.0)));
+                let preview_height = ui.text_style_height(&TextStyle::Body)
+                    + ui.spacing().item_spacing.y
+                    + 2.0 * date_height
+                    + 6.0;
+                let footer_height = preview_height.max(ACTION_HEIGHT);
+                let body_height = content_size.y - footer_height - ui.spacing().item_spacing.y;
+                let dates = ScrollArea::vertical()
+                    .max_height(body_height.max(1.0))
+                    .min_scrolled_height(0.0)
+                    .auto_shrink([false, true])
+                    .show(ui, contents)
+                    .inner;
+                repeat_footer(ui, &dates, summary.is_some())
+            })
+            .inner
+    }) {
+        if close_from_trigger
+            || popup.inner.is_some()
+            || (!nested_popup_open && popup.response.should_close())
+        {
+            *open = false;
+            if popup.inner.is_some() || ui.input(|input| input.key_pressed(Key::Escape)) {
+                button.request_focus();
+            }
+        } else if align == RectAlign::TOP_START
+            && previous_size.is_some_and(|size| (size.y - popup.response.rect.height()).abs() > 1.0)
+        {
+            // An above-button popup is positioned using its previous height.
+            ui.ctx()
+                .request_discard("Reposition the resized Repeat popup before painting");
+        }
+        return popup.inner;
+    }
+    None
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum RepeatAction {
+    Done,
+    TurnOff,
+}
+
+fn repeat_footer(ui: &mut Ui, dates: &[crate::model::Date], active: bool) -> Option<RepeatAction> {
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), ACTION_HEIGHT),
+        Layout::left_to_right(Align::Max),
+        |ui| {
+            if !dates.is_empty() {
+                ui.vertical(|ui| {
+                    ui.label(strong_text("Upcoming", 14.0).color(INK));
+                    Grid::new("repeat_preview")
+                        .num_columns(2)
+                        .min_row_height(0.0)
+                        .spacing(vec2(18.0, 6.0))
+                        .show(ui, |ui| {
+                            for row in dates.chunks(2) {
+                                for date in row {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(date.format("%a %-d %b %Y").to_string())
+                                                .size(13.0),
+                                        )
+                                        .extend(),
+                                    );
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            }
+            ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                let done = ui
+                    .add_enabled_ui(!dates.is_empty(), |ui| {
+                        action(ui, "Done", ButtonKind::Secondary)
+                    })
+                    .inner
+                    .clicked();
+                let turn_off = active && action(ui, "Turn Off", ButtonKind::Quiet).clicked();
+                if turn_off {
+                    Some(RepeatAction::TurnOff)
+                } else {
+                    done.then_some(RepeatAction::Done)
+                }
+            })
+            .inner
+        },
+    )
+    .inner
+}
+
+fn picker_frame(ui: &Ui) -> Frame {
+    Frame::popup(ui.style())
+        .fill(PAPER)
+        .stroke(Stroke::NONE)
+        .shadow(popup_shadow())
+}
+
+pub(super) fn repeat_row_label(ui: &mut Ui, label: &str) -> Response {
+    ui.add_sized(
+        [48.0, ACTION_HEIGHT],
+        Label::new(strong_text(label, 14.0).color(INK)).halign(Align::Min),
+    )
+}
+
+pub(super) fn repeat_frequency(ui: &mut Ui, interval: &mut u32, unit: &mut RepeatUnit) {
+    ui.horizontal(|ui| {
+        let label = repeat_row_label(ui, "Every");
+        number_field(ui, interval, 1..=u32::MAX).labelled_by(label.id);
+        choice_menu(ui, "unit", unit, RepeatUnit::OPTIONS, 128.0);
+    });
+}
+
+fn number_field(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>) -> Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().button_frame = false;
+        let response = surface(ui, PAPER, |ui| {
+            ui.add_sized(
+                [76.0, ACTION_HEIGHT],
+                integer_input(DragValue::new(value).range(range)),
+            )
+        });
+        if ui.is_rect_visible(response.rect) && !response.has_focus() {
+            ui.painter().rect_stroke(
+                response.rect,
+                CONTROL_RADIUS,
+                Stroke::new(1.0, FIELD_STROKE),
+                StrokeKind::Inside,
+            );
+        }
+        response
+    })
+    .inner
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ButtonKind {
+    Primary,
+    Secondary,
+    Quiet,
+    Danger,
+}
+
+fn action_style(
+    ui: &mut Ui,
+    kind: ButtonKind,
+    render: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    let (fill, hover, pressed, color) = match kind {
+        ButtonKind::Primary => (ACCENT, PRIMARY_HOVER, PRIMARY_PRESSED, ON_ACCENT),
+        ButtonKind::Secondary => (PAPER, HOVER, PRESSED, INK),
+        ButtonKind::Quiet => (Color32::TRANSPARENT, HOVER, PRESSED, INK),
+        ButtonKind::Danger => (ERROR_FILL, ERROR_HOVER, ERROR_PRESSED, RED),
+    };
+    ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = Some(color);
+        button_surface(ui, [fill, hover, pressed], render)
+    })
+    .inner
+}
+
+fn button_surface(
+    ui: &mut Ui,
+    [rest, hover, pressed]: [Color32; 3],
+    render: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    let background = ui.painter().add(Shape::Noop);
+    let response = render(ui);
+    if ui.is_rect_visible(response.rect) {
+        let fill = motion::background(ui, &response, rest, hover, pressed);
+        ui.painter().set(
+            background,
+            Shape::rect_filled(response.rect, CONTROL_RADIUS, fill),
+        );
+    }
+    response
+}
+
+pub(super) fn action(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
+    let text = match kind {
+        ButtonKind::Primary => strong_text(label, 15.0),
+        _ => RichText::new(label),
+    };
+    action_style(ui, kind, |ui| {
+        ui.add(
+            Button::new(text)
+                .min_size(vec2(36.0, ACTION_HEIGHT))
+                .fill(Color32::TRANSPARENT)
+                .corner_radius(CONTROL_RADIUS),
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum PeriodAction {
+    Previous,
+    Today,
+    Next,
+}
+
+pub(super) fn period_action(
+    ui: &mut Ui,
+    period: PeriodAction,
+    kind: ButtonKind,
+    description: &str,
+) -> Response {
+    let response = match period {
+        PeriodAction::Today => action(ui, "Today", kind),
+        PeriodAction::Previous | PeriodAction::Next => action_style(ui, kind, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::splat(ACTION_HEIGHT), Sense::click());
+            let x = if matches!(period, PeriodAction::Next) {
+                1.0
+            } else {
+                -1.0
+            };
+            let c = rect.center();
+            ui.painter().add(Shape::line(
+                vec![
+                    c + vec2(-3.0 * x, -6.0),
+                    c + vec2(3.0 * x, 0.0),
+                    c + vec2(-3.0 * x, 6.0),
+                ],
+                Stroke::new(1.8, INK),
+            ));
+            response
+        }),
+    };
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), description));
+    response.on_hover_text(description)
+}
+
+pub(super) fn selection_button<'a>(selected: bool, text: impl IntoAtoms<'a>) -> Button<'a> {
+    Button::new(text)
+        .selected(selected)
+        .frame(true)
+        .frame_when_inactive(true)
+}
+
+pub(super) fn configure(ctx: &Context) {
+    // Geometry tests inspect the source rectangles. The corner painter has its
+    // own output test and also runs in software-rendered previews.
+    #[cfg(not(test))]
+    ctx.add_plugin(super::theme::ContinuousCorners);
+    super::theme::install_fonts(ctx);
+    let mut style = Style {
+        visuals: super::theme::visuals(),
+        ..Default::default()
+    };
+    style.spacing.item_spacing = vec2(10.0, 10.0);
+    style.spacing.button_padding = vec2(14.0, 9.0);
+    style.spacing.interact_size = vec2(38.0, 38.0);
+    style.spacing.combo_height = 260.0;
+    style.spacing.scroll = style::ScrollStyle::solid();
+    style.spacing.scroll.bar_width = 7.0;
+    style.animation_time = if motion::reduced_preference() {
+        0.0
+    } else {
+        motion::FEEDBACK
+    };
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(15.0));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::proportional(15.0));
+    style
+        .text_styles
+        .insert(TextStyle::Heading, strong_font(27.0));
+    ctx.set_theme(Theme::Light);
+    ctx.set_style_of(Theme::Light, style);
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TextField<'a> {
+    SingleLine { hint: &'a str },
+    Multiline { rows: usize },
+}
+
+pub(super) fn text_field(
+    ui: &mut Ui,
+    label: &str,
+    text: &mut String,
+    field: TextField<'_>,
+) -> Response {
+    let label = field_label(ui, label);
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+            ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+            ui.visuals_mut().selection.stroke = Stroke::NONE;
+            let input = match field {
+                TextField::SingleLine { hint } => TextEdit::singleline(text).hint_text(hint),
+                TextField::Multiline { rows } => TextEdit::multiline(text).desired_rows(rows),
+            };
+            let response = ui.add(input.desired_width(f32::INFINITY).margin(vec2(12.0, 11.0)));
+            if ui.is_rect_visible(response.rect) {
+                let stroke = if response.has_focus() {
+                    Stroke::new(1.5, FOCUS)
+                } else if response.hovered() {
+                    Stroke::new(1.0, MUTED)
+                } else {
+                    Stroke::new(1.0, FIELD_STROKE)
+                };
+                ui.painter()
+                    .rect_stroke(response.rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+            }
+            response
+        })
+        .inner;
+    response.labelled_by(label.id)
+}
+
+pub(super) fn menu(
+    ui: &mut Ui,
+    id: &str,
+    selected: &mut usize,
+    options: &[&str],
+) -> InnerResponse<Option<Vec<Response>>> {
+    menu_with_width(ui, id, selected, options, f32::INFINITY)
+}
+
+pub(super) fn choice_menu<T: Copy + PartialEq, const N: usize>(
+    ui: &mut Ui,
+    id: &str,
+    choice: &mut T,
+    options: [(&str, T); N],
+    width: f32,
+) {
+    let mut index = options
+        .iter()
+        .position(|(_, value)| value == choice)
+        .unwrap_or(0);
+    menu_with_width(ui, id, &mut index, &options.map(|(label, _)| label), width);
+    if let Some((_, selected)) = options.get(index) {
+        *choice = *selected;
+    }
+}
+
+fn dropdown_arrow(ui: &Ui, button: &Response) {
+    let center = pos2(button.rect.right() - 18.0, button.rect.center().y);
+    ui.painter().add(Shape::convex_polygon(
+        vec![
+            center + vec2(-4.0, -2.0),
+            center + vec2(4.0, -2.0),
+            center + vec2(0.0, 3.0),
+        ],
+        if ui.is_enabled() { INK } else { MUTED },
+        Stroke::NONE,
+    ));
+}
+
+fn menu_with_width(
+    ui: &mut Ui,
+    id: &str,
+    selected: &mut usize,
+    options: &[&str],
+    width: f32,
+) -> InnerResponse<Option<Vec<Response>>> {
+    // Use egui's menu popup directly: ComboBox fixes its popup gap at zero.
+    ui.push_id(id, |ui| {
+        let popup_id = ui.make_persistent_id("options");
+        let highlight_id = popup_id.with("keyboard_highlight");
+        let open = Popup::is_id_open(ui.ctx(), popup_id);
+        let mut keyboard_highlight = if open {
+            ui.ctx()
+                .data(|data| data.get_temp::<Option<usize>>(highlight_id))
+                .flatten()
+        } else {
+            ui.ctx()
+                .data_mut(|data| data.remove::<Option<usize>>(highlight_id));
+            None
+        };
+        let mut commit_highlight = false;
+        if open && !options.is_empty() {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+                keyboard_highlight =
+                    Some(keyboard_highlight.map_or(*selected, |index| (index + 1) % options.len()));
+            } else if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowUp)) {
+                keyboard_highlight = Some(keyboard_highlight.map_or(*selected, |index| {
+                    if index == 0 {
+                        options.len() - 1
+                    } else {
+                        index - 1
+                    }
+                }));
+            } else if keyboard_highlight.is_some()
+                && ui.input_mut(|input| {
+                    input.consume_key(Modifiers::NONE, Key::Enter)
+                        || input.consume_key(Modifiers::NONE, Key::Space)
+                })
+            {
+                commit_highlight = true;
+            }
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(highlight_id, keyboard_highlight));
+        }
+        let resting = if open { SELECTION } else { PAPER };
+        let button = surface(ui, resting, |ui| {
+            ui.add_sized(
+                [ui.available_width().min(width), ACTION_HEIGHT],
+                Button::new(options[*selected])
+                    .right_text("  ")
+                    .selected(open)
+                    .fill(Color32::TRANSPARENT),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand)
+        });
+        button.widget_info(|| {
+            WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), options[*selected])
+        });
+        dropdown_arrow(ui, &button);
+        if !open
+            && button.has_focus()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowDown))
+        {
+            Popup::open_id(ui.ctx(), popup_id);
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(highlight_id, Some(*selected)));
+        }
+        let popup = Popup::menu(&button)
+            .id(popup_id)
+            .gap(6.0)
+            .width(button.rect.width())
+            .frame(
+                Frame::popup(ui.style())
+                    .fill(PAPER)
+                    .stroke(Stroke::new(1.0, LINE))
+                    .inner_margin(6)
+                    .shadow(popup_shadow()),
+            )
+            .show(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+                ui.spacing_mut().interact_size.y = 32.0;
+                ScrollArea::vertical()
+                    .max_height(260.0)
+                    .show(ui, |ui| {
+                        options
+                            .iter()
+                            .enumerate()
+                            .map(|(i, option)| {
+                                let is_selected = *selected == i;
+                                let is_highlighted = keyboard_highlight == Some(i);
+                                let resting = if is_selected {
+                                    SELECTION
+                                } else if is_highlighted {
+                                    HOVER
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let mut row = surface(ui, resting, |ui| {
+                                    ui.add(
+                                        Button::selectable(is_selected, *option)
+                                            .right_text("")
+                                            .fill(Color32::TRANSPARENT),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                });
+                                if row.hovered()
+                                    && keyboard_highlight.is_some()
+                                    && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
+                                {
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(highlight_id, None::<usize>)
+                                    });
+                                }
+                                if row.clicked() || (commit_highlight && is_highlighted) {
+                                    *selected = i;
+                                    row.mark_changed();
+                                    ui.ctx().data_mut(|data| {
+                                        data.remove::<Option<usize>>(highlight_id)
+                                    });
+                                    button.request_focus();
+                                    ui.close();
+                                }
+                                row
+                            })
+                            .collect()
+                    })
+                    .inner
+            });
+        if popup.is_some() {
+            keep_popup_above_modal(ui, popup_id);
+        }
+        InnerResponse {
+            inner: popup.map(|popup| popup.inner),
+            response: button,
+        }
+    })
+    .inner
+}
+
+// Let each surface retain its own base color without overriding state feedback.
+pub(super) fn surface(
+    ui: &mut Ui,
+    fill: Color32,
+    render: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    let fills = if fill == SELECTION {
+        [fill; 3]
+    } else {
+        [fill, HOVER, PRESSED]
+    };
+    button_surface(ui, fills, render)
+}
+
+/// Paint a single moving selection surface behind fixed native button targets.
+/// Progress is supplied by the caller's animation clock; this control owns no timer.
+pub(super) fn animated_selection(
+    ui: &mut Ui,
+    labels: &[&str],
+    from: usize,
+    to: usize,
+    progress: f32,
+) -> Vec<Response> {
+    let highlight = ui.painter().add(Shape::Noop);
+    let buttons: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .map(|(index, label)| {
+            let clear = Color32::TRANSPARENT;
+            let fills = if index == to {
+                [clear; 3]
+            } else {
+                [clear, HOVER, PRESSED]
+            };
+            button_surface(ui, fills, |ui| {
+                ui.add(selection_button(index == to, *label).fill(clear))
+            })
+        })
+        .collect();
+    let source = buttons[from].rect;
+    let target = buttons[to].rect;
+    let t = progress.clamp(0.0, 1.0);
+    let rect = Rect::from_min_max(
+        source.min.lerp(target.min, t),
+        source.max.lerp(target.max, t),
+    );
+    ui.painter().set(
+        highlight,
+        Shape::rect_filled(rect, CONTROL_RADIUS, SELECTION),
+    );
+    buttons
+}
+
+pub(super) fn focus_radius(ctx: &Context, id: Id, radius: u8) {
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::unique("focused_control_radius"), (id, radius));
+    });
+}
+
+// Paint after widgets so explicit button fills cannot hide keyboard focus.
+// Clipping to interact_rect also prevents an offscreen control's ring spilling
+// outside its scroll viewport. This paint does not alter layout or hit testing.
+pub(super) fn paint_focus(ctx: &Context) {
+    if let Some(response) = ctx
+        .memory(|memory| memory.focused())
+        .and_then(|id| ctx.read_response(id))
+        .filter(|response| response.enabled())
+    {
+        let radius = ctx
+            .data(|data| data.get_temp::<(Id, u8)>(Id::unique("focused_control_radius")))
+            .filter(|(id, _)| *id == response.id)
+            .map_or(CONTROL_RADIUS, |(_, radius)| radius);
+        ctx.layer_painter(response.layer_id)
+            .with_clip_rect(response.interact_rect)
+            .rect_stroke(
+                response.rect,
+                radius,
+                Stroke::new(1.5, FOCUS),
+                StrokeKind::Inside,
+            );
+    }
+}
+
+pub(super) fn selectable<'a>(ui: &mut Ui, selected: bool, text: impl IntoAtoms<'a>) -> Response {
+    let fills = if selected {
+        [SELECTION, SELECTION, PRESSED]
+    } else {
+        [Color32::TRANSPARENT, HOVER, PRESSED]
+    };
+    button_surface(ui, fills, |ui| {
+        ui.add(selection_button(selected, text).fill(Color32::TRANSPARENT))
+    })
+}
+
+pub(super) fn focus_feedback(ctx: &Context) {
+    let id = Id::unique("shared_keyboard_focus");
+    let mut keyboard = ctx.data_mut(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    ctx.input(|input| {
+        for event in &input.events {
+            match event {
+                Event::Key { pressed: true, .. } => keyboard = true,
+                Event::PointerButton { pressed: true, .. } => keyboard = false,
+                _ => {}
+            }
+        }
+    });
+    ctx.data_mut(|data| data.insert_temp(id, keyboard));
+    if keyboard {
+        paint_focus(ctx);
+    }
+}
+
+pub(super) fn date_caption(
+    ui: &mut Ui,
+    date: crate::model::Date,
+    relative_to: Option<crate::model::Date>,
+) {
+    let text = relative_to.map_or_else(
+        || date.format("%A, %-d %B %Y").to_string(),
+        |today| crate::model::date_label(date, today, true),
+    );
+    ui.label(RichText::new(text).color(MUTED));
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    #[test]
+    fn balanced_text_moves_a_word_from_the_previous_line_and_keeps_hard_breaks() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let font = FontId::proportional(15.0);
+            let mut job =
+                text::LayoutJob::simple("aaaa bbbb cccc dddd\nTyped break".into(), font, INK, 60.0);
+            assert!((60..160).any(|width| {
+                job.wrap.max_width = width as f32;
+                let natural = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+                natural.rows.len() == 3 && natural.rows[1].text().trim() == "dddd"
+            }));
+            let balanced = balanced_text(ui, job);
+            assert_eq!(balanced.rows.len(), 3);
+            assert_eq!(balanced.rows[0].text().trim(), "aaaa bbbb");
+            assert_eq!(balanced.rows[1].text().trim(), "cccc dddd");
+            assert!(balanced.rows[1].ends_with_newline);
+            assert_eq!(balanced.rows[2].text(), "Typed break");
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn selection_surface_moves_and_resizes_without_moving_button_targets() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let render = |progress| {
+            let mut bounds = Vec::new();
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 100.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.horizontal(|ui| {
+                        bounds = animated_selection(ui, &["Year", "Month", "Day"], 0, 1, progress)
+                            .iter()
+                            .map(|button| button.rect)
+                            .collect();
+                    });
+                },
+            );
+            let highlights: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect) if rect.fill == SELECTION => Some(rect.rect),
+                    _ => None,
+                })
+                .collect();
+            output.textures_delta.clear();
+            assert_eq!(highlights.len(), 1, "one selection indicator only");
+            (bounds, highlights[0])
+        };
+        let (bounds, start) = render(0.0);
+        let (half_bounds, half) = render(0.5);
+        let (end_bounds, end) = render(1.0);
+        assert_eq!(bounds, half_bounds);
+        assert_eq!(bounds, end_bounds);
+        assert_eq!(start, bounds[0]);
+        assert_eq!(end, bounds[1]);
+        assert_eq!(half.min, start.min.lerp(end.min, 0.5));
+        assert_eq!(half.max, start.max.lerp(end.max, 0.5));
+    }
+
+    #[test]
+    fn focus_outline_matches_registered_surface_radius() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let (rect, response) = ui.allocate_exact_size(vec2(120.0, 48.0), Sense::click());
+            response.request_focus();
+            focus_radius(ui.ctx(), response.id, PANEL_RADIUS);
+            let _ = rect;
+        });
+        output.textures_delta.clear();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let (_, response) = ui.allocate_exact_size(vec2(120.0, 48.0), Sense::click());
+            if response.has_focus() {
+                focus_radius(ui.ctx(), response.id, PANEL_RADIUS);
+            }
+            paint_focus(ui.ctx());
+        });
+        let ring = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.stroke.color == FOCUS && rect.stroke.width > 0.0 => {
+                    Some(rect.corner_radius)
+                }
+                _ => None,
+            })
+            .expect("focused surface should paint a focus ring");
+        output.textures_delta.clear();
+        assert_eq!(ring, CornerRadius::same(PANEL_RADIUS));
+    }
+
+    #[test]
+    fn balanced_text_trims_leading_whitespace_on_wrapped_lines() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let font = FontId::proportional(15.0);
+
+            // Multi-space wrap: second line would otherwise begin with spaces.
+            let mut multi_space =
+                text::LayoutJob::simple("aaaaaaa  bb".into(), font.clone(), INK, 60.0);
+            assert!((20..120).any(|width| {
+                multi_space.wrap.max_width = width as f32;
+                let natural = ui.fonts_mut(|fonts| fonts.layout_job(multi_space.clone()));
+                natural.rows.len() == 2 && natural.rows[1].text().starts_with(' ')
+            }));
+            let trimmed = balanced_text(ui, multi_space);
+            assert_eq!(trimmed.rows.len(), 2);
+            assert_eq!(trimmed.rows[1].text(), "bb");
+
+            // Single-space wrap where the space overflows onto the second line.
+            let mut single_space = text::LayoutJob::simple("aaaaaaa bb".into(), font, INK, 60.0);
+            assert!((20..120).any(|width| {
+                single_space.wrap.max_width = width as f32;
+                let natural = ui.fonts_mut(|fonts| fonts.layout_job(single_space.clone()));
+                natural.rows.len() == 2 && natural.rows[1].text().starts_with(' ')
+            }));
+            let trimmed_single = balanced_text(ui, single_space);
+            assert_eq!(trimmed_single.rows.len(), 2);
+            assert_eq!(trimmed_single.rows[1].text(), "bb");
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn balanced_text_preserves_leading_whitespace_after_hard_newline() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let font = FontId::proportional(15.0);
+            let job = text::LayoutJob::simple("aaaa\n  bbbb".into(), font, INK, 200.0);
+            let galley = balanced_text(ui, job);
+            assert_eq!(galley.rows.len(), 2);
+            assert_eq!(galley.rows[0].text(), "aaaa");
+            assert_eq!(galley.rows[1].text(), "  bbbb");
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn balanced_text_trims_wrapped_whitespace_with_multiple_sections() {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            let font = FontId::proportional(15.0);
+            let mut job = text::LayoutJob::default();
+            job.append("aaaaaaa ", 0.0, TextFormat::simple(font.clone(), INK));
+            job.append(" bb", 0.0, TextFormat::simple(font, RED));
+            assert!((20..120).any(|width| {
+                job.wrap.max_width = width as f32;
+                let natural = ui.fonts_mut(|fonts| fonts.layout_job(job.clone()));
+                natural.rows.len() == 2 && natural.rows[1].text().starts_with(' ')
+            }));
+            let galley = balanced_text(ui, job);
+            assert_eq!(galley.rows.len(), 2);
+            assert_eq!(galley.rows[1].text(), "bb");
+            assert_eq!(galley.job.sections.len(), 2);
+            assert_eq!(galley.job.sections[1].format.color, RED);
+            let range = &galley.job.sections[1].byte_range;
+            assert_eq!(&galley.job.text[range.start.0..range.end.0], "bb");
+        });
+        output.textures_delta.clear();
+    }
+}
