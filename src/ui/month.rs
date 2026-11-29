@@ -17,6 +17,8 @@ impl CalendarApp {
     pub(super) fn months(&mut self, ui: &mut Ui, snapshot: &Snapshot, actions: &mut Vec<Action>) {
         let width = ui.available_width();
         let (header, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+        let left = header.left();
+        let ppp = ui.ctx().pixels_per_point();
         for n in 0..WEEKDAYS.len() {
             element(
                 ui,
@@ -47,9 +49,11 @@ impl CalendarApp {
                 shifted = true;
             }
         }
-        if shifted || self.month_width != width || self.month_heights.is_empty() {
+        let grid_changed =
+            self.month_width != width || self.month_left != left || self.month_ppp != ppp;
+        if shifted || grid_changed || self.month_heights.is_empty() {
             let initial = self.month_heights.is_empty();
-            if self.month_width != width {
+            if grid_changed {
                 self.month_layouts.clear();
             }
             self.month_heights = (0..7)
@@ -57,13 +61,15 @@ impl CalendarApp {
                 .map(|m| {
                     self.month_layouts
                         .entry(m)
-                        .or_insert_with(|| month_layout(ui, snapshot, m, width, self.today))
+                        .or_insert_with(|| month_layout(ui, snapshot, m, left, width, self.today))
                         .height()
                 })
                 .collect();
             self.month_layouts
                 .retain(|d, _| months_between(self.month_start, *d).abs() <= 9);
             self.month_width = width;
+            self.month_left = left;
+            self.month_ppp = ppp;
             if initial {
                 let n = months_between(self.month_start, month(self.selected)) as usize;
                 let mut offset = self.month_heights.iter().take(n).sum::<f32>();
@@ -205,7 +211,7 @@ impl CalendarApp {
         {
             let extra: f32 = (0..2)
                 .filter_map(|n| shift_month(start, n))
-                .map(|m| month_layout(ui, snapshot, m, width, self.today).height())
+                .map(|m| month_layout(ui, snapshot, m, left, width, self.today).height())
                 .sum();
             self.month_start = start;
             self.month_width = 0.0;
@@ -224,14 +230,24 @@ pub(super) fn months_between(a: Date, b: Date) -> i32 {
     (b.year() - a.year()) * 12 + b.month() as i32 - a.month() as i32
 }
 
+fn month_card_width(col_edges: [(f32, f32); 7], col: usize) -> f32 {
+    let (col_left, col_right) = col_edges[col];
+    Rect::from_min_size(
+        pos2(col_left + DAY_PADDING, 0.0),
+        vec2((col_right - col_left) - 2.0 * DAY_PADDING, 0.0),
+    )
+    .width()
+}
+
 pub(super) fn month_layout(
     ui: &Ui,
     snapshot: &Snapshot,
     month: Date,
+    left: f32,
     width: f32,
     today: Date,
 ) -> MonthLayout {
-    let cell_width = (width - 6.0 * MONTH_GAP) / 7.0;
+    let col_edges = month_column_edges(left, width, ui.ctx().pixels_per_point());
     let offset = month.weekday().num_days_from_monday();
     let days = shift_month(month, 1)
         .map(|n| (n - month).num_days() as u32)
@@ -240,6 +256,8 @@ pub(super) fn month_layout(
     let mut heights = vec![112.0_f32; ((offset + days).div_ceil(7)) as usize];
     for n in 0..days {
         let day = month + Duration::days(i64::from(n));
+        let col = ((offset + n) % 7) as usize;
+        let card_width = month_card_width(col_edges, col);
         let day_tasks = snapshot.index.on(day);
         let mut offsets = Vec::with_capacity(day_tasks.len() + 1);
         let mut total = 0.0;
@@ -248,7 +266,7 @@ pub(super) fn month_layout(
             total += task_height(
                 ui,
                 &snapshot.store.tasks[id],
-                cell_width - 2.0 * DAY_PADDING,
+                card_width,
                 today,
                 false,
                 false,
@@ -449,6 +467,83 @@ fn draw_month(
             {
                 actions.push(Action::New(Some(day)));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn month_card_height_matches_snapped_column_wrap_width() {
+        let ctx = Context::default();
+        components::configure(&ctx);
+        let today = Date::from_ymd_opt(2026, 11, 8).unwrap();
+        let task = Task {
+            id: 1,
+            title: "Enjoy the day".into(),
+            notes: String::new(),
+            priority: 3,
+            due: Some(today),
+            done: false,
+            occurrence: None,
+        };
+
+        for ppp in [1.0_f32, 1.5_f32] {
+            ctx.set_pixels_per_point(ppp);
+            let mut hit_boundary = false;
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let left = 12.0;
+                for tenth in 5000..=7500 {
+                    let width = tenth as f32 * 0.1;
+                    let unrounded_card_width =
+                        (width - 6.0 * MONTH_GAP) / 7.0 - 2.0 * DAY_PADDING;
+                    let col_edges = month_column_edges(left, width, ppp);
+                    for col in 0..7 {
+                        let snapped_card_width = month_card_width(col_edges, col);
+                        let measured = task_height(
+                            ui,
+                            &task,
+                            snapped_card_width,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                        );
+                        let painted = galley(
+                            ui,
+                            task.title.clone(),
+                            13.0,
+                            Color32::PLACEHOLDER,
+                            snapped_card_width - 8.0,
+                        );
+                        assert!(
+                            painted.size().y + 8.0 <= measured + 0.01,
+                            "painted title ({}) overflowed card height ({measured}) at ppp={ppp}, width={width}, col={col}",
+                            painted.size().y,
+                        );
+
+                        let unrounded_measured = task_height(
+                            ui,
+                            &task,
+                            unrounded_card_width,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                        );
+                        if painted.rows.len() > 1 && unrounded_measured < measured {
+                            hit_boundary = true;
+                        }
+                    }
+                }
+            });
+            output.textures_delta.clear();
+            assert!(
+                hit_boundary,
+                "expected to exercise a column where snapped width wraps while unrounded width did not (ppp={ppp})"
+            );
         }
     }
 }
