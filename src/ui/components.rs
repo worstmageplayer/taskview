@@ -1135,6 +1135,8 @@ pub(super) fn surface(
 ) -> Response {
     let fills = if fill == SELECTION {
         [fill; 3]
+    } else if fill == ACCENT {
+        [ACCENT, PRIMARY_HOVER, PRIMARY_PRESSED]
     } else {
         [fill, HOVER, PRESSED]
     };

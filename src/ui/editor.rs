@@ -237,7 +237,7 @@ impl Form {
             self.weekdays[anchor] = true;
         }
         Frame::new()
-            .fill(RAIL)
+            .fill(PAPER)
             .corner_radius(CARD_RADIUS)
             .inner_margin(3)
             .show(ui, |ui| {
@@ -250,9 +250,14 @@ impl Form {
                         let is_locked = locked == Some(index);
                         let is_selected = *selected || is_locked;
                         let fill = if is_selected {
-                            SELECTION
+                            ACCENT
                         } else {
                             Color32::TRANSPARENT
+                        };
+                        let label = if is_selected {
+                            strong_text(name, 15.0).color(ON_ACCENT)
+                        } else {
+                            RichText::new(name)
                         };
                         let day = ui
                             .scope(|ui| {
@@ -261,11 +266,16 @@ impl Form {
                                 }
                                 ui.add_enabled_ui(!is_locked, |ui| {
                                     components::surface(ui, fill, |ui| {
-                                        ui.add_sized(
+                                        let button = ui.add_sized(
                                             [44.0, components::ACTION_HEIGHT],
-                                            components::selection_button(is_selected, name)
+                                            components::selection_button(is_selected, label)
                                                 .fill(Color32::TRANSPARENT),
-                                        )
+                                        );
+                                        if is_locked {
+                                            button
+                                        } else {
+                                            button.on_hover_cursor(CursorIcon::PointingHand)
+                                        }
                                     })
                                 })
                                 .inner
@@ -1094,5 +1104,103 @@ mod tests {
             form.weekdays,
             [false, false, false, false, false, true, true]
         );
+    }
+
+    #[test]
+    fn weekly_controls_keep_high_contrast_fills_across_rest_hover_and_press() {
+        let ctx = Context::default();
+        components::configure(&ctx);
+        let tue = Date::from_ymd_opt(2026, 11, 24).unwrap();
+        let mut form = Form::new(Some(tue), tue);
+        form.repeat = true;
+        form.unit = RepeatUnit::Weeks;
+        // Tue is locked, Wed is selected and toggleable, Thu is unselected.
+        form.weekdays = [false, true, true, false, false, false, false];
+
+        let mut time = 0.0;
+        let mut render = |events: Vec<Event>| {
+            time += 0.2;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    form.weekly_controls(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let label_pos = |output: &FullOutput, label: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == label => {
+                        Some(text.pos + text.galley.size() / 2.0)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing label {label}"))
+        };
+        let button_fills = |output: &FullOutput, pos: Pos2| -> Vec<Color32> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect)
+                        if rect.rect.contains(pos)
+                            && (rect.rect.height() - components::ACTION_HEIGHT).abs() < 1.0
+                            && rect.fill != Color32::TRANSPARENT =>
+                    {
+                        Some(rect.fill)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let rest = render(vec![]);
+        let wed = label_pos(&rest, "Wed");
+        let thu = label_pos(&rest, "Thu");
+        let tue_pos = label_pos(&rest, "Tue");
+
+        assert_eq!(button_fills(&rest, wed), vec![ACCENT]);
+        assert_eq!(button_fills(&rest, tue_pos), vec![ACCENT]);
+        assert!(button_fills(&rest, thu).is_empty());
+
+        // Hovering a selected day must darken via PRIMARY_HOVER, never lighten to HOVER.
+        render(vec![Event::PointerMoved(wed)]);
+        let wed_hovered = render(vec![]);
+        assert_eq!(button_fills(&wed_hovered, wed), vec![PRIMARY_HOVER]);
+
+        // Pressing a selected day uses PRIMARY_PRESSED.
+        render(vec![Event::PointerButton {
+            pos: wed,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }]);
+        let wed_pressed = render(vec![]);
+        assert_eq!(button_fills(&wed_pressed, wed), vec![PRIMARY_PRESSED]);
+
+        // Release pointer on Wed, then move to unselected Thu -> HOVER.
+        render(vec![Event::PointerButton {
+            pos: wed,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }]);
+        render(vec![Event::PointerMoved(thu)]);
+        let thu_hovered = render(vec![]);
+        assert_eq!(button_fills(&thu_hovered, thu), vec![HOVER]);
+
+        // Hovering locked Tue keeps ACCENT.
+        render(vec![Event::PointerMoved(tue_pos)]);
+        let tue_hovered = render(vec![]);
+        assert_eq!(button_fills(&tue_hovered, tue_pos), vec![ACCENT]);
     }
 }
