@@ -397,7 +397,38 @@ impl Editor {
     }
 
     pub(super) fn changed(&self) -> bool {
-        self.form != self.original
+        let mut baseline = self.original.clone();
+        if self.future
+            && let Some(series_rule) = &self.series_rule
+        {
+            baseline.set_rule(series_rule);
+        }
+        let allow_rule = self.series_rule.is_none() || self.future;
+        let common_same = self.form.date_choice == baseline.date_choice
+            && (self.form.date_choice != DateChoice::Offset
+                || self.form.in_days == baseline.in_days)
+            && self.form.title == baseline.title
+            && self.form.notes == baseline.notes
+            && self.form.due == baseline.due
+            && self.form.priority == baseline.priority;
+        if !common_same {
+            return true;
+        }
+        if !allow_rule {
+            return false;
+        }
+        if self.form.repeat != baseline.repeat {
+            return true;
+        }
+        if !self.form.repeat {
+            return false;
+        }
+        !(self.form.unit == baseline.unit
+            && self.form.interval == baseline.interval
+            && (self.form.unit != RepeatUnit::Weeks || self.form.weekdays == baseline.weekdays)
+            && self.form.ending == baseline.ending
+            && (self.form.ending != EndChoice::Count || self.form.count == baseline.count)
+            && (self.form.ending != EndChoice::Date || self.form.until == baseline.until))
     }
 
     pub(super) fn date_controls(&mut self, ui: &mut Ui, today: Date, allow_rule: bool) {
@@ -593,8 +624,10 @@ impl Editor {
             let (_, footer) = components::scroll_dialog_body(ui, "editor_fields", |ui| {
                 title_enter = self.show_fields(ui, today);
             });
-            let shortcut_save =
-                ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Enter));
+            let shortcut_save = !popup_was_open
+                && !self.repeat_panel_open
+                && !Popup::is_any_open(ctx)
+                && ui.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Enter));
             let mut save = !pending && (title_enter || shortcut_save);
             let mut cancel = !popup_was_open
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
@@ -691,5 +724,118 @@ impl CalendarApp {
             });
             ctx.request_repaint();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recurring_scope_switch_without_edits_does_not_mark_draft_changed() {
+        let today = Date::from_ymd_opt(2026, 11, 25).unwrap();
+        let mut store = Store::default();
+        store
+            .add(&Draft {
+                title: "Standup".into(),
+                notes: "Team sync".into(),
+                due: Some(today),
+                priority: 3,
+                rule: Some(Rule {
+                    frequency: Frequency::Weeks {
+                        weekdays: std::collections::BTreeSet::from([0, 2]),
+                    },
+                    interval: 2,
+                    ending: Ending::Count(4),
+                }),
+            })
+            .unwrap();
+        store.ensure(today).unwrap();
+        let id = *store.tasks.keys().next().unwrap();
+
+        let mut editor = Editor::edit(id, &store, today);
+        assert!(!editor.changed());
+
+        editor.future = true;
+        editor.form.set_rule(editor.series_rule.as_ref().unwrap());
+        assert!(!editor.changed());
+
+        editor.future = false;
+        editor.form.repeat = false;
+        assert!(!editor.changed());
+
+        editor.future = true;
+        editor.form.set_rule(editor.series_rule.as_ref().unwrap());
+        editor.form.interval = 3;
+        assert!(editor.changed());
+
+        editor.form.repeat = false;
+        assert!(editor.changed());
+
+        let mut one_off = Editor::new(Some(today), today);
+        assert!(!one_off.changed());
+        one_off.form.repeat = true;
+        one_off.form.interval = 3;
+        assert!(one_off.changed());
+        one_off.form.repeat = false;
+        assert!(!one_off.changed());
+    }
+
+    #[test]
+    fn ctrl_enter_does_not_save_while_repeat_popup_is_open() {
+        let ctx = Context::default();
+        components::configure(&ctx);
+        let today = Date::from_ymd_opt(2026, 11, 25).unwrap();
+        let mut editor = Editor::new(Some(today), today);
+        editor.form.title = "Weekly review".into();
+        editor.repeat_panel_open = true;
+        let mut schedule = editor.form.clone();
+        schedule.interval = 3;
+        editor.schedule_draft = Some(schedule);
+
+        let ctrl_enter = Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::CTRL,
+        };
+
+        let run = |editor: &mut Editor, events: Vec<Event>| {
+            let mut close = false;
+            let mut command = None;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 650.0))),
+                    events,
+                    ..Default::default()
+                },
+                |_ui| {
+                    editor.show(&ctx, today, false, &mut close, &mut command);
+                },
+            );
+            output.textures_delta.clear();
+            (close, command)
+        };
+
+        // Render one frame with the Repeat popup open, then press Ctrl+Enter.
+        let (close, command) = run(&mut editor, vec![]);
+        assert!(!close && command.is_none());
+        let (close, command) = run(&mut editor, vec![ctrl_enter.clone()]);
+        assert!(!close);
+        assert!(command.is_none());
+        assert!(editor.repeat_panel_open);
+        assert_eq!(
+            editor.schedule_draft.as_ref().map(|draft| draft.interval),
+            Some(3)
+        );
+
+        // Once the Repeat popup is closed, Ctrl+Enter saves as expected.
+        editor.repeat_panel_open = false;
+        editor.schedule_draft = None;
+        let _ = run(&mut editor, vec![]);
+        let (close, command) = run(&mut editor, vec![ctrl_enter]);
+        assert!(!close);
+        assert!(matches!(command, Some(Command::Add(_))));
     }
 }
