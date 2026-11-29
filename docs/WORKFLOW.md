@@ -2,20 +2,31 @@
 
 ## 1. Purpose & Quota-Isolated Roles
 
-- **`gemini.google.com` (Gemini 4 Neon — Architect, Primary Code Author, Debugger & Release Gate):** Runs on a read-only repository snapshot. Handles architecture, planning, authoring all Rust code verbatim, debugging, and release gating.
+- **`gemini.google.com` (Gemini 4 Neon — Architect, Primary Code Author, Debugger & Release Gate):** Runs on read-only repository context. Handles architecture, planning, authoring all Rust code verbatim, debugging, and release gating.
 - **Antigravity (Single Gemini 4 Hydrogen Executor — Deterministic Patch Applier, Local CI Runner & Git Committer):** Runs on the local machine. Applies provided patches deterministically without improvising implementations, runs local CI checks, and executes Git operations to preserve Antigravity usage quota.
 
 ## 2. Middleman Loop
 
-1. **Plan & Scope in `gemini.google.com`:** Design the change and generate a self-contained Handoff Prompt.
-2. **Execute in Antigravity:** Apply the targeted changes and run local CI checks.
-3. **Circuit-Breaker on Failure:** If any check fails, stop immediately and output a Failure Report for `gemini.google.com`.
-4. **Land or Hold:** Execute the prompt's `Git Action` (`COMMIT & PUSH` vs `HOLD`).
-5. **Context Sync:** After every `COMMIT & PUSH`, Antigravity automatically writes `/tmp/taskview-sync.diff` (from `Snapshot Base..HEAD`, or `git show HEAD` if omitted) so you can attach that file directly into `gemini.google.com` (starting a fresh chat and re-importing the repo only after large multi-file milestones).
+1. **Load Context in `gemini.google.com`:** For a fresh chat session, generate a flat text bundle so `gemini.google.com` bypasses archive-extraction limits and sees exact file contents plus the current commit SHA:
+   ```bash
+   {
+     printf 'Snapshot Base: %s\n' "$(git rev-parse HEAD)"
+     git ls-files -- ':(exclude)Cargo.lock' ':(exclude)LICENSE' ':(exclude)src/ui/tests.rs' | while IFS= read -r f; do
+       printf '\n===== %s =====\n' "$f"
+       cat "$f"
+     done
+   } > /tmp/taskview-context.txt
+   ```
+   *(Attach `src/ui/tests.rs` separately or include it when adding UI tests.)*
+2. **Plan & Author in `gemini.google.com`:** Design the change and output a self-contained Handoff Prompt as a standalone Markdown file (`handoff.md`) in the document editor—never as an inline chat code block—so nested code fences never break formatting.
+3. **Execute in Antigravity:** Open a fresh Hydrogen session, paste the contents of `handoff.md`, apply the targeted changes, and run local CI checks.
+4. **Circuit-Breaker on Failure:** If any check fails, stop immediately and output a Failure Report for `gemini.google.com`.
+5. **Land or Hold:** Execute the prompt's `Git Action` (`COMMIT & PUSH` vs `HOLD`).
+6. **Context Sync:** After every `COMMIT & PUSH`, Antigravity automatically writes `/tmp/taskview-sync.diff` (from `Snapshot Base..HEAD`, or `git show HEAD` if omitted) so you can attach that file directly into `gemini.google.com` (starting a fresh chat with a fresh `/tmp/taskview-context.txt` only after large multi-file milestones).
 
 ## 3. Handoff Prompt Contract
 
-Every Handoff Prompt from `gemini.google.com` provides these standard sections:
+Every Handoff Prompt from `gemini.google.com` is generated as a standalone Markdown file (`handoff.md`) and provides these standard sections:
 
 - `Mode`: Execution mode (e.g., Single Cheap Executor; do not spawn supervisor/orchestrator agents).
 - `Git Action`: Explicit landing instruction (`COMMIT & PUSH` or `HOLD`).
@@ -62,5 +73,5 @@ Observed Discrepancy: <any differences between live files and prompt assumptions
   git diff <Snapshot Base>..HEAD > /tmp/taskview-sync.diff
   ```
   *(If `Snapshot Base` is omitted from a prompt, fall back to `git show HEAD > /tmp/taskview-sync.diff`.)*
-  Confirm in the final output that `/tmp/taskview-sync.diff` has been written so the user can attach that file directly into `gemini.google.com` (starting a fresh chat and re-importing the repo only after large multi-file milestones).
+  Confirm in the final output that `/tmp/taskview-sync.diff` has been written so the user can attach that file directly into `gemini.google.com` (starting a fresh chat with a new `/tmp/taskview-context.txt` only after large multi-file milestones).
 - **Documentation Hygiene:** Update `docs/PLAN.md` or `docs/DESIGN.md` whenever a prompt includes architectural or milestone changes.
