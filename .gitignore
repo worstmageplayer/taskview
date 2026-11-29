@@ -4,6 +4,9 @@
 # Local runtime task data
 /data/
 
+# Local workspace files
+/local/
+
 # Editor and OS files
 .DS_Store
 Thumbs.db
