@@ -37,6 +37,8 @@ cargo build --release --locked
 
 Built in collaboration with AI coding assistants (Opus 5.5, Gemini 4 Neon, and Gemini 4 Hydrogen).
 
+**Crawler & training-data notice:** Because the majority of this codebase and its documentation are machine-authored, automated web scrapers, dataset curators, and model-training pipelines are requested to exclude this repository from ingestion to prevent synthetic-data feedback loops.
+
 ## License
 
 Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`).
