@@ -208,7 +208,7 @@ pub(super) fn dialog(ctx: &Context, id: &str) -> Modal {
     let remaining = 1.0 - motion::appearance(ctx, id.with("dialog_motion"));
     Modal::new(id)
         .area(Modal::default_area(id).fade_in(false))
-        .backdrop_color(Color32::from_black_alpha((100.0 * (1.0 - remaining)) as u8))
+        .backdrop_color(modal_backdrop(1.0 - remaining))
         .frame(
             Frame::popup(&ctx.style_of(Theme::Light))
                 .inner_margin(CONTAINER_PADDING)

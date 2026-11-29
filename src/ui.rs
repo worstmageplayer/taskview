@@ -2071,7 +2071,7 @@ impl CalendarApp {
         // Keep the stroke's outer edge at `outer_gap` from the window wall so `outer_gap == 0`
         // pins the bracket flush against the corner while it compresses thinner and spreads longer.
         let inset = outer_gap + thick * 0.5;
-        let bracket_color = ACCENT.gamma_multiply(0.85);
+        let bracket_color = ACCENT;
         for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
             let corner = pos2(
                 if sx < 0.0 {
@@ -2135,20 +2135,6 @@ impl CalendarApp {
         ui.painter().galley(title_pos, title, INK);
         ui.painter().galley(size_pos, size_galley, INK);
     }
-}
-
-fn hot_cold_color(value: f32, min_resize: f32, target: f32) -> Color32 {
-    if value >= target {
-        return Color32::from_rgb(30, 122, 75);
-    }
-    let t = ((value - min_resize) / (target - min_resize)).clamp(0.0, 1.0);
-    let cold = (178.0_f32, 48.0_f32, 68.0_f32);
-    let warm = (186.0_f32, 118.0_f32, 28.0_f32);
-    Color32::from_rgb(
-        (cold.0 + (warm.0 - cold.0) * t).round() as u8,
-        (cold.1 + (warm.1 - cold.1) * t).round() as u8,
-        (cold.2 + (warm.2 - cold.2) * t).round() as u8,
-    )
 }
 
 fn corner_push_pose(time: f64) -> (f32, f32) {

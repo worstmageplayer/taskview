@@ -38,6 +38,19 @@ pub(super) const ERROR_PRESSED: Color32 = tint(ERROR_FILL, RED, 14);
 pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(95, 77, 150);
 pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(58, 110, 107);
 pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(69, 97, 158);
+pub(super) const MODAL_BACKDROP: Color32 = Color32::from_black_alpha(100);
+
+pub(super) fn modal_backdrop(opacity: f32) -> Color32 {
+    Color32::from_black_alpha((f32::from(MODAL_BACKDROP.a()) * opacity.clamp(0.0, 1.0)) as u8)
+}
+
+pub(super) fn shadow_popup_color() -> Color32 {
+    INK.gamma_multiply(0.09)
+}
+
+pub(super) fn shadow_window_color() -> Color32 {
+    INK.gamma_multiply(0.15)
+}
 
 pub(super) fn strong_family() -> FontFamily {
     FontFamily::Name("semibold".into())
@@ -120,8 +133,23 @@ pub(super) fn popup_shadow() -> Shadow {
         offset: [0, 3],
         blur: 12,
         spread: 0,
-        color: INK.gamma_multiply(0.09),
+        color: shadow_popup_color(),
     }
+}
+
+/// Hot-cold gradient from red-berry through warm amber to green for window resize feedback.
+pub(super) fn hot_cold_color(value: f32, min_resize: f32, target: f32) -> Color32 {
+    if value >= target {
+        return Color32::from_rgb(30, 122, 75);
+    }
+    let t = ((value - min_resize) / (target - min_resize)).clamp(0.0, 1.0);
+    let cold = (178.0_f32, 48.0_f32, 68.0_f32);
+    let warm = (186.0_f32, 118.0_f32, 28.0_f32);
+    Color32::from_rgb(
+        (cold.0 + (warm.0 - cold.0) * t).round() as u8,
+        (cold.1 + (warm.1 - cold.1) * t).round() as u8,
+        (cold.2 + (warm.2 - cold.2) * t).round() as u8,
+    )
 }
 
 const fn tint(base: Color32, accent: Color32, percent: u16) -> Color32 {
@@ -245,7 +273,7 @@ pub(super) fn visuals() -> Visuals {
     }
     v.window_corner_radius = CornerRadius::same(DIALOG_RADIUS);
     v.menu_corner_radius = CornerRadius::same(CARD_RADIUS);
-    v.window_shadow.color = INK.gamma_multiply(0.15);
+    v.window_shadow.color = shadow_window_color();
     v.popup_shadow = popup_shadow();
     v
 }

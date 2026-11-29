@@ -220,7 +220,7 @@ impl ListState {
             ui.painter().rect_stroke(
                 response.rect,
                 CONTROL_RADIUS,
-                Stroke::new(1.5, ACCENT.gamma_multiply(pulse * 0.75)),
+                Stroke::new(1.5, ACCENT.gamma_multiply(pulse)),
                 StrokeKind::Inside,
             );
         }
