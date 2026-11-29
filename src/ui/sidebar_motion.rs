@@ -588,9 +588,15 @@ pub(super) fn render(
                 )
             };
             sections.insert(section, rect(start, end));
-            for index in first.max(start)..last.min(end) {
-                let task = match rows.values[index] {
-                    Row::Task(id) => Some(id),
+            for (index, row) in rows
+                .values
+                .iter()
+                .enumerate()
+                .take(last.min(end))
+                .skip(first.max(start))
+            {
+                let task = match row {
+                    Row::Task(id) => Some(*id),
                     _ => None,
                 };
                 let rect = rect(index, index + 1)
