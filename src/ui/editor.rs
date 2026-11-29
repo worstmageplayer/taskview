@@ -650,14 +650,6 @@ impl Editor {
                     self.form.repeat = false;
                 }
             }
-            if self.future {
-                components::balanced_label(
-                    ui,
-                    RichText::new("Completed and individually edited later occurrences are preserved. The selected task keeps its completion state.")
-                        .size(12.0)
-                        .color(MUTED),
-                );
-            }
         }
         let title = components::text_field(
             ui,
