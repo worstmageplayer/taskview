@@ -6142,3 +6142,129 @@ fn window_too_small_replaces_calendar_content() {
     assert_eq!(super::hot_cold_color(900.0, 256.0, 900.0), green);
     assert_eq!(super::hot_cold_color(1000.0, 256.0, 900.0), green);
 }
+
+#[test]
+fn month_grid_dividers_are_pixel_aligned_and_uniform() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let today = Local::now().date_naive();
+    let mut store = Store::default();
+    for i in 0..5 {
+        store
+            .add(&Draft {
+                title: format!("Task {i} with a longer title to grow row height"),
+                notes: String::new(),
+                due: Some(today),
+                priority: 3,
+                rule: None,
+            })
+            .unwrap();
+    }
+    let (file, _) = crate::persistence::TaskFile::open(&path).unwrap();
+    file.save(&store).unwrap();
+    drop(file);
+
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        for width in [1000.0_f32, 1003.0, 1137.0] {
+            let ctx = Context::default();
+            ctx.set_pixels_per_point(scale);
+            let mut app = CalendarApp::from_context(&ctx, path.clone());
+            let until = Instant::now() + Wait::from_secs(5);
+            let out = loop {
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 720.0))),
+                        ..Default::default()
+                    },
+                    |ui| app.show(ui),
+                );
+                out.textures_delta.clear();
+                if app.snapshot.is_some() && !app.pending && app.completions.pending.is_empty() {
+                    break out;
+                }
+                assert!(Instant::now() < until, "worker timed out: {:?}", app.error);
+                std::thread::sleep(Wait::from_millis(5));
+            };
+
+            let paint = app.calendar_paint.as_ref().unwrap();
+            let bounds = paint.bounds;
+            let expected_px = (MONTH_GAP * scale).round().max(1.0);
+            let is_pixel_aligned = |v: f32| (v * scale - (v * scale).round()).abs() < 1e-3;
+
+            for clipped in &out.shapes {
+                let Shape::Rect(rect_shape) = &clipped.shape else {
+                    continue;
+                };
+                if rect_shape.fill == LINE
+                    && rect_shape.corner_radius == CornerRadius::ZERO
+                    && bounds.intersects(rect_shape.rect)
+                {
+                    let r = rect_shape.rect;
+                    assert!(
+                        !(r.height() <= 2.5 && r.width() > 10.0)
+                            && !(r.width() <= 2.5 && r.height() > 10.0),
+                        "unexpected LINE divider {r:?} at scale={scale}, width={width}"
+                    );
+                }
+            }
+
+            let mut surfaces = BTreeMap::new();
+            for (date, card) in &app.visible_cards {
+                if let Some(el) = paint.elements.get(&ElementId::DaySurface(*date)) {
+                    let Shape::Rect(rect_shape) = &el.shapes[0].shape else {
+                        panic!("missing day surface rect for {date}");
+                    };
+                    let r = rect_shape.rect;
+                    assert!(
+                        is_pixel_aligned(r.min.x)
+                            && is_pixel_aligned(r.max.x)
+                            && is_pixel_aligned(r.min.y)
+                            && is_pixel_aligned(r.max.y),
+                        "day surface {date} {r:?} not pixel-aligned at scale={scale}, width={width}"
+                    );
+                    assert_eq!(
+                        *card, r,
+                        "visible_cards[{date}] drifted from drawn DaySurface at scale={scale}, width={width}"
+                    );
+                    surfaces.insert(*date, r);
+                }
+            }
+
+            let mut h_gaps = 0;
+            let mut v_gaps = 0;
+            for (&date, &rect) in &surfaces {
+                if let Some(next_day) = date.succ_opt()
+                    && next_day.month() == date.month()
+                    && date.weekday() != chrono::Weekday::Sun
+                    && let Some(&right_rect) = surfaces.get(&next_day)
+                {
+                    v_gaps += 1;
+                    let gap_px = ((right_rect.min.x - rect.max.x) * scale).round();
+                    assert_eq!(
+                        gap_px, expected_px,
+                        "vertical gap between {date} and {next_day} is {gap_px}px != {expected_px}px at scale={scale}, width={width}"
+                    );
+                }
+                let next_week = date + Duration::days(7);
+                if next_week.month() == date.month()
+                    && let Some(&below_rect) = surfaces.get(&next_week)
+                {
+                    h_gaps += 1;
+                    let gap_px = ((below_rect.min.y - rect.max.y) * scale).round();
+                    assert_eq!(
+                        gap_px, expected_px,
+                        "horizontal gap between {date} and {next_week} is {gap_px}px != {expected_px}px at scale={scale}, width={width}"
+                    );
+                }
+            }
+            assert!(
+                h_gaps > 0,
+                "expected horizontal gaps at scale={scale}, width={width}"
+            );
+            assert!(
+                v_gaps > 0,
+                "expected vertical gaps at scale={scale}, width={width}"
+            );
+        }
+    }
+}

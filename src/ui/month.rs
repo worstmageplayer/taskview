@@ -145,25 +145,29 @@ impl CalendarApp {
                     vec2(width, self.month_heights[n]),
                 );
                 month_section(ui, date, rect);
-                let col = (width - 6.0 * MONTH_GAP) / 7.0;
-                let mut y = rect.top() + PERIOD_HEADING;
+                let ppp = ui.ctx().pixels_per_point();
+                let col_edges = month_column_edges(rect.left(), width, ppp);
+                let row_edges = month_row_edges(
+                    rect.top() + PERIOD_HEADING,
+                    &self.month_layouts[&date].rows,
+                    ppp,
+                );
                 let offset = date.weekday().num_days_from_monday() as i32;
-                for (r, height) in self.month_layouts[&date].rows.iter().enumerate() {
-                    for c in 0..7 {
-                        if let Some(day) = u32::try_from(r as i32 * 7 + c - offset + 1)
+                for (r, &(row_top, row_bottom)) in row_edges.iter().enumerate() {
+                    for (c, &(col_left, col_right)) in col_edges.iter().enumerate() {
+                        if let Some(day) = u32::try_from(r as i32 * 7 + c as i32 - offset + 1)
                             .ok()
                             .and_then(|n| date.with_day(n))
                         {
-                            let card = Rect::from_min_size(
-                                pos2(rect.left() + c as f32 * (col + MONTH_GAP), y),
-                                vec2(col, *height),
+                            let card = Rect::from_min_max(
+                                pos2(col_left, row_top),
+                                pos2(col_right, row_bottom),
                             );
                             if card.intersects(ui.clip_rect()) {
                                 self.visible_cards.insert(day, card);
                             }
                         }
                     }
-                    y += height + MONTH_GAP;
                 }
                 ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
                     draw_month(
@@ -262,6 +266,48 @@ pub(super) fn month_layout(
     }
 }
 
+pub(super) fn month_column_edges(left: f32, width: f32, ppp: f32) -> [(f32, f32); 7] {
+    let gap_px = (MONTH_GAP * ppp).round().max(1.0);
+    let gap = gap_px / ppp;
+    let col = (width - 6.0 * gap) / 7.0;
+    let mut div_px = [0.0; 6];
+    for (i, px) in div_px.iter_mut().enumerate() {
+        *px = ((left + (i + 1) as f32 * (col + gap) - gap) * ppp).round();
+    }
+    let start = (left * ppp).round() / ppp;
+    let end = ((left + width) * ppp).round() / ppp;
+    std::array::from_fn(|c| {
+        let min_x = if c == 0 {
+            start
+        } else {
+            (div_px[c - 1] + gap_px) / ppp
+        };
+        let max_x = if c == 6 { end } else { div_px[c] / ppp };
+        (min_x, max_x)
+    })
+}
+
+fn month_row_edges(top: f32, rows: &[f32], ppp: f32) -> Vec<(f32, f32)> {
+    let gap_px = (MONTH_GAP * ppp).round().max(1.0);
+    let mut edges = Vec::with_capacity(rows.len());
+    let mut raw_y = top;
+    let mut prev_div_px: Option<f32> = None;
+    for (r, &height) in rows.iter().enumerate() {
+        let min_y = match prev_div_px {
+            None => (raw_y * ppp).round() / ppp,
+            Some(div_px) => (div_px + gap_px) / ppp,
+        };
+        let raw_bottom = raw_y + height;
+        let bottom_px = (raw_bottom * ppp).round();
+        edges.push((min_y, bottom_px / ppp));
+        if r + 1 < rows.len() {
+            prev_div_px = Some(bottom_px);
+        }
+        raw_y = raw_bottom + MONTH_GAP;
+    }
+    edges
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_month(
     ui: &mut Ui,
@@ -295,55 +341,17 @@ fn draw_month(
         strong_font(27.0),
         INK,
     );
-    let col = (width - 6.0 * MONTH_GAP) / 7.0;
-    let rows = &layout.rows;
+    let ppp = ui.ctx().pixels_per_point();
+    let col_edges = month_column_edges(origin.x, width, ppp);
+    let row_edges = month_row_edges(origin.y + PERIOD_HEADING, &layout.rows, ppp);
     let offset = month.weekday().num_days_from_monday();
-    let mut y = origin.y + PERIOD_HEADING;
-    for (r, height) in rows.iter().enumerate() {
-        let mut row_first: Option<f32> = None;
-        let mut row_last: Option<f32> = None;
-        for c in 0..7 {
-            let number = r as i32 * 7 + c - offset as i32 + 1;
-            if u32::try_from(number)
-                .ok()
-                .and_then(|n| month.with_day(n))
-                .is_some()
-            {
-                let left = origin.x + c as f32 * (col + MONTH_GAP);
-                row_first.get_or_insert(left);
-                row_last = Some(left + col);
-            }
-        }
-        // Paint only the 1 px divider gutters between cells (never a full-row fill
-        // behind cells), because untagged background shapes render over surfaces
-        // during Year ↔ Month camera transitions.
-        if r > 0
-            && let (Some(left), Some(right)) = (row_first, row_last)
-        {
-            let h_divider = Rect::from_min_max(pos2(left, y - MONTH_GAP), pos2(right, y));
-            if ui.is_rect_visible(h_divider) {
-                ui.painter().rect_filled(h_divider, 0, LINE);
-            }
-        }
-        for c in 0..7 {
-            let number = r as i32 * 7 + c - offset as i32 + 1;
+    for (r, &(row_top, row_bottom)) in row_edges.iter().enumerate() {
+        for (c, &(col_left, col_right)) in col_edges.iter().enumerate() {
+            let number = r as i32 * 7 + c as i32 - offset as i32 + 1;
             let Some(day) = u32::try_from(number).ok().and_then(|n| month.with_day(n)) else {
                 continue;
             };
-            let cell_left = origin.x + c as f32 * (col + MONTH_GAP);
-            if c > 0
-                && u32::try_from(number - 1)
-                    .ok()
-                    .and_then(|n| month.with_day(n))
-                    .is_some()
-            {
-                let v_divider =
-                    Rect::from_min_size(pos2(cell_left - MONTH_GAP, y), vec2(MONTH_GAP, *height));
-                if ui.is_rect_visible(v_divider) {
-                    ui.painter().rect_filled(v_divider, 0, LINE);
-                }
-            }
-            let rect = Rect::from_min_size(pos2(cell_left, y), vec2(col, *height));
+            let rect = Rect::from_min_max(pos2(col_left, row_top), pos2(col_right, row_bottom));
             let date_rect = Rect::from_min_size(
                 rect.min + vec2(DAY_PADDING, DAY_PADDING),
                 DateMarker::MONTH.size,
@@ -416,7 +424,7 @@ fn draw_month(
                 let h = offsets[n + 1] - offsets[n] - TASK_GAP;
                 let task_rect = Rect::from_min_size(
                     pos2(rect.min.x + DAY_PADDING, task_y + offsets[n]),
-                    vec2(col - 2.0 * DAY_PADDING, h),
+                    vec2(rect.width() - 2.0 * DAY_PADDING, h),
                 );
                 child_hit |= ui.input(|i| {
                     i.pointer
@@ -442,6 +450,5 @@ fn draw_month(
                 actions.push(Action::New(Some(day)));
             }
         }
-        y += height + MONTH_GAP;
     }
 }

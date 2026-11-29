@@ -1,6 +1,6 @@
 //! Calendar shapes shared by the live views and transition preparation.
 use super::{
-    DAY_PADDING, MONTH_GAP, Stage, WEEKDAYS, aligned_galley,
+    DAY_PADDING, Stage, WEEKDAYS, aligned_galley,
     theme::*,
     transition::{ElementId, element},
 };
@@ -9,12 +9,14 @@ use chrono::Datelike;
 use eframe::egui::*;
 
 pub(super) fn month_weekday(ui: &Ui, header: Rect, index: usize) -> Shape {
-    let column_width = (header.width() - 6.0 * MONTH_GAP) / 7.0;
+    let col_left = super::month::month_column_edges(
+        header.left(),
+        header.width(),
+        ui.ctx().pixels_per_point(),
+    )[index]
+        .0;
     let center = pos2(
-        header.left()
-            + index as f32 * (column_width + MONTH_GAP)
-            + DAY_PADDING
-            + 0.5 * DateMarker::MONTH.size.x,
+        col_left + DAY_PADDING + 0.5 * DateMarker::MONTH.size.x,
         header.center().y,
     );
     let text =
