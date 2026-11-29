@@ -2,8 +2,8 @@
 
 ## 1. Purpose & Quota-Isolated Roles
 
-- **`gemini.google.com` (Architect & Release Gate):** Runs a stronger reasoning model on a read-only repository snapshot. Handles architecture, planning, debugging, and release gating.
-- **Antigravity (Local Executor):** Runs as a single cheap executor on the local machine. Executes targeted edits, local CI checks, and Git operations to preserve Antigravity usage quota.
+- **`gemini.google.com` (Gemini 4 Neon — Architect, Primary Code Author, Debugger & Release Gate):** Runs on a read-only repository snapshot. Handles architecture, planning, authoring all Rust code verbatim, debugging, and release gating.
+- **Antigravity (Single Gemini 4 Hydrogen Executor — Deterministic Patch Applier, Local CI Runner & Git Committer):** Runs on the local machine. Applies provided patches deterministically without improvising implementations, runs local CI checks, and executes Git operations to preserve Antigravity usage quota.
 
 ## 2. Middleman Loop
 
@@ -25,6 +25,11 @@ Every Handoff Prompt from `gemini.google.com` provides these standard sections:
 - `Out of Scope`: Files, directories, or behaviours that must not be touched.
 - `Implementation Requirements`: Concrete, step-by-step specifications.
 - `Acceptance Criteria`: Verifiable conditions for completion.
+
+### Code-Complete Blueprint Rule
+- For all Rust and code-modification tasks, `gemini.google.com` (Neon) must supply exact `struct`/`enum`/`fn` signatures, anchored verbatim code blocks, and verbatim `#[test]` cases.
+- Antigravity (Hydrogen) must apply the provided code as written. Only trivial mechanical glue (such as adding a missing `use` import or adjusting for minor line-offset drift) is permitted.
+- Hydrogen must **never** redesign logic, invent alternative data structures, or write ad-hoc implementations. If the provided code triggers a compiler, Clippy, or test error, Hydrogen must immediately trip the Zero-Retry Circuit Breaker and return a Failure Report rather than rewriting the logic.
 
 ## 4. Verification & Zero-Retry Circuit Breaker
 
