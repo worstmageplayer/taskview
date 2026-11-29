@@ -4,9 +4,12 @@ Linux desktop calendar in Rust (`egui`/`eframe`).
 
 - `docs/PLAN.md`: product behaviour
 - `docs/DESIGN.md`: interface spec and shared component owners
+- `docs/WORKFLOW.md`: multi-agent middleman workflow and execution protocol
 - `README.md`: launch and everyday usage
 
 ## Decisions and protected files
+
+- Read `docs/WORKFLOW.md` before starting work and strictly obey its `Git Action` gate and zero-retry Failure Report protocol.
 
 - Confirm new or changed product behaviour, material assumptions, and requirement conflicts with the user before implementing; continue independent authorised work while waiting.
 - Do not edit `AGENTS.md` or `docs/PLAN.md` without explicit approval (general task permission does not include them; explain the proposed change first).
