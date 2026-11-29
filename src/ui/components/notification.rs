@@ -686,6 +686,11 @@ impl NotificationBanner {
                     ui.scope_id().with((notice.id, "dismiss")),
                     Sense::click(),
                 );
+                let dismiss = if ui.is_enabled() {
+                    dismiss.on_hover_cursor(CursorIcon::PointingHand)
+                } else {
+                    dismiss
+                };
                 let moving_hover = self.moving_controls.is_some_and(|controls| {
                     ctx.input(|i| i.pointer.hover_pos())
                         .and_then(|p| controls.hit(p, notice.id))

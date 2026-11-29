@@ -279,6 +279,7 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().text_edit_bg_color = Some(Color32::TRANSPARENT);
+        ui.visuals_mut().selection.stroke = Stroke::NONE;
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [
             &mut widgets.noninteractive,
@@ -331,6 +332,40 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
         });
         let (input, inc, dec) = group.inner;
         let rect = group.response.rect;
+        if input.has_focus() {
+            focus_corner_radius(
+                ui.ctx(),
+                input.id,
+                CornerRadius {
+                    nw: CONTROL_RADIUS,
+                    ne: 0,
+                    sw: CONTROL_RADIUS,
+                    se: 0,
+                },
+            );
+        } else if inc.has_focus() {
+            focus_corner_radius(
+                ui.ctx(),
+                inc.id,
+                CornerRadius {
+                    nw: 0,
+                    ne: CONTROL_RADIUS,
+                    sw: 0,
+                    se: 0,
+                },
+            );
+        } else if dec.has_focus() {
+            focus_corner_radius(
+                ui.ctx(),
+                dec.id,
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: 0,
+                    se: CONTROL_RADIUS,
+                },
+            );
+        }
         if ui.is_rect_visible(rect) {
             let fill = motion::background(ui, &input, rest, hover, pressed);
             ui.painter()
@@ -350,14 +385,12 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
                 ],
                 Stroke::new(1.0, FIELD_STROKE),
             );
-            if !input.has_focus() && !inc.has_focus() && !dec.has_focus() {
-                ui.painter().rect_stroke(
-                    rect,
-                    CONTROL_RADIUS,
-                    Stroke::new(1.0, FIELD_STROKE),
-                    StrokeKind::Inside,
-                );
-            }
+            ui.painter().rect_stroke(
+                rect,
+                CONTROL_RADIUS,
+                Stroke::new(1.0, FIELD_STROKE),
+                StrokeKind::Inside,
+            );
         }
     });
 }
@@ -756,12 +789,17 @@ pub(super) fn action(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
         _ => RichText::new(label),
     };
     action_style(ui, kind, |ui| {
-        ui.add(
+        let response = ui.add(
             Button::new(text)
                 .min_size(vec2(36.0, ACTION_HEIGHT))
                 .fill(Color32::TRANSPARENT)
                 .corner_radius(CONTROL_RADIUS),
-        )
+        );
+        if ui.is_enabled() {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        }
     })
 }
 
@@ -797,7 +835,11 @@ pub(super) fn period_action(
                 ],
                 Stroke::new(1.8, INK),
             ));
-            response
+            if ui.is_enabled() {
+                response.on_hover_cursor(CursorIcon::PointingHand)
+            } else {
+                response
+            }
         }),
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), description));
@@ -1101,7 +1143,12 @@ pub(super) fn animated_selection(
                 [clear, HOVER, PRESSED]
             };
             button_surface(ui, fills, |ui| {
-                ui.add(selection_button(index == to, *label).fill(clear))
+                let response = ui.add(selection_button(index == to, *label).fill(clear));
+                if ui.is_enabled() {
+                    response.on_hover_cursor(CursorIcon::PointingHand)
+                } else {
+                    response
+                }
             })
         })
         .collect();
@@ -1119,10 +1166,14 @@ pub(super) fn animated_selection(
     buttons
 }
 
-pub(super) fn focus_radius(ctx: &Context, id: Id, radius: u8) {
+fn focus_corner_radius(ctx: &Context, id: Id, radius: CornerRadius) {
     ctx.data_mut(|data| {
         data.insert_temp(Id::unique("focused_control_radius"), (id, radius));
     });
+}
+
+pub(super) fn focus_radius(ctx: &Context, id: Id, radius: u8) {
+    focus_corner_radius(ctx, id, CornerRadius::same(radius));
 }
 
 // Paint after widgets so explicit button fills cannot hide keyboard focus.
@@ -1135,9 +1186,9 @@ pub(super) fn paint_focus(ctx: &Context) {
         .filter(|response| response.enabled())
     {
         let radius = ctx
-            .data(|data| data.get_temp::<(Id, u8)>(Id::unique("focused_control_radius")))
+            .data(|data| data.get_temp::<(Id, CornerRadius)>(Id::unique("focused_control_radius")))
             .filter(|(id, _)| *id == response.id)
-            .map_or(CONTROL_RADIUS, |(_, radius)| radius);
+            .map_or(CornerRadius::same(CONTROL_RADIUS), |(_, radius)| radius);
         ctx.layer_painter(response.layer_id)
             .with_clip_rect(response.interact_rect)
             .rect_stroke(
@@ -1156,7 +1207,12 @@ pub(super) fn selectable<'a>(ui: &mut Ui, selected: bool, text: impl IntoAtoms<'
         [Color32::TRANSPARENT, HOVER, PRESSED]
     };
     button_surface(ui, fills, |ui| {
-        ui.add(selection_button(selected, text).fill(Color32::TRANSPARENT))
+        let response = ui.add(selection_button(selected, text).fill(Color32::TRANSPARENT));
+        if ui.is_enabled() {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        }
     })
 }
 
@@ -1359,5 +1415,84 @@ mod animation_tests {
             assert_eq!(&galley.job.text[range.start.0..range.end.0], "bb");
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn priority_stepper_preserves_outer_border_and_uses_partial_focus_radius() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut priority = 5;
+        let tab = || Event::Key {
+            key: Key::Tab,
+            physical_key: Some(Key::Tab),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut render = |events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    priority_field(ui, &mut priority, false);
+                    paint_focus(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+
+        // Initial layout pass so focus traversal order is populated.
+        render(vec![]);
+
+        let expected_radii = [
+            CornerRadius {
+                nw: CONTROL_RADIUS,
+                ne: 0,
+                sw: CONTROL_RADIUS,
+                se: 0,
+            },
+            CornerRadius {
+                nw: 0,
+                ne: CONTROL_RADIUS,
+                sw: 0,
+                se: 0,
+            },
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 0,
+                se: CONTROL_RADIUS,
+            },
+        ];
+
+        for expected in expected_radii {
+            render(vec![tab()]);
+            let shapes = render(vec![]);
+            let has_outer_border = shapes.iter().any(|clipped| match &clipped.shape {
+                Shape::Rect(rect) => {
+                    rect.stroke == Stroke::new(1.0, FIELD_STROKE)
+                        && rect.corner_radius == CornerRadius::same(CONTROL_RADIUS)
+                }
+                _ => false,
+            });
+            assert!(
+                has_outer_border,
+                "outer stepper border should remain visible when a sub-control is focused"
+            );
+            let focus_ring = shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(rect) if rect.stroke.color == FOCUS && rect.stroke.width > 0.0 => {
+                        Some(rect.corner_radius)
+                    }
+                    _ => None,
+                })
+                .expect("focused stepper sub-control should paint a focus ring");
+            assert_eq!(focus_ring, expected);
+        }
     }
 }

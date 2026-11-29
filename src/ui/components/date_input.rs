@@ -172,18 +172,19 @@ impl DateInput {
             {
                 self.viewed_month = crate::model::month(date);
             }
-            if Popup::menu(&button)
+            let escape_pressed = ui.input(|input| input.key_pressed(Key::Escape));
+            if let Some(popup) = Popup::menu(&button)
                 .id(popup_id)
                 .anchor(frame.response.rect)
                 .gap(PICKER_GAP)
                 .frame(picker_frame(ui).stroke(Stroke::new(1.0, LINE)))
                 .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    self.calendar(ui, today);
-                })
-                .is_some()
+                .show(|ui| self.calendar(ui, today))
             {
                 super::keep_popup_above_modal(ui, popup_id);
+                if popup.inner || (popup.response.should_close() && escape_pressed) {
+                    button.request_focus();
+                }
             }
             if let Some(date) = self.value() {
                 super::date_caption(ui, date, Some(today));
@@ -197,8 +198,9 @@ impl DateInput {
         });
     }
 
-    fn calendar(&mut self, ui: &mut Ui, today: NaiveDate) {
+    fn calendar(&mut self, ui: &mut Ui, today: NaiveDate) -> bool {
         const GRID_WIDTH: f32 = 7.0 * 40.0 + 6.0 * 4.0;
+        let mut picked = false;
         ui.allocate_ui_with_layout(
             vec2(GRID_WIDTH, super::ACTION_HEIGHT),
             Layout::left_to_right(Align::Center),
@@ -297,6 +299,7 @@ impl DateInput {
                             }
                             if response.clicked() {
                                 self.set(date);
+                                picked = true;
                                 ui.close();
                             }
                         });
@@ -306,6 +309,7 @@ impl DateInput {
                     }
                 }
             });
+        picked
     }
 }
 
@@ -461,5 +465,70 @@ mod tests {
             (&*input.day, &*input.month, &*input.year),
             ("29", "Feb", "2028")
         );
+    }
+
+    #[test]
+    fn calendar_popup_returns_focus_to_trigger_on_escape_and_selection() {
+        fn text_center(shape: &Shape, label: &str) -> Option<Pos2> {
+            match shape {
+                Shape::Text(text) if text.galley.text() == label => {
+                    Some(text.pos + text.galley.size() / 2.0)
+                }
+                Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_center(shape, label)),
+                _ => None,
+            }
+        }
+
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
+        frame(&mut input, &ctx, vec![]);
+        for _ in 0..4 {
+            frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        }
+        let button_id = ctx
+            .memory(|m| m.focused())
+            .expect("calendar trigger button should be focused");
+
+        // Open with Enter, move focus inside the popup, then close with Escape.
+        frame(&mut input, &ctx, vec![key(Key::Enter)]);
+        frame(&mut input, &ctx, vec![]);
+        assert!(Popup::is_any_open(&ctx));
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_ne!(ctx.memory(|m| m.focused()), Some(button_id));
+
+        frame(&mut input, &ctx, vec![key(Key::Escape)]);
+        frame(&mut input, &ctx, vec![]);
+        assert!(!Popup::is_any_open(&ctx));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(button_id));
+
+        // Reopen with Enter (confirming focus returned), then pick a date.
+        frame(&mut input, &ctx, vec![key(Key::Enter)]);
+        frame(&mut input, &ctx, vec![]);
+        let output = frame(&mut input, &ctx, vec![]);
+        assert!(Popup::is_any_open(&ctx));
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|clipped| text_center(&clipped.shape, "15"))
+            .expect("calendar should show day 15");
+        frame(&mut input, &ctx, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                &mut input,
+                &ctx,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+        frame(&mut input, &ctx, vec![]);
+        assert!(!Popup::is_any_open(&ctx));
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 11, 15));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(button_id));
     }
 }
