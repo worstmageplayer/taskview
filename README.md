@@ -1,6 +1,6 @@
 # taskview
 
-**taskview** is a Linux desktop calendar built with Rust (`egui`/`eframe`) for tracking dated, undated, and recurring tasks in local JSON storage.
+**taskview** is a Linux desktop calendar for organising tasks.
 
 ## Run
 
