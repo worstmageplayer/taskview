@@ -1,5 +1,7 @@
 # Multi-Agent Middleman Workflow
 
+> **Opt-In Activation:** This workflow applies **only** when the prompt explicitly includes `Workflow: Multi-Agent Middleman`. When prompting Antigravity directly without that marker, ignore this document's middleman constraints (including the `Git Action` gate, Code-Complete Blueprint Rule, and zero-retry Failure Report).
+
 ## 1. Purpose & Quota-Isolated Roles
 
 - **`gemini.google.com` (Gemini 4 Neon — Architect, Primary Code Author, Debugger & Release Gate):** Runs on read-only repository context. Handles architecture, planning, authoring all Rust code verbatim, debugging, and release gating.
@@ -28,6 +30,7 @@
 
 Every Handoff Prompt from `gemini.google.com` is generated as a standalone Markdown file (`handoff.md`) and provides these standard sections:
 
+- `Workflow`: Must be `Multi-Agent Middleman` to activate this workflow.
 - `Mode`: Execution mode (e.g., Single Cheap Executor; do not spawn supervisor/orchestrator agents).
 - `Git Action`: Explicit landing instruction (`COMMIT & PUSH` or `HOLD`).
 - `Snapshot Base`: Commit SHA currently loaded in `gemini.google.com` (optional; falls back to `git show HEAD` if omitted).
