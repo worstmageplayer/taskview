@@ -182,9 +182,7 @@ fn animate<T: Copy + PartialEq + Send + Sync + 'static>(
 }
 
 pub(super) fn colour(ui: &Ui, id: Id, target: Color32) -> Color32 {
-    animate(ui.ctx(), id, target, FEEDBACK, |from, to, t| {
-        from.lerp_to_gamma(to, t)
-    })
+    animate(ui.ctx(), id, target, FEEDBACK, super::theme::tint)
 }
 
 /// Hover is quick to register, then decays on the surface the pointer left.
@@ -202,9 +200,7 @@ pub(super) fn background(
     } else {
         (rest, HOVER_OUT)
     };
-    animate(ui.ctx(), response.id, target, duration, |from, to, t| {
-        from.lerp_to_gamma(to, t)
-    })
+    animate(ui.ctx(), response.id, target, duration, super::theme::tint)
 }
 
 pub(super) fn icon_colour(ctx: &Context, id: Id, highlighted: bool) -> Color32 {
@@ -213,9 +209,7 @@ pub(super) fn icon_colour(ctx: &Context, id: Id, highlighted: bool) -> Color32 {
     } else {
         (super::theme::INK, HOVER_OUT)
     };
-    animate(ctx, id, target, seconds, |from, to, t| {
-        from.lerp_to_gamma(to, t)
-    })
+    animate(ctx, id, target, seconds, super::theme::tint)
 }
 
 pub(super) fn toggle(ui: &Ui, id: Id, on: bool) -> f32 {

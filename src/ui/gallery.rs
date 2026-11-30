@@ -673,7 +673,7 @@ impl Gallery {
         group(ui, "Priority and Overdue Colors", |ui| {
             caption(
                 ui,
-                "Continuous HSL pastel gradient from blossom peach through buttercream, sage mint, and powder sky toward wisteria mist; overdue cards shift to rose blush.",
+                "Continuous OKLCH pastel gradient from blossom peach through buttercream, sage mint, and powder sky toward wisteria mist; overdue cards shift to rose blush.",
             );
             let samples = [
                 ("Priority 1 (Peach)", 1, self.sample.today),

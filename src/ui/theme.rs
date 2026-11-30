@@ -28,26 +28,27 @@ pub(super) const WEEKEND: Color32 = Color32::from_rgb(249, 247, 249); // Whisper
 pub(super) const LINE: Color32 = Color32::from_rgb(223, 217, 210); // Warm Stone Hairline
 pub(super) const FIELD_STROKE: Color32 = LINE;
 pub(super) const ACCENT: Color32 = Color32::from_rgb(110, 91, 166); // Dusty Wisteria
-pub(super) const FOCUS: Color32 = Color32::from_rgb(84, 116, 201); // Soft Cornflower Blue
-pub(super) const RED: Color32 = Color32::from_rgb(161, 52, 77); // Muted Rose-Berry
+pub(super) const FOCUS: Color32 = Color32::from_rgb(72, 103, 190); // Soft Cornflower Blue (OKLCH L=0.535)
+pub(super) const RED: Color32 = Color32::from_rgb(161, 52, 77); // Muted Rose-Berry (OKLCH L=0.491)
 pub(super) const ON_ACCENT: Color32 = BASE;
 // Opaque blends keep animated surfaces and contrast independent of their backdrop.
 pub(super) const TASK_FILL: Color32 = Color32::from_rgb(230, 233, 250); // Pastel Periwinkle Pill
 pub(super) const SELECTION: Color32 = Color32::from_rgb(232, 224, 250); // Pastel Lilac
 pub(super) const COMPLETED: Color32 = PAPER;
-pub(super) const COMPLETED_HOVER: Color32 = tint(COMPLETED, INK, 5);
-pub(super) const COMPLETED_PRESSED: Color32 = tint(COMPLETED, INK, 8);
+// Precomputed OKLCH mixes (verified against `tint()` in unit tests).
+pub(super) const COMPLETED_HOVER: Color32 = Color32::from_rgb(236, 230, 225); // tint(COMPLETED, INK, 0.05)
+pub(super) const COMPLETED_PRESSED: Color32 = Color32::from_rgb(230, 224, 218); // tint(COMPLETED, INK, 0.08)
 // Shared interaction roles. Widgets must consume these colors, not mix their own.
 pub(super) const HOVER: Color32 = Color32::from_rgb(239, 234, 249);
 pub(super) const PRESSED: Color32 = Color32::from_rgb(226, 217, 245);
-pub(super) const PRIMARY_HOVER: Color32 = tint(ACCENT, Color32::BLACK, 13);
-pub(super) const PRIMARY_PRESSED: Color32 = tint(ACCENT, Color32::BLACK, 22);
+pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(90, 74, 137); // tint(ACCENT, BLACK, 0.13)
+pub(super) const PRIMARY_PRESSED: Color32 = Color32::from_rgb(77, 63, 118); // tint(ACCENT, BLACK, 0.22)
 pub(super) const ERROR_FILL: Color32 = Color32::from_rgb(252, 232, 236);
-pub(super) const ERROR_HOVER: Color32 = tint(ERROR_FILL, RED, 7);
-pub(super) const ERROR_PRESSED: Color32 = tint(ERROR_FILL, RED, 14);
-pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(95, 77, 150);
-pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(58, 110, 107);
-pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(69, 97, 158);
+pub(super) const ERROR_HOVER: Color32 = Color32::from_rgb(247, 219, 225); // tint(ERROR_FILL, RED, 0.07)
+pub(super) const ERROR_PRESSED: Color32 = Color32::from_rgb(241, 207, 213); // tint(ERROR_FILL, RED, 0.14)
+pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(100, 82, 155); // OKLCH L=0.491
+pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(23, 110, 106); // OKLCH L=0.489
+pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(65, 94, 156); // OKLCH L=0.490
 pub(super) const MODAL_BACKDROP: Color32 = Color32::from_black_alpha(100);
 
 pub(super) fn modal_backdrop(opacity: f32) -> Color32 {
@@ -147,77 +148,120 @@ pub(super) fn popup_shadow() -> Shadow {
     }
 }
 
-/// Hot-cold gradient from red-berry through warm amber to green for window resize feedback.
+fn srgb_to_linear(channel: u8) -> f32 {
+    let v = f32::from(channel) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(value: f32) -> u8 {
+    let v = value.clamp(0.0, 1.0);
+    let srgb = if v <= 0.003_130_8 {
+        12.92 * v
+    } else {
+        1.055 * v.powf(1.0 / 2.4) - 0.055
+    };
+    (srgb * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn rgb_to_oklch(color: Color32) -> (f32, f32, f32) {
+    let r = srgb_to_linear(color.r());
+    let g = srgb_to_linear(color.g());
+    let b = srgb_to_linear(color.b());
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_84 * g + 0.629_978_7 * b).cbrt();
+    let l_ok = 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s;
+    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let b_ok = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    let c = a.hypot(b_ok);
+    let h = b_ok.atan2(a).to_degrees().rem_euclid(360.0);
+    (l_ok, c, h)
+}
+
+fn oklch_to_rgb(l: f32, c: f32, h: f32) -> Color32 {
+    let c = c.max(0.0);
+    let rad = h.to_radians();
+    let a = c * rad.cos();
+    let b = c * rad.sin();
+    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = l - 0.105_561_35 * a - 0.063_854_17 * b;
+    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
+    let l3 = l_ * l_ * l_;
+    let m3 = m_ * m_ * m_;
+    let s3 = s_ * s_ * s_;
+    let r = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3;
+    let g = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_4 * s3;
+    let bl = -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
+    Color32::from_rgb(linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(bl))
+}
+
+/// Interpolate between two sRGB colors in OKLCH space using shortest-arc hue blending.
+pub(super) fn tint(base: Color32, accent: Color32, amount: f32) -> Color32 {
+    let t = amount.clamp(0.0, 1.0);
+    let a0 = f32::from(base.a());
+    let a1 = f32::from(accent.a());
+    let a = (a0 + (a1 - a0) * t).round().clamp(0.0, 255.0) as u8;
+    if base.a() == 0 {
+        return Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), a);
+    }
+    if accent.a() == 0 {
+        return Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), a);
+    }
+    let (l0, c0, h0) = rgb_to_oklch(base);
+    let (l1, c1, h1) = rgb_to_oklch(accent);
+    let l = l0 + (l1 - l0) * t;
+    let c = c0 + (c1 - c0) * t;
+    let h = if c0 < 1e-4 {
+        h1
+    } else if c1 < 1e-4 {
+        h0
+    } else {
+        let dh = (h1 - h0 + 540.0).rem_euclid(360.0) - 180.0;
+        (h0 + dh * t).rem_euclid(360.0)
+    };
+    let rgb = oklch_to_rgb(l, c, h);
+    if a == 255 {
+        rgb
+    } else {
+        Color32::from_rgba_unmultiplied(rgb.r(), rgb.g(), rgb.b(), a)
+    }
+}
+
+/// Hot-cold gradient from red-berry through warm amber to green for window resize feedback,
+/// interpolated in OKLCH space to preserve saturation across the transition.
 pub(super) fn hot_cold_color(value: f32, min_resize: f32, target: f32) -> Color32 {
     if value >= target {
         return Color32::from_rgb(30, 122, 75);
     }
     let t = ((value - min_resize) / (target - min_resize)).clamp(0.0, 1.0);
-    let cold = (178.0_f32, 48.0_f32, 68.0_f32);
-    let warm = (186.0_f32, 118.0_f32, 28.0_f32);
-    Color32::from_rgb(
-        (cold.0 + (warm.0 - cold.0) * t).round() as u8,
-        (cold.1 + (warm.1 - cold.1) * t).round() as u8,
-        (cold.2 + (warm.2 - cold.2) * t).round() as u8,
-    )
+    let cold = Color32::from_rgb(178, 48, 68);
+    let warm = Color32::from_rgb(186, 118, 28);
+    tint(cold, warm, t)
 }
 
-const fn tint(base: Color32, accent: Color32, percent: u16) -> Color32 {
-    let a = base.to_array();
-    let b = accent.to_array();
-    const fn channel(a: u8, b: u8, percent: u16) -> u8 {
-        ((a as u16 * (100 - percent) + b as u16 * percent + 50) / 100) as u8
-    }
-    Color32::from_rgb(
-        channel(a[0], b[0], percent),
-        channel(a[1], b[1], percent),
-        channel(a[2], b[2], percent),
-    )
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> Color32 {
-    let s = s.clamp(0.0, 1.0);
-    let l = l.clamp(0.0, 1.0);
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let hp = h.rem_euclid(360.0) / 60.0;
-    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
-    let (r1, g1, b1) = if hp < 1.0 {
-        (c, x, 0.0)
-    } else if hp < 2.0 {
-        (x, c, 0.0)
-    } else if hp < 3.0 {
-        (0.0, c, x)
-    } else if hp < 4.0 {
-        (0.0, x, c)
-    } else if hp < 5.0 {
-        (x, 0.0, c)
-    } else {
-        (c, 0.0, x)
-    };
-    let m = l - c * 0.5;
-    let channel = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgb(channel(r1), channel(g1), channel(b1))
-}
-
-fn sample_hsl_stops(stops: &[(f32, f32, f32, f32)], w: f32) -> (f32, f32, f32) {
+fn sample_oklch_stops(stops: &[(f32, f32, f32, f32)], w: f32) -> (f32, f32, f32) {
     if w >= stops[0].0 {
-        let (_, h, s, l) = stops[0];
-        return (h, s, l);
+        let (_, l, c, h) = stops[0];
+        return (l, c, h);
     }
     for pair in stops.windows(2) {
-        let (w0, h0, s0, l0) = pair[0];
-        let (w1, h1, s1, l1) = pair[1];
+        let (w0, l0, c0, h0) = pair[0];
+        let (w1, l1, c1, h1) = pair[1];
         if w >= w1 {
             let t = (w0 - w) / (w0 - w1);
-            return (h0 + (h1 - h0) * t, s0 + (s1 - s0) * t, l0 + (l1 - l0) * t);
+            return (l0 + (l1 - l0) * t, c0 + (c1 - c0) * t, h0 + (h1 - h0) * t);
         }
     }
-    let (_, h, s, l) = stops[stops.len() - 1];
-    (h, s, l)
+    let (_, l, c, h) = stops[stops.len() - 1];
+    (l, c, h)
 }
 
 /// Rest, hover, and pressed fills for a task card using a continuous asymptotic
-/// HSL gradient (`w = 4 / (4 + priority - 1)`) from blossom peach through
+/// OKLCH gradient (`w = 4 / (4 + priority - 1)`) from blossom peach through
 /// honey buttercream, sage mint, soft seafoam, and powder sky toward a wisteria
 /// mist limit, or a continuous rose-blush gradient when overdue.
 pub(super) fn task_card_colors(
@@ -230,23 +274,23 @@ pub(super) fn task_card_colors(
     }
     const K: f32 = 4.0;
     let w = K / (K + priority.saturating_sub(1) as f32);
-    let (h, s, l) = if overdue {
-        (348.0, 0.36 + 0.42 * w, 0.948 - 0.044 * w)
+    let (l, c, h) = if overdue {
+        (0.952 - 0.048 * w, 0.012 + 0.034 * w, 4.5)
     } else {
         const STOPS: &[(f32, f32, f32, f32)] = &[
-            (1.00, 15.0, 0.86, 0.890),  // Blossom Peach
-            (0.80, 42.0, 0.78, 0.895),  // Honey Buttercream
-            (0.66, 138.0, 0.44, 0.905), // Sage Mint
-            (0.55, 172.0, 0.42, 0.910), // Soft Seafoam
-            (0.45, 212.0, 0.54, 0.915), // Powder Sky
-            (0.00, 244.0, 0.52, 0.928), // Wisteria Mist
+            (1.00, 0.916, 0.048, 39.0),  // Blossom Peach
+            (0.80, 0.946, 0.056, 86.0),  // Honey Buttercream
+            (0.66, 0.942, 0.036, 155.0), // Sage Mint
+            (0.55, 0.945, 0.030, 186.0), // Soft Seafoam
+            (0.45, 0.944, 0.028, 248.0), // Powder Sky
+            (0.00, 0.944, 0.026, 288.0), // Wisteria Mist
         ];
-        sample_hsl_stops(STOPS, w)
+        sample_oklch_stops(STOPS, w)
     };
     (
-        hsl_to_rgb(h, s, l),
-        hsl_to_rgb(h, s + 0.04, l - 0.025),
-        hsl_to_rgb(h, s + 0.06, l - 0.050),
+        oklch_to_rgb(l, c, h),
+        oklch_to_rgb(l - 0.026, c + 0.008, h),
+        oklch_to_rgb(l - 0.052, c + 0.014, h),
     )
 }
 
@@ -653,5 +697,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn oklch_mix_constants_and_hot_cold_gradient_match_oklch() {
+        assert_eq!(COMPLETED_HOVER, tint(COMPLETED, INK, 0.05));
+        assert_eq!(COMPLETED_PRESSED, tint(COMPLETED, INK, 0.08));
+        assert_eq!(PRIMARY_HOVER, tint(ACCENT, Color32::BLACK, 0.13));
+        assert_eq!(PRIMARY_PRESSED, tint(ACCENT, Color32::BLACK, 0.22));
+        assert_eq!(ERROR_HOVER, tint(ERROR_FILL, RED, 0.07));
+        assert_eq!(ERROR_PRESSED, tint(ERROR_FILL, RED, 0.14));
+
+        // Midpoint of hot_cold_color preserves OKLCH chroma instead of desaturating.
+        let mid = hot_cold_color(500.0, 256.0, 900.0);
+        let (_, c, _) = rgb_to_oklch(mid);
+        assert!(c > 0.13, "expected vibrant OKLCH midpoint chroma, got {c}");
     }
 }
