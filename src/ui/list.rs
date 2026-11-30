@@ -443,6 +443,15 @@ impl ListState {
                 }
             }
         });
+        components::paint_scroll_edge_fades(
+            ui.painter(),
+            result.inner_rect,
+            RAIL,
+            true,
+            false,
+            result.state.clamped_offset().y,
+            result.content_size.y,
+        );
         self.last_undated_tops = next_tops;
         self.undated_scroll_top = result.state.clamped_offset().y;
     }
@@ -633,6 +642,15 @@ impl ListState {
                 }
             }
         });
+        components::paint_scroll_edge_fades(
+            ui.painter(),
+            result.inner_rect,
+            PAPER,
+            true,
+            false,
+            result.state.clamped_offset().y,
+            result.content_size.y,
+        );
         self.last_group_tops = next_group_tops;
         self.last_task_tops = next_task_tops;
         self.scroll_top = result.state.clamped_offset().y;

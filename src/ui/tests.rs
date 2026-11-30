@@ -2206,7 +2206,9 @@ fn month_reclaims_the_pencil_space_and_preserves_completion_and_keyboard_editing
             .shapes
             .iter()
             .find_map(|clipped| match &clipped.shape {
-                Shape::Text(text) if text.galley.text() == title => Some(text),
+                Shape::Text(text) if text.galley.text() == title && day_rect.contains(text.pos) => {
+                    Some(text)
+                }
                 _ => None,
             })
             .expect("full Month title");

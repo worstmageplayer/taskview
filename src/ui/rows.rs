@@ -289,6 +289,15 @@ pub(super) fn render_rows(
             );
         }
     });
+    components::paint_scroll_edge_fades(
+        ui.painter(),
+        result.inner_rect,
+        BASE,
+        true,
+        true,
+        result.state.clamped_offset().y,
+        result.content_size.y,
+    );
     rows.record_scroll(ui, result.state, reveal);
 }
 

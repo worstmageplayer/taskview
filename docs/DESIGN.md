@@ -4,12 +4,15 @@ Implement product behaviour from [PLAN.md](PLAN.md); tune visual values in the s
 
 ## Shared design standards
 
-1. **Squircle corners.** Use iOS-style continuous corners that ease smoothly out of straight edges.
+1. **Continuous, concentric corners.** Use iOS-style continuous (squircle) corners that ease smoothly out of straight edges, and derive nested corner radii concentrically from the outer radius minus padding where practical.
 2. **Shared-element transitions.** Within Calendar, match shared elements by stable identity and animate from source to destination geometry.
 3. **Optimistic UI.** Apply valid actions immediately and save in the background; on failure, roll back or offer recovery without losing user input.
 4. **Undo for deletion and discard.** Apply deletes and changed-draft discards immediately and offer **Undo** in the notification banner.
 5. **Balanced line breaks.** Balance wrapped lines and avoid single-word orphan lines when width permits.
 6. **Show each fact and state once.** Never duplicate indicators, controls, or context already established by the element or its parent heading (e.g., strike/dim completed tasks without adding a checkbox; omit repeated dates inside grouped items while keeping full dates in accessible descriptions).
+7. **Matched icon weight.** Pair icon stroke thickness with surrounding typography weight (Regular/SemiBold) so icons and text share the same visual density.
+8. **OKLCH palettes and gradients.** Maintain consistent perceived lightness across hues and contrast levels, and interpolate gradients in OKLCH space to preserve saturation and avoid muddy midpoints. *(Current Soft Wisteria tokens and HSL/sRGB gradients in `theme.rs` remain unchanged until previewed and approved on a dedicated branch.)*
+9. **Soft scroll edges.** Fade scrollable content at viewport edges rather than clipping on a hard line, except where an existing UI element (such as a pinned header divider, toolbar, or fixed dialog footer) already serves as a hard boundary.
 
 ### Controls, layout, and motion rules
 

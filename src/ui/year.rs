@@ -144,6 +144,15 @@ impl CalendarApp {
                     );
                 }
             });
+        components::paint_scroll_edge_fades(
+            ui.painter(),
+            result.inner_rect,
+            PAPER,
+            true,
+            false,
+            result.state.clamped_offset().y,
+            result.content_size.y,
+        );
         let top = result.state.clamped_offset().y;
         self.year_offset = Some(top);
         if anchor.is_some() {

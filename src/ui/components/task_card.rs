@@ -187,7 +187,7 @@ pub(in crate::ui) fn task_height_in_ctx(
 }
 
 fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(1.2, color);
+    let stroke = Stroke::new(ICON_STROKE_CAPTION, color);
     // Top rightward arrow arc
     painter.add(Shape::line(
         vec![
@@ -227,7 +227,7 @@ fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32) {
 fn paint_pencil(painter: &Painter, center: Pos2, body: Color32, tip: Color32) {
     // Pencil outline centred on its visible bounds.
     let point = |x: f32, y: f32| center + vec2(x - 12.4, y - 11.6) * (16.0 / 20.6);
-    let stroke = Stroke::new(1.4, body);
+    let stroke = Stroke::new(ICON_STROKE_REGULAR, body);
     painter.add(Shape::line(
         vec![
             point(4.0, 16.0),
@@ -239,7 +239,7 @@ fn paint_pencil(painter: &Painter, center: Pos2, body: Color32, tip: Color32) {
     ));
     painter.add(Shape::closed_line(
         vec![point(4.0, 16.0), point(8.0, 20.0), point(3.0, 21.0)],
-        Stroke::new(1.4, tip),
+        Stroke::new(ICON_STROKE_REGULAR, tip),
     ));
     painter.add(Shape::line(
         vec![

@@ -661,6 +661,15 @@ pub(super) fn render(
             motion.record(ui, target.key, rect, start);
         }
     });
+    super::components::paint_scroll_edge_fades(
+        ui.painter(),
+        result.inner_rect,
+        super::RAIL,
+        true,
+        false,
+        result.state.clamped_offset().y,
+        result.content_size.y,
+    );
     rows.record_scroll(ui, result.state, reveal);
 }
 

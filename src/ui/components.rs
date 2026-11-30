@@ -247,6 +247,15 @@ pub(super) fn scroll_dialog_body(
                 .show(ui, fields)
         })
         .inner;
+    paint_scroll_edge_fades(
+        ui.painter(),
+        scroll.inner_rect,
+        BASE,
+        true,
+        true,
+        scroll.state.clamped_offset().y,
+        scroll.content_size.y,
+    );
     let body = Rect::from_min_size(
         scroll.inner_rect.min,
         vec2(
@@ -631,12 +640,21 @@ pub(super) fn repeat_panel(
                     + 6.0;
                 let footer_height = preview_height.max(ACTION_HEIGHT);
                 let body_height = content_size.y - footer_height - ui.spacing().item_spacing.y;
-                let dates = ScrollArea::vertical()
+                let scroll = ScrollArea::vertical()
                     .max_height(body_height.max(1.0))
                     .min_scrolled_height(0.0)
                     .auto_shrink([false, true])
-                    .show(ui, contents)
-                    .inner;
+                    .show(ui, contents);
+                paint_scroll_edge_fades(
+                    ui.painter(),
+                    scroll.inner_rect,
+                    PAPER,
+                    true,
+                    true,
+                    scroll.state.clamped_offset().y,
+                    scroll.content_size.y,
+                );
+                let dates = scroll.inner;
                 repeat_footer(ui, &dates, summary.is_some())
             })
             .inner
@@ -787,17 +805,24 @@ fn action_style(
 
 fn button_surface(
     ui: &mut Ui,
+    fills: [Color32; 3],
+    render: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
+    button_surface_with_radius(ui, fills, CONTROL_RADIUS, render)
+}
+
+fn button_surface_with_radius(
+    ui: &mut Ui,
     [rest, hover, pressed]: [Color32; 3],
+    radius: u8,
     render: impl FnOnce(&mut Ui) -> Response,
 ) -> Response {
     let background = ui.painter().add(Shape::Noop);
     let response = render(ui);
     if ui.is_rect_visible(response.rect) {
         let fill = motion::background(ui, &response, rest, hover, pressed);
-        ui.painter().set(
-            background,
-            Shape::rect_filled(response.rect, CONTROL_RADIUS, fill),
-        );
+        ui.painter()
+            .set(background, Shape::rect_filled(response.rect, radius, fill));
     }
     response
 }
@@ -852,7 +877,7 @@ pub(super) fn period_action(
                     c + vec2(3.0 * x, 0.0),
                     c + vec2(-3.0 * x, 6.0),
                 ],
-                Stroke::new(1.8, INK),
+                Stroke::new(ICON_STROKE_SEMIBOLD, INK),
             ));
             if ui.is_enabled() {
                 response.on_hover_cursor(CursorIcon::PointingHand)
@@ -1069,52 +1094,59 @@ fn menu_with_width(
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.spacing_mut().button_padding = vec2(12.0, 6.0);
                 ui.spacing_mut().interact_size.y = 32.0;
-                ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        options
-                            .iter()
-                            .enumerate()
-                            .map(|(i, option)| {
-                                let is_selected = *selected == i;
-                                let is_highlighted = keyboard_highlight == Some(i);
-                                let resting = if is_selected {
-                                    SELECTION
-                                } else if is_highlighted {
-                                    HOVER
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                let mut row = surface(ui, resting, |ui| {
-                                    ui.add(
-                                        Button::selectable(is_selected, *option)
-                                            .right_text("")
-                                            .fill(Color32::TRANSPARENT),
-                                    )
-                                    .on_hover_cursor(CursorIcon::PointingHand)
-                                });
-                                if row.hovered()
-                                    && keyboard_highlight.is_some()
-                                    && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
-                                {
-                                    ui.ctx().data_mut(|data| {
-                                        data.insert_temp(highlight_id, None::<usize>)
-                                    });
-                                }
-                                if row.clicked() || (commit_highlight && is_highlighted) {
-                                    *selected = i;
-                                    row.mark_changed();
-                                    ui.ctx().data_mut(|data| {
-                                        data.remove::<Option<usize>>(highlight_id)
-                                    });
-                                    button.request_focus();
-                                    ui.close();
-                                }
-                                row
-                            })
-                            .collect()
-                    })
-                    .inner
+                let scroll = ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    options
+                        .iter()
+                        .enumerate()
+                        .map(|(i, option)| {
+                            let is_selected = *selected == i;
+                            let is_highlighted = keyboard_highlight == Some(i);
+                            let resting = if is_selected {
+                                SELECTION
+                            } else if is_highlighted {
+                                HOVER
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let row_radius = concentric_radius(CARD_RADIUS, 6);
+                            let mut row = surface_with_radius(ui, resting, row_radius, |ui| {
+                                ui.add(
+                                    Button::selectable(is_selected, *option)
+                                        .corner_radius(row_radius)
+                                        .right_text("")
+                                        .fill(Color32::TRANSPARENT),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                            });
+                            if row.hovered()
+                                && keyboard_highlight.is_some()
+                                && ui.input(|i| i.pointer.delta() != Vec2::ZERO)
+                            {
+                                ui.ctx()
+                                    .data_mut(|data| data.insert_temp(highlight_id, None::<usize>));
+                            }
+                            if row.clicked() || (commit_highlight && is_highlighted) {
+                                *selected = i;
+                                row.mark_changed();
+                                ui.ctx()
+                                    .data_mut(|data| data.remove::<Option<usize>>(highlight_id));
+                                button.request_focus();
+                                ui.close();
+                            }
+                            row
+                        })
+                        .collect()
+                });
+                paint_scroll_edge_fades(
+                    ui.painter(),
+                    scroll.inner_rect,
+                    PAPER,
+                    true,
+                    true,
+                    scroll.state.clamped_offset().y,
+                    scroll.content_size.y,
+                );
+                scroll.inner
             });
         if popup.is_some() {
             keep_popup_above_modal(ui, popup_id);
@@ -1133,6 +1165,15 @@ pub(super) fn surface(
     fill: Color32,
     render: impl FnOnce(&mut Ui) -> Response,
 ) -> Response {
+    surface_with_radius(ui, fill, CONTROL_RADIUS, render)
+}
+
+fn surface_with_radius(
+    ui: &mut Ui,
+    fill: Color32,
+    radius: u8,
+    render: impl FnOnce(&mut Ui) -> Response,
+) -> Response {
     let fills = if fill == SELECTION {
         [fill; 3]
     } else if fill == ACCENT {
@@ -1140,7 +1181,54 @@ pub(super) fn surface(
     } else {
         [fill, HOVER, PRESSED]
     };
-    button_surface(ui, fills, render)
+    button_surface_with_radius(ui, fills, radius, render)
+}
+
+/// Paint soft top/bottom edge fades over a scroll viewport when content
+/// overflows past an edge without a hard chrome boundary.
+pub(super) fn paint_scroll_edge_fades(
+    painter: &Painter,
+    viewport: Rect,
+    bg: Color32,
+    fade_top: bool,
+    fade_bottom: bool,
+    scroll_offset_y: f32,
+    content_height: f32,
+) {
+    const FADE_HEIGHT: f32 = 18.0;
+    let max_fade = FADE_HEIGHT.min(viewport.height() * 0.25);
+    if max_fade <= 0.0 || !viewport.is_positive() {
+        return;
+    }
+    if fade_top && scroll_offset_y > 0.5 {
+        let h = max_fade.min(scroll_offset_y);
+        let rect = Rect::from_min_max(
+            viewport.left_top(),
+            pos2(viewport.right(), viewport.top() + h),
+        );
+        paint_vertical_fade(painter, rect, bg, Color32::TRANSPARENT);
+    }
+    let remaining = content_height - viewport.height() - scroll_offset_y;
+    if fade_bottom && remaining > 0.5 {
+        let h = max_fade.min(remaining);
+        let rect = Rect::from_min_max(
+            pos2(viewport.left(), viewport.bottom() - h),
+            viewport.right_bottom(),
+        );
+        paint_vertical_fade(painter, rect, Color32::TRANSPARENT, bg);
+    }
+}
+
+fn paint_vertical_fade(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = epaint::Mesh::default();
+    let idx = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(idx, idx + 1, idx + 2);
+    mesh.add_triangle(idx, idx + 2, idx + 3);
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Paint a single moving selection surface behind fixed native button targets.

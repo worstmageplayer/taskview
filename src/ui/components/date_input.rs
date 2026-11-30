@@ -1,8 +1,8 @@
 //! One date value, edited by segments or a calendar popup.
 use super::{
-    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, INK, LINE, MUTED, ON_ACCENT,
-    PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only, period_action,
-    picker_frame, strong_text, surface,
+    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, ICON_STROKE_REGULAR, INK, LINE,
+    MUTED, ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only,
+    period_action, picker_frame, strong_text, surface,
 };
 use crate::ui::motion;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate};
@@ -130,7 +130,7 @@ impl DateInput {
                             button.id.with("icon"),
                             button.hovered() || button.has_focus(),
                         );
-                        let stroke = Stroke::new(1.4, icon_color);
+                        let stroke = Stroke::new(ICON_STROKE_REGULAR, icon_color);
                         ui.painter().add(Shape::closed_line(
                             vec![
                                 icon.left_top(),

@@ -9,6 +9,16 @@ pub(super) const PANEL_RADIUS: u8 = 16;
 pub(super) const DIALOG_RADIUS: u8 = 18;
 pub(super) const DATE_MARKER_RADIUS: u8 = 9;
 
+/// Concentric inner corner radius for a child inset inside a rounded container.
+pub(super) const fn concentric_radius(outer: u8, inset: u8) -> u8 {
+    outer.saturating_sub(inset)
+}
+
+/// Icon stroke weights paired with surrounding Regular/SemiBold typography.
+pub(super) const ICON_STROKE_CAPTION: f32 = 1.2;
+pub(super) const ICON_STROKE_REGULAR: f32 = 1.4;
+pub(super) const ICON_STROKE_SEMIBOLD: f32 = 1.8;
+
 pub(super) const INK: Color32 = Color32::from_rgb(56, 50, 71); // Warm Plum-Charcoal
 pub(super) const MUTED: Color32 = Color32::from_rgb(92, 85, 110); // Soft Mauve-Slate
 pub(super) const BASE: Color32 = Color32::from_rgb(252, 251, 249); // Crisp Warm White
