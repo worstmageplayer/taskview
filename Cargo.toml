@@ -3,7 +3,7 @@ name = "taskview"
 version = "0.1.4"
 edition = "2024"
 rust-version = "1.95"
-description = "Linux desktop calendar built with Rust (egui/eframe) for dated, undated, and recurring tasks"
+description = "Linux desktop calendar for organising tasks"
 license = "GPL-3.0-only"
 readme = "README.md"
 
