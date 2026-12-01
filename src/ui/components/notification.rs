@@ -702,13 +702,13 @@ impl NotificationBanner {
                     dismiss.hovered() || dismiss.has_focus() || moving_hover,
                 );
                 let dismiss_shape = crate::ui::transition::paint_index(ui) - start;
-                ui.painter().text(
+                ui.painter().add(super::icons::build_shape(
+                    super::Icon::Dismiss,
                     dismiss_rect.center(),
-                    Align2::CENTER_CENTER,
-                    "×",
-                    FontId::proportional(24.0),
+                    1.2,
+                    super::IconWeight::Regular,
                     ink,
-                );
+                ));
                 dismiss.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Dismiss"));
                 let button = label.map(|label| {
                     let button_rect = Rect::from_min_size(
@@ -944,12 +944,11 @@ impl NotificationBanner {
                     .input(|i| i.pointer.hover_pos())
                     .and_then(|p| controls.hit(p, flight.notice_id))
                     == Some(NotificationEvent::Dismissed(flight.notice_id));
-            if let Some(Shape::Text(glyph)) = flight.shapes.get_mut(flight.dismiss_shape) {
-                glyph.override_text_color = Some(crate::ui::motion::icon_colour(
-                    ctx,
-                    flight.dismiss_id,
-                    highlighted,
-                ));
+            if let Some(shape) = flight.shapes.get_mut(flight.dismiss_shape) {
+                super::icons::recolor_shape(
+                    shape,
+                    crate::ui::motion::icon_colour(ctx, flight.dismiss_id, highlighted),
+                );
             }
         }
         paint_card(ctx, layer, flight.rest.center(), pose, &flight.shapes, None);
@@ -1451,7 +1450,7 @@ mod tests {
         let mut notice = Notification::new(1, "Draft Discarded", None);
         flick_banner(&ctx, &mut banner, &mut notice);
         let flight = banner.flight.as_ref().unwrap();
-        for label in ["Draft Discarded", "Undo", "×"] {
+        for label in ["Draft Discarded", "Undo"] {
             assert!(
                 flight
                     .shapes

@@ -7,7 +7,7 @@ use super::super::{
     transition::{ElementId, element, task_date},
 };
 use super::focus_radius;
-use crate::model::{Date, Task, compact_date_parts, label};
+use crate::model::{Date, FlowKind, Task, compact_date_parts, label};
 use eframe::egui::*;
 
 const CONTENT_INSET: f32 = 10.0;
@@ -50,12 +50,14 @@ struct CardLayout {
     edit_in_footer: bool,
     show_edit: bool,
     has_repeat: bool,
+    has_finance: bool,
 }
 
 impl CardLayout {
     fn new(width: f32, task: &Task, view: TaskView) -> Self {
         let show_edit = view != TaskView::Month;
         let has_repeat = task.occurrence.is_some();
+        let has_finance = task.finance.is_some();
         let edit_in_footer = show_edit && width < 120.0;
         let inset = if view == TaskView::Month {
             MONTH_INSET
@@ -69,7 +71,7 @@ impl CardLayout {
         };
         let footer_height = if edit_in_footer {
             EDIT_SIZE
-        } else if has_repeat {
+        } else if has_repeat || has_finance {
             if view == TaskView::Month {
                 MONTH_FOOTER_HEIGHT
             } else {
@@ -85,6 +87,7 @@ impl CardLayout {
             edit_in_footer,
             show_edit,
             has_repeat,
+            has_finance,
         }
     }
 
@@ -186,77 +189,18 @@ pub(in crate::ui) fn task_height_in_ctx(
     h + layout.bottom_inset()
 }
 
-fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32) {
-    let stroke = Stroke::new(ICON_STROKE_CAPTION, color);
-    // Top rightward arrow arc
-    painter.add(Shape::line(
-        vec![
-            center + vec2(-4.2, -0.5),
-            center + vec2(-4.2, -2.8),
-            center + vec2(3.2, -2.8),
-        ],
-        stroke,
-    ));
-    painter.add(Shape::line(
-        vec![
-            center + vec2(1.4, -4.6),
-            center + vec2(3.6, -2.8),
-            center + vec2(1.4, -1.0),
-        ],
-        stroke,
-    ));
-    // Bottom leftward arrow arc
-    painter.add(Shape::line(
-        vec![
-            center + vec2(4.2, 0.5),
-            center + vec2(4.2, 2.8),
-            center + vec2(-3.2, 2.8),
-        ],
-        stroke,
-    ));
-    painter.add(Shape::line(
-        vec![
-            center + vec2(-1.4, 1.0),
-            center + vec2(-3.6, 2.8),
-            center + vec2(-1.4, 4.6),
-        ],
-        stroke,
-    ));
+pub(crate) fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32) {
+    super::icons::paint(
+        painter,
+        super::Icon::Repeat,
+        center,
+        super::IconWeight::Caption,
+        color,
+    );
 }
 
 fn paint_pencil(painter: &Painter, center: Pos2, body: Color32, tip: Color32) {
-    // Pencil outline centred on its visible bounds.
-    let point = |x: f32, y: f32| center + vec2(x - 12.4, y - 11.6) * (16.0 / 20.6);
-    let stroke = Stroke::new(ICON_STROKE_REGULAR, body);
-    painter.add(Shape::line(
-        vec![
-            point(4.0, 16.0),
-            point(15.0, 5.0),
-            point(19.0, 9.0),
-            point(8.0, 20.0),
-        ],
-        stroke,
-    ));
-    painter.add(Shape::closed_line(
-        vec![point(4.0, 16.0), point(8.0, 20.0), point(3.0, 21.0)],
-        Stroke::new(ICON_STROKE_REGULAR, tip),
-    ));
-    painter.add(Shape::line(
-        vec![
-            point(15.0, 5.0),
-            point(17.0, 3.0),
-            point(18.0, 2.36),
-            point(19.0, 2.17),
-            point(20.0, 2.36),
-            point(21.0, 3.0),
-            point(21.64, 4.0),
-            point(21.83, 5.0),
-            point(21.64, 6.0),
-            point(21.0, 7.0),
-            point(19.0, 9.0),
-        ],
-        stroke,
-    ));
+    super::icons::paint_pencil_duocolor(painter, center, body, tip);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -407,13 +351,64 @@ pub(in crate::ui) fn draw_task(
         })
         .clicked()
     });
-    if layout.has_repeat {
-        let meta_pos = pos2(
-            rect.min.x + layout.inset,
-            footer_top + layout.footer_height / 2.0,
-        );
+    if layout.has_repeat || layout.has_finance {
+        let meta_y = footer_top + layout.footer_height / 2.0;
+        let mut meta_x = rect.min.x + layout.inset;
+        let meta_right = if layout.edit_in_footer {
+            rect.right() - EDIT_INSET - EDIT_SIZE - 4.0
+        } else if layout.show_edit {
+            rect.right() - EDIT_CLEARANCE - EDIT_SIZE - EDIT_INSET
+        } else {
+            rect.right() - layout.inset
+        };
         element(ui, ElementId::TaskPriority(t.id), |ui| {
-            paint_repeat_icon(ui.painter(), pos2(meta_pos.x + 5.0, meta_pos.y), MUTED);
+            if layout.has_repeat {
+                paint_repeat_icon(ui.painter(), pos2(meta_x + 5.0, meta_y), MUTED);
+                meta_x += 16.0;
+            }
+            if let Some(finance) = &t.finance {
+                let amount_color = if done {
+                    MUTED
+                } else {
+                    match finance.kind {
+                        FlowKind::Income => FINANCE_POSITIVE,
+                        FlowKind::Expense => RED,
+                    }
+                };
+                let font_size = if view == TaskView::Month { 11.0 } else { 11.5 };
+                let amount = ui.painter().layout_no_wrap(
+                    finance.format_signed(),
+                    strong_font(font_size),
+                    amount_color,
+                );
+                let clip = Rect::from_min_max(
+                    pos2(meta_x, footer_top),
+                    pos2(meta_right.max(meta_x), footer_top + layout.footer_height),
+                );
+                let painter = ui.painter().with_clip_rect(clip);
+                let amount_w = amount.size().x;
+                painter.galley(
+                    pos2(meta_x, meta_y - amount.size().y * 0.5),
+                    amount,
+                    amount_color,
+                );
+                meta_x += amount_w;
+                if view != TaskView::Month
+                    && let Some(cat) = finance.category.as_deref()
+                    && meta_x + 12.0 < meta_right
+                {
+                    let cat_galley = painter.layout_no_wrap(
+                        format!(" · {cat}"),
+                        FontId::proportional(11.0),
+                        MUTED,
+                    );
+                    painter.galley(
+                        pos2(meta_x, meta_y - cat_galley.size().y * 0.5),
+                        cat_galley,
+                        MUTED,
+                    );
+                }
+            }
         });
     }
     if edit_clicked || response.has_focus() && ui.input(|i| i.key_pressed(Key::F2)) {
@@ -426,7 +421,14 @@ pub(in crate::ui) fn draw_task(
         let date = t
             .due
             .map_or_else(|| "Undated".into(), |date| label(date, today));
-        node.set_description(format!("{date}. {feedback}"));
+        let finance_desc = t.finance.as_ref().map_or_else(String::new, |f| {
+            if let Some(cat) = f.category.as_deref() {
+                format!(" {} ({cat}).", f.format_signed())
+            } else {
+                format!(" {}.", f.format_signed())
+            }
+        });
+        node.set_description(format!("{date}.{finance_desc} {feedback}"));
     });
 }
 
@@ -607,6 +609,7 @@ mod tests {
                 due: None,
                 done: false,
                 occurrence: None,
+                finance: None,
             };
             for day_width in [crate::ui::MIN_MONTH_DAY_WIDTH, 120.0] {
                 let card_width = day_width - 2.0 * crate::ui::DAY_PADDING;

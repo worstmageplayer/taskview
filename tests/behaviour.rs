@@ -10,6 +10,7 @@ fn draft(title: &str, due: Option<&str>) -> Draft {
         due: due.map(date),
         priority: 5,
         rule: None,
+        finance: None,
     }
 }
 fn repeating(frequency: Frequency, ending: Ending) -> Draft {
@@ -388,4 +389,29 @@ fn weekly_ending_in_weeks_uses_monday_sunday_blocks() {
         ["2026-11-26", "2026-12-07", "2026-12-10"].map(date)
     );
     assert_eq!(biweekly.at(thu, 3), None);
+}
+
+#[test]
+fn test_run_fixture_loads_and_covers_finance_and_recurrence_scenarios() {
+    use taskview::finance::{CategoryFilter, FinanceTimeframe, build_report};
+
+    let raw = std::fs::read_to_string("tests/fixtures/test-run.json").unwrap();
+    let store: Store = serde_json::from_str(&raw).unwrap();
+    store.validate().unwrap();
+
+    let anchor = store.balance.expect("fixture should have balance anchor");
+    let today = anchor.as_of;
+    let report = build_report(
+        &store,
+        today,
+        FinanceTimeframe::M3.default_viewport(today),
+        &CategoryFilter::All,
+    );
+
+    assert!(report.points.iter().any(|p| p.balance_cents < 0));
+    assert!(report.points.iter().any(|p| p.balance_cents > 0));
+    assert!(report.unpaid_due_count >= 2);
+    assert!(!report.undated_ids.is_empty());
+    assert!(report.categories.iter().any(|c| c.filter == CategoryFilter::Uncategorized));
+    assert!(store.series.len() >= 10);
 }

@@ -3,12 +3,15 @@ use super::{RepeatUnit, motion, theme::*};
 use eframe::egui::*;
 use std::sync::Arc;
 mod date_input;
+pub(super) mod icons;
 mod notification;
 mod task_card;
 pub(super) use date_input::DateInput;
+pub(super) use icons::{Icon, IconWeight};
 pub(super) use notification::{Notification, NotificationBanner, NotificationEvent};
 pub(super) use task_card::{
-    TaskCompletion, TaskView, draw_flying_task, draw_task, task_height, task_height_in_ctx,
+    TaskCompletion, TaskView, draw_flying_task, draw_task, paint_repeat_icon, task_height,
+    task_height_in_ctx,
 };
 
 // Shared container rules; compact menus and control internals have their own insets.
@@ -451,16 +454,14 @@ fn stepper_arrow(
                 .set(background, Shape::rect_filled(rect, rounding, fill));
         }
         let center = rect.center();
-        let dy = if up { -1.0 } else { 1.0 };
-        ui.painter().add(Shape::convex_polygon(
-            vec![
-                center + vec2(-3.5, -1.5 * dy),
-                center + vec2(3.5, -1.5 * dy),
-                center + vec2(0.0, 2.5 * dy),
-            ],
+        icons::paint_scaled(
+            ui.painter(),
+            if up { Icon::ChevronUp } else { Icon::ChevronDown },
+            center,
+            0.85,
+            IconWeight::Regular,
             if enabled { INK } else { MUTED },
-            Stroke::NONE,
-        ));
+        );
     }
     response
 }
@@ -827,6 +828,132 @@ fn button_surface_with_radius(
     response
 }
 
+pub(super) fn action_with_icon(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: ButtonKind,
+) -> Response {
+    let (text, weight, icon_color) = match kind {
+        ButtonKind::Primary => (strong_text(label, 15.0), IconWeight::Semibold, ON_ACCENT),
+        _ => (RichText::new(label), IconWeight::Regular, INK),
+    };
+    let icon_color = if ui.is_enabled() { icon_color } else { MUTED };
+    let response = action_style(ui, kind, |ui| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(match kind {
+                ButtonKind::Primary => 15.0,
+                _ => 14.0,
+            }), icon_color);
+        let _ = text;
+        let icon_gap = 7.0;
+        let icon_w = 12.0;
+        let h_pad = 12.0;
+        let total_w = (h_pad * 2.0 + icon_w + icon_gap + galley.size().x).max(36.0);
+        let response = ui.add(
+            Button::new("")
+                .min_size(vec2(total_w, ACTION_HEIGHT))
+                .fill(Color32::TRANSPARENT)
+                .corner_radius(CONTROL_RADIUS),
+        );
+        if ui.is_rect_visible(response.rect) {
+            let content_w = icon_w + icon_gap + galley.size().x;
+            let start_x = response.rect.center().x - content_w * 0.5;
+            let cy = response.rect.center().y;
+            icons::paint_scaled(
+                ui.painter(),
+                icon,
+                pos2(start_x + icon_w * 0.5, cy),
+                0.95,
+                weight,
+                icon_color,
+            );
+            let text_color = match kind {
+                ButtonKind::Primary if ui.is_enabled() => ON_ACCENT,
+                ButtonKind::Danger if ui.is_enabled() => RED,
+                _ if ui.is_enabled() => INK,
+                _ => MUTED,
+            };
+            let font = match kind {
+                ButtonKind::Primary => strong_font(15.0),
+                _ => FontId::proportional(14.0),
+            };
+            let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_color);
+            ui.painter().galley(
+                pos2(
+                    start_x + icon_w + icon_gap,
+                    cy - text_galley.size().y * 0.5,
+                ),
+                text_galley,
+                text_color,
+            );
+        }
+        if ui.is_enabled() {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        }
+    });
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    response
+}
+
+pub(super) fn selectable_with_icon(
+    ui: &mut Ui,
+    selected: bool,
+    icon: Icon,
+    icon_color: Color32,
+    label: &str,
+) -> Response {
+    let fills = if selected {
+        [SELECTION, SELECTION, PRESSED]
+    } else {
+        [Color32::TRANSPARENT, HOVER, PRESSED]
+    };
+    let response = button_surface(ui, fills, |ui| {
+        let text_color = if ui.is_enabled() { INK } else { MUTED };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), text_color);
+        let icon_w = 10.0;
+        let icon_gap = 6.0;
+        let h_pad = 10.0;
+        let total_w = h_pad * 2.0 + icon_w + icon_gap + galley.size().x;
+        let response = ui.add(
+            Button::new("")
+                .selected(selected)
+                .min_size(vec2(total_w, 28.0))
+                .fill(Color32::TRANSPARENT),
+        );
+        if ui.is_rect_visible(response.rect) {
+            let content_w = icon_w + icon_gap + galley.size().x;
+            let start_x = response.rect.center().x - content_w * 0.5;
+            let cy = response.rect.center().y;
+            icons::paint_scaled(
+                ui.painter(),
+                icon,
+                pos2(start_x + icon_w * 0.5, cy),
+                0.85,
+                IconWeight::Regular,
+                if ui.is_enabled() { icon_color } else { MUTED },
+            );
+            ui.painter().galley(
+                pos2(start_x + icon_w + icon_gap, cy - galley.size().y * 0.5),
+                galley,
+                text_color,
+            );
+        }
+        if ui.is_enabled() {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        }
+    });
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
+    response
+}
+
 pub(super) fn action(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
     let text = match kind {
         ButtonKind::Primary => strong_text(label, 15.0),
@@ -865,20 +992,19 @@ pub(super) fn period_action(
         PeriodAction::Previous | PeriodAction::Next => action_style(ui, kind, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(Vec2::splat(ACTION_HEIGHT), Sense::click());
-            let x = if matches!(period, PeriodAction::Next) {
-                1.0
+            let icon = if matches!(period, PeriodAction::Next) {
+                Icon::ChevronRight
             } else {
-                -1.0
+                Icon::ChevronLeft
             };
-            let c = rect.center();
-            ui.painter().add(Shape::line(
-                vec![
-                    c + vec2(-3.0 * x, -6.0),
-                    c + vec2(3.0 * x, 0.0),
-                    c + vec2(-3.0 * x, 6.0),
-                ],
-                Stroke::new(ICON_STROKE_SEMIBOLD, INK),
-            ));
+            icons::paint_scaled(
+                ui.painter(),
+                icon,
+                rect.center(),
+                1.15,
+                IconWeight::Semibold,
+                INK,
+            );
             if ui.is_enabled() {
                 response.on_hover_cursor(CursorIcon::PointingHand)
             } else {
@@ -999,15 +1125,13 @@ pub(super) fn choice_menu<T: Copy + PartialEq, const N: usize>(
 
 fn dropdown_arrow(ui: &Ui, button: &Response) {
     let center = pos2(button.rect.right() - 18.0, button.rect.center().y);
-    ui.painter().add(Shape::convex_polygon(
-        vec![
-            center + vec2(-4.0, -2.0),
-            center + vec2(4.0, -2.0),
-            center + vec2(0.0, 3.0),
-        ],
+    icons::paint(
+        ui.painter(),
+        Icon::ChevronDown,
+        center,
+        IconWeight::Regular,
         if ui.is_enabled() { INK } else { MUTED },
-        Stroke::NONE,
-    ));
+    );
 }
 
 fn menu_with_width(

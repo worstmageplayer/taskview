@@ -28,6 +28,7 @@ pub enum Command {
     ForgetMove(u64),
     Toggle(Id),
     Ensure(Date, Date),
+    SetBalance(FinanceBalance),
 }
 pub struct Reply {
     pub snapshot: std::result::Result<Arc<Snapshot>, String>,
@@ -128,6 +129,7 @@ impl MoveUndo {
             && a.due == b.due
             && a.priority == b.priority
             && a.occurrence == b.occurrence
+            && a.finance == b.finance
     }
 
     fn restore(&self, store: &mut Store, through: Date, deletion: Option<&Deletion>) -> Result<()> {
@@ -473,6 +475,7 @@ impl Worker {
                     Command::ForgetMove(_) => Ok(()),
                     Command::Toggle(id) => candidate.toggle(id),
                     Command::Ensure(..) => candidate.ensure(next_through).map(|_| ()),
+                    Command::SetBalance(balance) => candidate.set_balance(balance),
                 }
                 .and_then(|_| {
                     // Completing a one-off cannot consume a series' upcoming occurrence.
@@ -588,6 +591,7 @@ mod tests {
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         }
     }
     fn receive(worker: &Worker) -> Reply {

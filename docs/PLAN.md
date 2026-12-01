@@ -18,6 +18,7 @@ The app opens in **Month** with today's date marker visible, a continuous scroll
 | **Month** | Every task title on its due date (rows grow instead of truncating) | Date number opens Day; day background opens dated task entry |
 | **Day** | Selected date's tasks, notes, priority, and controls in main panel | Read, edit, complete, or delete; sidebar omits selected date |
 | **List** | Chronological dated feed (overdue dates first, Today always, future dates below) plus Undated sidebar | Fixed **Completed** toggle opens reverse-chronological Completed view (with completed undated tasks in sidebar) and restores Tasks scroll position on return |
+| **Finance** | Single continuous interactive balance timeline spanning Past, Today, and Future (`1W`, `1M`, `3M`, `6M`, `12M` presets plus drag-to-pan, scroll-to-zoom, and **Today** re-center), date-anchored current balance (`Set Balance` / `Update Balance`), 4-metric summary strip (`Money In`, `Money Out`, `Window Net`, `Unpaid Due`), Monthly Cashflow (P&L) table with savings rate, category-filtered Accounting Ledger with running balance and `Paid` / `Pending` / `Scheduled` status, and Undated priced sidebar | Balance curve follows scheduled due dates anchored to the user's real balance; clicking `Paid` / `Pending` toggles completion for materialized items; clicking a ledger row opens the editor (materializing projected recurring occurrences on demand); **New Task** opens the editor with Amount expanded |
 
 - Calendar sidebar stays available across Year, Month, and Day (supporting completion, reopening, and editing in every stage).
 - List remains editable regardless of the last active Calendar stage.
@@ -26,17 +27,18 @@ The app opens in **Month** with today's date marker visible, a continuous scroll
 
 - Scroll moves periods in Month/Year and tasks in Day/List/sidebar; **Left/Right** or toolbar arrows move between periods/days.
 - **Alt+scroll**, **Alt+Up/Down**, or visible **Year / Month / Day** controls switch stages while preserving the selected date; **Escape** moves to a broader stage when no dialog is open.
-- **Today** returns to the current date in the active stage; **Calendar / List** switches screens.
+- **Today** returns to the current date in the active stage; **Calendar / List / Finance** switches screens.
 - **Ctrl+N** (or **New Task**) opens the editor; **Enter** in title or **Ctrl+Enter** saves; **Cancel** or **Escape** closes (dismissing an open date picker/menu first).
 - On a focused task card: **Space** or **Enter** toggles completion; **F2** opens the editor (Day, List, and sidebar cards also provide an Edit pencil).
 
 ## Tasks and quick entry
 
-- **Fields**: required **Title**; optional **Notes**; optional **Due date** (undated tasks appear in the Undated sidebar); numeric **Priority** (default `5`, `1` is highest); completion state; optional **Recurrence**. Reminders are dated tasks, not a separate type.
+- **Fields**: required **Title**; optional **Notes**; optional **Due date** (undated tasks appear in the Undated sidebar); numeric **Priority** (default `5`, `1` is highest); completion state; optional **Recurrence**; optional **Finance** entry (**Income** or **Expense**, `$` amount with 2 decimal places stored as integer cents, and optional freeform **Category** with suggestions from previously used categories and starter presets). Reminders are dated tasks, not a separate type.
+- **Card amounts**: priced tasks show a compact signed amount (e.g. `+$2,400`, `-$1,800`, omitting `.00` when whole) in the card footer across Month, Day, List, Sidebar, and Finance views (plus category when space permits outside Month).
 - **Date labels**: show weekday and relative offset (e.g. `Friday, 20 Nov · in 4 days`) and how late overdue tasks are; expose each card's full date to assistive technology.
-- **Quick entry**: saving requires only a title. Default date is today in Month/List, the selected date in Day, or the clicked date from a Month cell.
+- **Quick entry**: saving requires only a title. Default date is today in Month/List/Finance, the selected date in Day, or the clicked date from a Month cell.
 - **Date choices**: **No Date**, **Today**, **Tomorrow**, **On a Date** (picker/segmented input), and **Days from Today…** (previews resolved date). Do not parse dates from title text.
-- **Editor modal**: show **Notes** and **Priority** directly; **Repeat** opens a temporary schedule popup (**Done** applies to draft, **Turn Off** removes it, outside click/Escape discards popup edits). Size editor to content, scrolling fields above fixed actions; block background and keep focus inside (outside clicks leave it open).
+- **Editor modal**: show **Notes** and **Priority** directly; **Repeat** opens a temporary schedule popup (**Done** applies to draft, **Turn Off** removes it, outside click/Escape discards popup edits); **+ Add Amount** expands optional **Expense / Income**, `$` amount, **Category** (with suggestion chips), and **Remove Amount** controls (auto-expanded when editing a priced task or creating from Finance). Size editor to content, scrolling fields above fixed actions; block background and keep focus inside (outside clicks leave it open).
 - **Discard & close Undo**: cancelling a changed draft or requesting window close with one open dismisses the editor and offers **Undo** in the bottom banner to reopen the unsaved draft; a subsequent close exits once writes finish.
 - **Deleting**: separate from completing; offers **Undo** in the bottom banner. Saving preserves calendar context and scroll position.
 - **Write errors**: storage errors, failed completions, durability warnings, and failed saves (**Recover Draft** / **Retry Calendar**) appear as persistent error notifications until dismissed or resolved. On failed calendar expansion, retain the last saved range and allow retrying the same period.
@@ -59,5 +61,5 @@ Each occurrence is an ordinary task with its own due date, completion state, and
 
 ## First-version scope
 
-- Linux desktop only (`x86-64` Wayland/X11); local v2 JSON storage with custom-path option.
+- Linux desktop only (`x86-64` Wayland/X11); local v3 JSON storage with custom-path option.
 - Out of scope: OS/reminder notifications, task times, natural-language date parsing, data migration, backups, export, and sync. Incompatible files must be rejected without overwriting.

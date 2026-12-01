@@ -30,6 +30,9 @@ pub(super) const FIELD_STROKE: Color32 = LINE;
 pub(super) const ACCENT: Color32 = Color32::from_rgb(110, 91, 166); // Dusty Wisteria
 pub(super) const FOCUS: Color32 = Color32::from_rgb(72, 103, 190); // Soft Cornflower Blue (OKLCH L=0.535)
 pub(super) const RED: Color32 = Color32::from_rgb(161, 52, 77); // Muted Rose-Berry (OKLCH L=0.491)
+pub(super) const FINANCE_POSITIVE: Color32 = Color32::from_rgb(45, 122, 86); // Dusty Sage-Green (#2D7A56, OKLCH L=0.50)
+pub(super) const FINANCE_POSITIVE_FORECAST: Color32 = Color32::from_rgb(136, 183, 160); // Soft Sage Mist (#88B7A0)
+pub(super) const FINANCE_NEGATIVE_FORECAST: Color32 = Color32::from_rgb(206, 136, 152); // Soft Rose-Berry Mist (#CE8898)
 pub(super) const ON_ACCENT: Color32 = BASE;
 // Opaque blends keep animated surfaces and contrast independent of their backdrop.
 pub(super) const TASK_FILL: Color32 = Color32::from_rgb(230, 233, 250); // Pastel Periwinkle Pill

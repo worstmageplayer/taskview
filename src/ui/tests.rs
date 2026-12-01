@@ -449,6 +449,7 @@ fn ordinary_scrolling_works_in_every_view_and_sidebar() {
                     due: dated.then_some(selected),
                     priority: 5,
                     rule: None,
+                    finance: None,
                 })
                 .unwrap();
         }
@@ -694,6 +695,7 @@ fn duplicate_titles_use_task_ids_and_completion_parts_are_retained() {
         due: Some(app.selected),
         priority: 2,
         rule: None,
+        finance: None,
     };
     let first = store.add(&draft).unwrap();
     let second = store.add(&draft).unwrap();
@@ -757,6 +759,7 @@ fn offscreen_selection_and_dense_transition_keep_the_pipeline_bounded() {
                 due: Some(selected),
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -845,6 +848,7 @@ fn day_view_shows_one_date_and_keeps_task_cards_free_of_date_repetition() {
             due: Some(date),
             priority: 2,
             rule: None,
+            finance: None,
         })
         .unwrap();
     app.snapshot = Some(Arc::new(Snapshot::new(store, app.today)));
@@ -1014,6 +1018,7 @@ fn month_and_day_share_panel_marker_and_task_anchors_with_working_controls() {
             due: Some(date),
             priority: 2,
             rule: None,
+            finance: None,
         })
         .unwrap();
     app.snapshot = Some(Arc::new(Snapshot::new(store, app.today)));
@@ -1172,6 +1177,7 @@ fn day_marker_and_today_highlight_remain_fixed_while_tasks_scroll() {
                 due: Some(app.today),
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -1230,6 +1236,7 @@ fn partial_neighbor_months_keep_all_dates_and_badges_across_year_boundaries() {
                     due: Some(due),
                     priority: 5,
                     rule: None,
+                    finance: None,
                 })
                 .unwrap();
         }
@@ -1382,6 +1389,7 @@ fn year_marker_badge_and_prepared_animation_share_exact_glyph_alignment() {
             due: Some(today),
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let snapshot = Snapshot::new(store, today);
@@ -1554,6 +1562,7 @@ fn sidebar_only_contains_populated_sections() {
             due,
             priority: 5,
             rule: None,
+            finance: None,
         }));
         ready(&mut app, &ctx);
         assert_eq!(app.calendar_sidebar.values.len(), 2);
@@ -1598,6 +1607,7 @@ fn today_sidebar_stays_on_the_current_date_and_preserves_priority_order() {
         due: Some(today),
         priority: 5,
         rule: None,
+        finance: None,
     };
     let low = store.add(&draft).unwrap();
     let high = store
@@ -1655,6 +1665,7 @@ fn day_sidebar_excludes_selected_tasks_after_navigation_and_series_completion() 
         due: Some(today),
         priority: 5,
         rule: None,
+        finance: None,
     };
     let today_task = store.add(&draft).unwrap();
     draft.due = Some(today + Duration::days(1));
@@ -1709,6 +1720,7 @@ fn year_sidebar_can_complete_reopen_and_edit_an_overdue_task() {
         due: Some(app.today - Duration::days(2)),
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let id = app.sidebar_overdue[0];
@@ -1718,6 +1730,7 @@ fn year_sidebar_can_complete_reopen_and_edit_an_overdue_task() {
         due: Some(app.today - Duration::days(1)),
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let previous_rows = app.calendar_sidebar.values.clone();
@@ -1748,6 +1761,7 @@ fn overdue_reopen_updates_the_sidebar_while_saving_and_rolls_back_on_failure() {
             due: Some(today - Duration::days(1)),
             priority: 2,
             rule: None,
+            finance: None,
         };
         let reopened = store.add(&draft).unwrap();
         store.toggle(reopened).unwrap();
@@ -1830,9 +1844,9 @@ fn overdue_reopen_updates_the_sidebar_while_saving_and_rolls_back_on_failure() {
         label_center(
             &output,
             if has_other_overdue {
-                "! Overdue · 3"
+                "Overdue · 3"
             } else {
-                "! Overdue · 1"
+                "Overdue · 1"
             },
         );
         reply(Err("Disk is full".into()));
@@ -1867,6 +1881,7 @@ fn returning_to_calendar_refreshes_retained_overdue_cards() {
         due: Some(today - Duration::days(1)),
         priority: 5,
         rule: None,
+        finance: None,
     };
     let id = store.add(&draft).unwrap();
     let other = store
@@ -1912,6 +1927,7 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
         due: Some(overdue_date),
         priority: 5,
         rule: None,
+        finance: None,
     };
     let overdue = store.add(&draft).unwrap();
     let later = store
@@ -1946,18 +1962,18 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
     app.act(Action::Toggle(overdue));
     assert!(app.calendar_sidebar.values == [Row::Later, Row::Task(later)]);
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
-    assert!(find_label_center(&output, "! Overdue · 0").is_none());
+    assert!(find_label_center(&output, "Overdue · 0").is_none());
     label_center(&output, "Past-due meeting");
     label_center(&output, "Upcoming meeting");
     reply(Err("Disk is full".into()));
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
-    assert!(find_label_center(&output, "! Overdue · 1").is_none());
+    assert!(find_label_center(&output, "Overdue · 1").is_none());
     assert!(!app.calendar_sidebar.values.contains(&Row::Task(overdue)));
     app.navigate(1);
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
-    label_center(&output, "! Overdue · 1");
+    label_center(&output, "Overdue · 1");
     assert!(app.calendar_sidebar.values.contains(&Row::Task(overdue)));
 
     app.navigate(-1);
@@ -1971,12 +1987,12 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
     click_label(&mut app, &ctx, "Past-due meeting");
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
-    assert!(find_label_center(&output, "! Overdue · 1").is_none());
+    assert!(find_label_center(&output, "Overdue · 1").is_none());
     assert!(!app.calendar_sidebar.values.contains(&Row::Task(overdue)));
     app.navigate(1);
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
-    label_center(&output, "! Overdue · 1");
+    label_center(&output, "Overdue · 1");
     assert!(app.calendar_sidebar.values.contains(&Row::Task(overdue)));
 }
 
@@ -2088,6 +2104,7 @@ fn later_keeps_tomorrows_task_when_browsing_other_months() {
         due: Some(app.today + Duration::days(1)),
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let id = *app
@@ -2163,6 +2180,7 @@ fn month_reclaims_the_pencil_space_and_preserves_completion_and_keyboard_editing
             due: Some(day),
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     store.toggle(id).unwrap();
@@ -2173,6 +2191,7 @@ fn month_reclaims_the_pencil_space_and_preserves_completion_and_keyboard_editing
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let worker = Worker::start_sample(store, today, ctx.clone());
@@ -2281,6 +2300,7 @@ fn dense_days_only_paint_visible_content() {
                 due: Some(app.today),
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -2325,6 +2345,7 @@ fn failed_calendar_expansion_can_retry_the_same_period() {
             interval: 1,
             ending: Ending::Never,
         }),
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let initial = app.ensured;
@@ -2373,6 +2394,7 @@ fn midnight_refresh_retries_after_clock_advances() {
             interval: 120,
             ending: Ending::Never,
         }),
+        finance: None,
     }));
     ready(&mut app, &ctx);
     app.editor = None;
@@ -2404,6 +2426,7 @@ fn opening_month_names_today_actions_and_exposes_undated_tasks() {
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let worker = Worker::start_sample(store, today, ctx.clone());
@@ -2457,6 +2480,7 @@ fn measure_layout_workloads() {
                         },
                         priority: 5,
                         rule: None,
+                        finance: None,
                     })
                     .unwrap();
             }
@@ -2527,6 +2551,7 @@ fn list_details_reflows_following_rows_over_time() {
             due: Some(app.today),
             priority,
             rule: None,
+            finance: None,
         }));
         ready(&mut app, &ctx);
     }
@@ -2555,6 +2580,7 @@ fn pending_completion_only_changes_its_card_and_rolls_back_on_failure() {
         due: Some(date),
         priority: 5,
         rule: None,
+        finance: None,
     };
     let id = store.add(&draft).unwrap();
     let other = store
@@ -2622,7 +2648,7 @@ fn pending_completion_only_changes_its_card_and_rolls_back_on_failure() {
     assert_eq!(paint(&app, ElementId::TaskSurface(id)), card);
     assert_eq!(app.month_scroll_top, scroll);
     assert_eq!(app.calendar_paint.as_ref().unwrap().bounds, bounds);
-    for label in ["Taskview", "Sidebar task", "+  New Task"] {
+    for label in ["Taskview", "Sidebar task", "New Task"] {
         assert!(
             output.shapes.iter().any(|s| matches!(
                 &s.shape, Shape::Text(t) if t.galley.text() == label && t.opacity_factor == 1.0
@@ -2686,6 +2712,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
         due: Some(date),
         priority: 5,
         rule: None,
+        finance: None,
     };
     let id = store.add(&draft).unwrap();
     let overdue = store
@@ -2840,6 +2867,7 @@ fn task_card_and_edit_button_have_separate_pointer_actions() {
         priority: 5,
         done: false,
         occurrence: None,
+        finance: None,
     };
     let today = Local::now().date_naive();
     let render = |events| {
@@ -3132,6 +3160,7 @@ fn new_task_defaults_to_today_but_edits_preserve_no_date() {
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     assert_eq!(
@@ -3172,7 +3201,7 @@ fn modal_shows_the_selected_date_controls_and_optional_task_data() {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 860.0))),
                     ..Default::default()
                 },
-                |_| editor.show(&ctx, today, false, &mut close, &mut command),
+                |_| editor.show(&ctx, today, &[], false, &mut close, &mut command),
             );
             output.textures_delta.clear();
             if pass < 2 {
@@ -3256,6 +3285,7 @@ fn editor_frame_with_pending(
             editor.show(
                 ctx,
                 Date::from_ymd_opt(2026, 11, 18).unwrap(),
+                &[],
                 pending,
                 &mut close,
                 &mut command,
@@ -3430,7 +3460,7 @@ fn calendar_escape_closes_popup_without_cancelling_editor() {
         .find_map(|clipped| match &clipped.shape {
             Shape::Path(path)
                 if path.closed
-                    && path.points.len() == 4
+                    && path.points.len() >= 4
                     && (path.stroke.width - 1.4).abs() < 0.01 =>
             {
                 Some(Rect::from_points(&path.points).center())
@@ -3701,7 +3731,7 @@ fn calendar_popup_stays_above_modal_and_repeat_panel_through_pointer_dismissal()
             .find_map(|clipped| match &clipped.shape {
                 Shape::Path(path)
                     if path.closed
-                        && path.points.len() == 4
+                        && path.points.len() >= 4
                         && (path.stroke.width - 1.4).abs() < 0.01 =>
                 {
                     Some(Rect::from_points(&path.points).center())
@@ -4282,6 +4312,7 @@ fn application_dispatch_allows_only_one_request_until_reply() {
         due: None,
         priority: 5,
         rule: None,
+        finance: None,
     };
     app.send(Command::Add(draft.clone()));
     app.send(Command::Add(draft.clone()));
@@ -4430,6 +4461,7 @@ fn offscreen_add_jumps_to_the_saved_task_and_visible_adds_stay_quiet() {
         due: Some(due),
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
@@ -4448,6 +4480,7 @@ fn offscreen_add_jumps_to_the_saved_task_and_visible_adds_stay_quiet() {
         due: Some(due),
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     assert!(app.task_notices.is_empty());
@@ -4468,6 +4501,7 @@ fn show_task_reveals_offscreen_dated_and_undated_cards_from_calendar() {
                 due: None,
                 priority: 1,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -4484,6 +4518,7 @@ fn show_task_reveals_offscreen_dated_and_undated_cards_from_calendar() {
         due: Some(due),
         priority: 12,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     click_label(&mut app, &ctx, "Show Task");
@@ -4498,6 +4533,7 @@ fn show_task_reveals_offscreen_dated_and_undated_cards_from_calendar() {
         due: None,
         priority: 12,
         rule: None,
+        finance: None,
     })));
     ready(&mut app, &ctx);
     click_label(&mut app, &ctx, "Show Task");
@@ -4561,6 +4597,7 @@ fn show_task_scrolls_and_focuses_in_the_current_day_and_list() {
                 due: Some(today),
                 priority: 1,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -4571,6 +4608,7 @@ fn show_task_scrolls_and_focuses_in_the_current_day_and_list() {
             due: Some(today),
             priority: 12,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let (file, _) = crate::persistence::TaskFile::open(&path).unwrap();
@@ -4618,6 +4656,7 @@ fn moved_task_banner_undoes_a_committed_date_edit() {
         due: Some(app.today),
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let task = app
@@ -4666,6 +4705,7 @@ fn delete_applies_directly_and_footer_undo_restores_the_same_task() {
         due: Some(app.today),
         priority: 2,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let original = app
@@ -4891,6 +4931,7 @@ fn committed_storage_warning_accepts_save_and_is_visible_until_durable_reply() {
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let snapshot = Arc::new(Snapshot::new(store.clone(), app.today));
@@ -4949,7 +4990,7 @@ fn new_task_floats_during_calendar_transitions_and_works_in_list() {
     let ctx = Context::default();
     let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
     ready(&mut app, &ctx);
-    let button = "+  New Task";
+    let button = "New Task";
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let position = label_center(&output, button);
     let viewport = app.calendar_paint.as_ref().unwrap().bounds;
@@ -5046,7 +5087,7 @@ fn floating_new_task_shows_feedback_and_receives_clicks_over_a_calendar_cell() {
     app.reset_calendar();
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
-    let pos = label_center(&output, "+  New Task");
+    let pos = label_center(&output, "New Task");
     let button = |output: &FullOutput| {
         output
             .shapes
@@ -5111,6 +5152,7 @@ fn switching_screens_places_cards_immediately_while_the_selector_slides() {
             due,
             priority: 5,
             rule: None,
+            finance: None,
         }));
         ready(&mut app, &ctx);
     }
@@ -5172,7 +5214,7 @@ fn switching_screens_places_cards_immediately_while_the_selector_slides() {
         assert_ne!(label_center(&rest, title), destination);
         assert_eq!(label_center(&mid, title), destination);
     }
-    assert!(find_label_center(&mid, "! Overdue · 1").is_none());
+    assert!(find_label_center(&mid, "Overdue · 1").is_none());
     assert_eq!(label_center(&mid, "Tasks"), label_center(&end, "Tasks"));
     assert!(from < indicator(&mid) && indicator(&mid) < indicator(&end));
 
@@ -5208,6 +5250,7 @@ fn calendar_and_list_restore_their_own_scroll_positions_and_view_state() {
                 due: Some(today - Duration::days(n + 1)),
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
         store.toggle(id).unwrap();
@@ -5218,6 +5261,7 @@ fn calendar_and_list_restore_their_own_scroll_positions_and_view_state() {
                 due: None,
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -5289,6 +5333,7 @@ fn calendar_and_list_restore_their_own_scroll_positions_and_view_state() {
         due: None,
         priority: 5,
         rule: None,
+        finance: None,
     })));
     ready(&mut app, &ctx);
     click_label(&mut app, &ctx, "Calendar");
@@ -5464,6 +5509,7 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
             due,
             priority: 5,
             rule: None,
+            finance: None,
         }));
         ready(&mut app, &ctx);
     }
@@ -5523,6 +5569,7 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
             due: Some(today - Duration::days(5)),
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let newer_done = store
@@ -5532,6 +5579,7 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
             due: Some(today + Duration::days(1)),
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let undated_done = store
@@ -5541,6 +5589,7 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     for id in [older_done, newer_done, undated_done] {
@@ -5554,6 +5603,7 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
                 due: Some(today + Duration::days(n + 1)),
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -5606,6 +5656,7 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
             due: Some(app.today),
             priority: 5,
             rule: None,
+            finance: None,
         }));
         ready(&mut app, &ctx);
     }
@@ -5653,6 +5704,7 @@ fn undated_sidebar_keeps_exact_position_when_switching_between_calendar_and_list
         due: None,
         priority: 5,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
 
@@ -5796,6 +5848,7 @@ fn task_cards_use_priority_and_overdue_tints_with_ink_titles_and_no_priority_foo
                 due,
                 priority,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -5886,6 +5939,7 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
             due: Some(today),
             priority: 2,
             rule: None,
+            finance: None,
         })
         .unwrap();
     let tomorrow_id = store
@@ -5895,6 +5949,7 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
             due: Some(tomorrow),
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
     store
@@ -5904,6 +5959,7 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         })
         .unwrap();
 
@@ -5979,6 +6035,7 @@ fn day_sidebar_flights_handle_offscreen_virtual_rects_edits_and_reduced_motion()
             due: None,
             priority: 5,
             rule: None,
+            finance: None,
         }));
         ready(&mut app, &ctx);
     }
@@ -5988,6 +6045,7 @@ fn day_sidebar_flights_handle_offscreen_virtual_rects_edits_and_reduced_motion()
         due: Some(later),
         priority: 3,
         rule: None,
+        finance: None,
     }));
     ready(&mut app, &ctx);
     let offscreen_id = *app
@@ -6159,6 +6217,7 @@ fn month_grid_dividers_are_pixel_aligned_and_uniform() {
                 due: Some(today),
                 priority: 3,
                 rule: None,
+                finance: None,
             })
             .unwrap();
     }
@@ -6269,4 +6328,169 @@ fn month_grid_dividers_are_pixel_aligned_and_uniform() {
             );
         }
     }
+}
+
+#[test]
+fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
+    let ctx = Context::default();
+    style(&ctx);
+    let today = Date::from_ymd_opt(2026, 12, 1).unwrap();
+    let mut store = Store::default();
+    store
+        .add(&Draft {
+            title: "Rent".into(),
+            notes: String::new(),
+            due: Some(today),
+            priority: 2,
+            rule: None,
+            finance: Some(FinanceEntry {
+                kind: FlowKind::Expense,
+                cents: 180_000,
+                category: Some("Housing".into()),
+            }),
+        })
+        .unwrap();
+    store
+        .add(&Draft {
+            title: "Salary".into(),
+            notes: String::new(),
+            due: Some(today + Duration::days(3)),
+            priority: 5,
+            rule: None,
+            finance: Some(FinanceEntry {
+                kind: FlowKind::Income,
+                cents: 250_000,
+                category: Some("Salary".into()),
+            }),
+        })
+        .unwrap();
+    store
+        .add(&Draft {
+            title: "Monitor".into(),
+            notes: String::new(),
+            due: None,
+            priority: 5,
+            rule: None,
+            finance: Some(FinanceEntry {
+                kind: FlowKind::Expense,
+                cents: 45_000,
+                category: Some("Tech".into()),
+            }),
+        })
+        .unwrap();
+
+    // Set an explicit current balance anchor and render Finance at both wide and standard sizes
+    store
+        .set_balance(FinanceBalance {
+            cents: 300_000,
+            as_of: today,
+        })
+        .unwrap();
+
+    let worker = Worker::start_sample(store, today, ctx.clone());
+    let mut app = CalendarApp::with_worker(&ctx, today, worker);
+    for _ in 0..5 {
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        out.textures_delta.clear();
+        if app.snapshot.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.snapshot.is_some());
+
+    // Switch to Finance screen and render at both wide and standard window sizes
+    app.switch_to_screen(Screen::Finance, 0.0);
+    let mut wide_out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1200.0))),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    wide_out.textures_delta.clear();
+    let mut out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+    fn collect_texts<'a>(shape: &'a epaint::Shape, out: &mut Vec<&'a str>) {
+        match shape {
+            epaint::Shape::Text(text) => out.push(text.galley.job.text.as_str()),
+            epaint::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect_texts(s, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut texts = Vec::new();
+    for clipped in &wide_out.shapes {
+        collect_texts(&clipped.shape, &mut texts);
+    }
+    assert!(texts.contains(&"Finance"));
+    assert!(texts.contains(&"$3,000"));
+    assert!(texts.contains(&"Update Balance"));
+    assert!(texts.contains(&"1W"));
+    assert!(texts.contains(&"1M"));
+    assert!(texts.contains(&"3M"));
+    assert!(texts.contains(&"6M"));
+    assert!(texts.contains(&"12M"));
+    assert!(texts.contains(&"Money In"));
+    assert!(texts.contains(&"Money Out"));
+    assert!(texts.contains(&"Window Net"));
+    assert!(texts.contains(&"Monthly Cashflow"));
+    assert!(texts.contains(&"Ledger"));
+    assert!(texts.contains(&"Undated"));
+    assert!(texts.iter().any(|t| t.contains("-$1,800")));
+    assert!(texts.iter().any(|t| t.contains("+$2,500")));
+    assert!(texts.iter().any(|t| t.contains("Housing")));
+
+    // Update balance through Worker command and verify it persists in snapshot
+    app.send(Command::SetBalance(FinanceBalance {
+        cents: 500_000,
+        as_of: today,
+    }));
+    for _ in 0..5 {
+        let mut step = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        step.textures_delta.clear();
+        if app
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.store.balance)
+            .is_some_and(|b| b.cents == 500_000)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        app.snapshot
+            .as_ref()
+            .and_then(|s| s.store.balance)
+            .map(|b| b.cents),
+        Some(500_000)
+    );
+
+    // New Task from Finance opens editor with finance section expanded
+    app.act(Action::New(None));
+    let editor = app.editor.as_ref().expect("editor should open");
+    assert!(editor.form.finance_enabled);
+    assert!(!editor.changed());
 }

@@ -15,6 +15,7 @@ fn draft(title: &str, due: Option<Date>) -> Draft {
         due,
         priority: 5,
         rule: None,
+        finance: None,
     }
 }
 fn receive(worker: &Worker) -> Reply {

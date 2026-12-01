@@ -341,16 +341,23 @@ pub(super) fn draw_row(
         Row::Heading(s) => {
             let overdue_heading =
                 s_starts_overdue(row) || (view == TaskView::List && s.contains("Overdue"));
-            let s = if s == "Overdue" {
-                format!("! Overdue · {overdue}")
+            let (text_x, label_text) = if s == "Overdue" {
+                components::icons::paint(
+                    ui.painter(),
+                    components::Icon::OverdueAlert,
+                    pos2(rect.left() + 6.5, rect.center().y),
+                    components::IconWeight::Semibold,
+                    RED,
+                );
+                (rect.left() + 18.0, format!("Overdue · {overdue}"))
             } else {
-                s.clone()
+                (rect.left(), s.clone())
             };
             paint_aligned_text(
                 ui,
-                rect.left_center(),
+                pos2(text_x, rect.center().y),
                 Align2::LEFT_CENTER,
-                s,
+                label_text,
                 strong_font(13.0),
                 if overdue_heading { RED } else { MUTED },
             );

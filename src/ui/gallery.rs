@@ -29,7 +29,7 @@ impl Section {
 
     fn title(self) -> &'static str {
         match self {
-            Self::Actions => "Actions",
+            Self::Actions => "Actions & Icons",
             Self::Text => "Text Inputs",
             Self::Numbers => "Number Inputs",
             Self::Dates => "Date Inputs",
@@ -107,6 +107,7 @@ fn sample_store(today: Date) -> (Store, SampleTasks) {
                 due: date,
                 priority,
                 rule: None,
+                finance: None,
             })
             .unwrap_or(0)
     });
@@ -122,6 +123,7 @@ fn sample_store(today: Date) -> (Store, SampleTasks) {
                 interval: 4,
                 ending: Ending::Count(5),
             }),
+            finance: None,
         })
         .unwrap_or(0);
     store.ensure(horizon(today)).unwrap();
@@ -311,8 +313,8 @@ impl Gallery {
     fn actions(&mut self, ui: &mut Ui) {
         group(ui, "Action Styles", |ui| {
             ui.horizontal_wrapped(|ui| {
+                action_with_icon(ui, Icon::Plus, "New Task", ButtonKind::Primary);
                 for (label, kind) in [
-                    ("+  New Task", ButtonKind::Primary),
                     ("Cancel", ButtonKind::Secondary),
                     ("Today", ButtonKind::Quiet),
                     ("Delete…", ButtonKind::Danger),
@@ -346,6 +348,7 @@ impl Gallery {
                 });
             }
         });
+        self.icons(ui);
     }
 
     fn text(&mut self, ui: &mut Ui) {
@@ -707,6 +710,7 @@ impl Gallery {
                             priority: *priority,
                             done: false,
                             occurrence: None,
+                            finance: None,
                         };
                         draw_card(
                             col,
@@ -741,6 +745,7 @@ impl Gallery {
                         priority: 5,
                         done: false,
                         occurrence: None,
+                        finance: None,
                     };
                     draw_card(
                         ui,
@@ -898,6 +903,61 @@ impl Gallery {
                         "Saved, but could not confirm that the directory was synced.".into(),
                         TaskNoticeAction::SaveWarning,
                     );
+                }
+            });
+        });
+    }
+
+    fn icons(&self, ui: &mut Ui) {
+        group(ui, "Vector Icon Inventory (Style A · Soft Rounded-Stroke)", |ui| {
+            caption(
+                ui,
+                "Every icon uses typography-matched stroke weights: Caption (1.2 px), Regular (1.4 px), Semibold (1.8 px).",
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                for icon in Icon::ALL {
+                    let (weight, color) = match icon {
+                        Icon::Repeat => (IconWeight::Caption, MUTED),
+                        Icon::ChevronLeft | Icon::ChevronRight => (IconWeight::Semibold, INK),
+                        Icon::Plus => (IconWeight::Semibold, ACCENT),
+                        Icon::OverdueAlert => (IconWeight::Semibold, RED),
+                        Icon::Minus => (IconWeight::Regular, RED),
+                        _ => (IconWeight::Regular, INK),
+                    };
+                    Frame::new()
+                        .fill(PAPER)
+                        .stroke(Stroke::new(1.0, LINE))
+                        .corner_radius(CornerRadius::same(CONTROL_RADIUS))
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(126.0);
+                            ui.vertical_centered(|ui| {
+                                let (rect_2x, _) =
+                                    ui.allocate_exact_size(vec2(36.0, 28.0), Sense::hover());
+                                icons::paint_scaled(
+                                    ui.painter(),
+                                    icon,
+                                    rect_2x.center(),
+                                    2.0,
+                                    weight,
+                                    color,
+                                );
+                                ui.add_space(4.0);
+                                let (rect_1x, _) =
+                                    ui.allocate_exact_size(vec2(24.0, 18.0), Sense::hover());
+                                icons::paint(
+                                    ui.painter(),
+                                    icon,
+                                    rect_1x.center(),
+                                    weight,
+                                    color,
+                                );
+                                ui.add_space(4.0);
+                                ui.label(strong_text(icon.name(), 12.0).color(INK));
+                            });
+                        });
                 }
             });
         });

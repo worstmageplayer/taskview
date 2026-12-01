@@ -135,6 +135,7 @@ mod tests {
                 due: None,
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
         let outcome = file
@@ -158,6 +159,7 @@ mod tests {
                 due: None,
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
         assert!(file.save(&store).unwrap().warning.is_none());
@@ -181,6 +183,7 @@ mod tests {
                 due: None,
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
@@ -216,6 +219,7 @@ mod tests {
                 due: None,
                 priority: 5,
                 rule: None,
+                finance: None,
             })
             .unwrap();
         file.save(&store).unwrap();

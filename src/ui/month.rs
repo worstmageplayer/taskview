@@ -488,6 +488,7 @@ mod tests {
             due: Some(today),
             done: false,
             occurrence: None,
+            finance: None,
         };
 
         for ppp in [1.0_f32, 1.5_f32] {

@@ -200,6 +200,228 @@ impl Rule {
     }
 }
 
+pub const MAX_FINANCE_CENTS: u64 = 999_999_999_999;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinanceBalance {
+    pub cents: i64,
+    pub as_of: Date,
+}
+
+impl FinanceBalance {
+    pub fn validate(&self) -> Result<()> {
+        if self.cents.unsigned_abs() > MAX_FINANCE_CENTS {
+            return Err("Balance amount is too large.".into());
+        }
+        if !(1..=9999).contains(&self.as_of.year()) {
+            return Err("Choose a balance date between years 1 and 9999.".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum FlowKind {
+    Income,
+    Expense,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinanceEntry {
+    pub kind: FlowKind,
+    pub cents: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+impl FinanceEntry {
+    pub fn normalized(&self) -> Self {
+        let category = self
+            .category
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Self {
+            kind: self.kind,
+            cents: self.cents,
+            category,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.cents == 0 {
+            return Err("Amount must be greater than $0.".into());
+        }
+        if self.cents > MAX_FINANCE_CENTS {
+            return Err("Amount is too large.".into());
+        }
+        if let Some(category) = &self.category
+            && category.trim().is_empty()
+        {
+            return Err("Category cannot be blank.".into());
+        }
+        Ok(())
+    }
+
+    pub fn signed_cents(&self) -> i64 {
+        let magnitude = self.cents.min(i64::MAX as u64) as i64;
+        match self.kind {
+            FlowKind::Income => magnitude,
+            FlowKind::Expense => -magnitude,
+        }
+    }
+
+    pub fn format_signed(&self) -> String {
+        format_signed_cents(self.signed_cents())
+    }
+}
+
+pub fn format_cents(cents: u64) -> String {
+    let dollars = cents / 100;
+    let rem = cents % 100;
+    let digits = dollars.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(ch);
+    }
+    if rem == 0 {
+        format!("${grouped}")
+    } else {
+        format!("${grouped}.{rem:02}")
+    }
+}
+
+pub fn format_signed_cents(cents: i64) -> String {
+    if cents == 0 {
+        "$0".into()
+    } else if cents > 0 {
+        format!("+{}", format_cents(cents as u64))
+    } else {
+        format!("-{}", format_cents(cents.unsigned_abs()))
+    }
+}
+
+pub fn format_balance_cents(cents: i64) -> String {
+    if cents < 0 {
+        format!("-{}", format_cents(cents.unsigned_abs()))
+    } else {
+        format_cents(cents as u64)
+    }
+}
+
+pub fn format_amount_input(cents: u64) -> String {
+    let dollars = cents / 100;
+    let rem = cents % 100;
+    if rem == 0 {
+        dollars.to_string()
+    } else {
+        format!("{dollars}.{rem:02}")
+    }
+}
+
+pub fn format_balance_input(cents: i64) -> String {
+    let magnitude = format_amount_input(cents.unsigned_abs());
+    if cents < 0 {
+        format!("-{magnitude}")
+    } else {
+        magnitude
+    }
+}
+
+fn parse_unsigned_dollars_to_cents(raw: &str) -> Result<u64> {
+    let mut parts = raw.split('.');
+    let whole_str = parts.next().unwrap_or("");
+    let frac_str = parts.next();
+    if parts.next().is_some() {
+        return Err("Enter a valid dollar amount (for example 1800 or 12.50).".into());
+    }
+    if (whole_str.is_empty() && frac_str.is_none_or(str::is_empty))
+        || !whole_str.chars().all(|c| c.is_ascii_digit())
+    {
+        return Err("Enter a valid dollar amount (for example 1800 or 12.50).".into());
+    }
+    let dollars: u64 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str
+            .parse()
+            .map_err(|_| "Amount is too large.".to_owned())?
+    };
+    let frac: u64 = match frac_str {
+        None | Some("") => 0,
+        Some(f) if f.len() > 2 || !f.chars().all(|c| c.is_ascii_digit()) => {
+            return Err("Enter at most 2 decimal places.".into());
+        }
+        Some(f) if f.len() == 1 => f
+            .parse::<u64>()
+            .map_err(|_| "Enter a valid dollar amount (for example 1800 or 12.50).".to_owned())?
+            .saturating_mul(10),
+        Some(f) => f
+            .parse::<u64>()
+            .map_err(|_| "Enter a valid dollar amount (for example 1800 or 12.50).".to_owned())?,
+    };
+    let cents = dollars
+        .checked_mul(100)
+        .and_then(|v| v.checked_add(frac))
+        .ok_or_else(|| "Amount is too large.".to_owned())?;
+    if cents > MAX_FINANCE_CENTS {
+        return Err("Amount is too large.".into());
+    }
+    Ok(cents)
+}
+
+pub fn parse_amount_cents(raw: &str) -> Result<u64> {
+    let trimmed = raw.trim().trim_start_matches('$').trim();
+    if trimmed.is_empty() {
+        return Err("Enter an amount greater than $0.".into());
+    }
+    let cleaned: String = trimmed.chars().filter(|&c| c != ',').collect();
+    if cleaned.starts_with('-') || cleaned.starts_with('+') {
+        return Err("Use the Expense / Income toggle instead of a sign.".into());
+    }
+    let cents = parse_unsigned_dollars_to_cents(&cleaned)?;
+    if cents == 0 {
+        return Err("Amount must be greater than $0.".into());
+    }
+    Ok(cents)
+}
+
+pub fn parse_signed_balance_cents(raw: &str) -> Result<i64> {
+    let mut s = raw.trim();
+    if s.is_empty() {
+        return Err("Enter a balance amount (for example 2500 or -150.50).".into());
+    }
+    let mut negative = false;
+    if let Some(rest) = s.strip_prefix('-') {
+        negative = true;
+        s = rest.trim();
+    } else if let Some(rest) = s.strip_prefix('+') {
+        s = rest.trim();
+    }
+    if let Some(rest) = s.strip_prefix('$') {
+        s = rest.trim();
+    }
+    if let Some(rest) = s.strip_prefix('-') {
+        if negative {
+            return Err("Enter a valid dollar amount (for example 2500 or -150.50).".into());
+        }
+        negative = true;
+        s = rest.trim();
+    }
+    let cleaned: String = s.chars().filter(|&c| c != ',').collect();
+    let cents = parse_unsigned_dollars_to_cents(&cleaned)?;
+    let signed = i64::try_from(cents).map_err(|_| "Balance amount is too large.".to_owned())?;
+    Ok(if negative {
+        signed.saturating_neg()
+    } else {
+        signed
+    })
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occurrence {
     pub series: Id,
@@ -216,6 +438,8 @@ pub struct Task {
     pub priority: u32,
     pub done: bool,
     pub occurrence: Option<Occurrence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finance: Option<FinanceEntry>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Series {
@@ -228,6 +452,8 @@ pub struct Series {
     pub next_index: u32,
     pub stopped_before: Option<u32>,
     pub excluded: BTreeSet<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finance: Option<FinanceEntry>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Store {
@@ -235,14 +461,17 @@ pub struct Store {
     pub next_id: Id,
     pub tasks: BTreeMap<Id, Task>,
     pub series: BTreeMap<Id, Series>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance: Option<FinanceBalance>,
 }
 impl Default for Store {
     fn default() -> Self {
         Self {
-            version: 2,
+            version: 3,
             next_id: 1,
             tasks: BTreeMap::new(),
             series: BTreeMap::new(),
+            balance: None,
         }
     }
 }
@@ -253,10 +482,17 @@ pub struct Draft {
     pub due: Option<Date>,
     pub priority: u32,
     pub rule: Option<Rule>,
+    pub finance: Option<FinanceEntry>,
 }
 impl Draft {
     pub fn validate(&self) -> Result<()> {
-        validate_fields(&self.title, self.priority, self.due, self.rule.as_ref())
+        validate_fields(
+            &self.title,
+            self.priority,
+            self.due,
+            self.rule.as_ref(),
+            self.finance.as_ref(),
+        )
     }
 }
 
@@ -266,6 +502,7 @@ fn validate_fields(
     priority: u32,
     due: Option<Date>,
     rule: Option<&Rule>,
+    finance: Option<&FinanceEntry>,
 ) -> Result<()> {
     if title.trim().is_empty() {
         return Err("Enter a task title.".into());
@@ -279,6 +516,9 @@ fn validate_fields(
     if let Some(rule) = rule {
         rule.validate(due.ok_or("Recurring tasks need a start date.")?)?;
     }
+    if let Some(finance) = finance {
+        finance.validate()?;
+    }
     Ok(())
 }
 impl From<&Task> for Draft {
@@ -289,6 +529,7 @@ impl From<&Task> for Draft {
             due: t.due,
             priority: t.priority,
             rule: None,
+            finance: t.finance.clone(),
         }
     }
 }
@@ -323,6 +564,7 @@ impl Series {
                         original: date,
                         modified: false,
                     }),
+                    finance: self.finance.clone(),
                 }));
             }
             self.next_index += 1;
@@ -340,19 +582,28 @@ impl Store {
             .ok_or("Task IDs are exhausted.")?;
         Ok(id)
     }
+    pub fn set_balance(&mut self, balance: FinanceBalance) -> Result<()> {
+        balance.validate()?;
+        self.balance = Some(balance);
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
-        if self.version != 2 {
+        if self.version != 3 {
             return Err("Unsupported task file; choose a new JSON path.".into());
         }
         if self.next_id == 0 {
             return Err("Invalid next task ID.".into());
+        }
+        if let Some(balance) = self.balance {
+            balance.validate()?;
         }
         let mut slots = BTreeSet::new();
         for (id, t) in &self.tasks {
             if *id != t.id || *id >= self.next_id {
                 return Err("Invalid task ID.".into());
             }
-            validate_fields(&t.title, t.priority, t.due, None)?;
+            validate_fields(&t.title, t.priority, t.due, None, t.finance.as_ref())?;
             if let Some(o) = &t.occurrence
                 && (!self.series.contains_key(&o.series) || !slots.insert((o.series, o.index)))
             {
@@ -363,13 +614,20 @@ impl Store {
             if *id != s.id || *id >= self.next_id || self.tasks.contains_key(id) {
                 return Err("Invalid series ID.".into());
             }
-            validate_fields(&s.title, s.priority, Some(s.start), Some(&s.rule))?;
+            validate_fields(
+                &s.title,
+                s.priority,
+                Some(s.start),
+                Some(&s.rule),
+                s.finance.as_ref(),
+            )?;
         }
         Ok(())
     }
     pub fn add(&mut self, draft: &Draft) -> Result<Id> {
         draft.validate()?;
         let id = self.id()?;
+        let finance = draft.finance.as_ref().map(FinanceEntry::normalized);
         if let Some(rule) = &draft.rule {
             let start = draft.due.ok_or("Recurring tasks need a start date.")?;
             self.series.insert(
@@ -384,6 +642,7 @@ impl Store {
                     next_index: 0,
                     stopped_before: None,
                     excluded: BTreeSet::new(),
+                    finance,
                 },
             );
         } else {
@@ -397,6 +656,7 @@ impl Store {
                     due: draft.due,
                     done: false,
                     occurrence: None,
+                    finance,
                 },
             );
         }
@@ -490,6 +750,7 @@ impl Store {
         through: Date,
     ) -> Result<Option<Id>> {
         draft.validate()?;
+        let finance = draft.finance.as_ref().map(FinanceEntry::normalized);
         let (was_done, occurrence) = {
             let t = self.tasks.get_mut(&id).ok_or("Task no longer exists.")?;
             match (&mut t.occurrence, future, &draft.rule) {
@@ -498,6 +759,7 @@ impl Store {
                     t.notes = draft.notes.clone();
                     t.due = draft.due;
                     t.priority = draft.priority;
+                    t.finance = finance;
                     o.modified = true;
                     return Ok(None);
                 }
@@ -506,6 +768,7 @@ impl Store {
                     t.notes = draft.notes.clone();
                     t.due = draft.due;
                     t.priority = draft.priority;
+                    t.finance = finance;
                     return Ok(None);
                 }
                 (occ, _, _) => (t.done, occ.clone()),

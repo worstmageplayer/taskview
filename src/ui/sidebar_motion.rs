@@ -1005,6 +1005,7 @@ mod tests {
                 due: None,
                 priority: 1,
                 rule: None,
+                finance: None,
             };
             let first = store.add(&draft).unwrap();
             let second = store

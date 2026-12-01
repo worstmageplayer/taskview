@@ -19,6 +19,8 @@ use calendar_style::{
 };
 mod editor;
 use editor::*;
+mod finance;
+use finance::*;
 pub mod gallery;
 mod list;
 use list::*;
@@ -54,6 +56,31 @@ enum Stage {
     Month,
     Day,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Screen {
+    Calendar,
+    List,
+    Finance,
+}
+
+impl Screen {
+    fn index(self) -> usize {
+        match self {
+            Self::Calendar => 0,
+            Self::List => 1,
+            Self::Finance => 2,
+        }
+    }
+
+    fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::List,
+            2 => Self::Finance,
+            _ => Self::Calendar,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ListView {
     Tasks,
@@ -244,6 +271,9 @@ pub struct CalendarApp {
     calendar_paint: Option<CalendarPaint>,
     visible_cards: BTreeMap<Date, Rect>,
     list: bool,
+    finance: bool,
+    prev_screen: Screen,
+    finance_state: FinanceState,
     list_view: ListView,
     pending: bool,
     rollback_snapshot: Option<Arc<Snapshot>>,
@@ -317,6 +347,9 @@ impl CalendarApp {
             calendar_paint: None,
             visible_cards: BTreeMap::new(),
             list: false,
+            finance: false,
+            prev_screen: Screen::Calendar,
+            finance_state: FinanceState::default(),
             list_view: ListView::Tasks,
             pending: false,
             rollback_snapshot: None,
@@ -360,8 +393,20 @@ impl CalendarApp {
             ensured: horizon(today),
         }
     }
+    fn screen(&self) -> Screen {
+        if self.finance {
+            Screen::Finance
+        } else if self.list {
+            Screen::List
+        } else {
+            Screen::Calendar
+        }
+    }
+    fn is_calendar(&self) -> bool {
+        !self.list && !self.finance
+    }
     fn can_create_task(&self) -> bool {
-        self.list || self.visible_stage() != Stage::Year
+        self.list || self.finance || self.visible_stage() != Stage::Year
     }
     fn send(&mut self, command: Command) -> bool {
         if self.pending {
@@ -625,6 +670,19 @@ impl CalendarApp {
                         self.sidebar_overdue.insert(position, task.id);
                     }
                     self.snapshot = Some(snapshot);
+                    if let Some((series, index)) = self.finance_state.pending_projected
+                        && let Some(snap) = &self.snapshot
+                        && let Some((&task_id, _)) = snap.store.tasks.iter().find(|(_, task)| {
+                            task.occurrence
+                                .as_ref()
+                                .is_some_and(|o| o.series == series && o.index == index)
+                        })
+                    {
+                        self.finance_state.pending_projected = None;
+                        if self.editor.is_none() {
+                            self.editor = Some(Editor::edit(task_id, &snap.store, self.today));
+                        }
+                    }
                     if reopened_overdue.is_some() {
                         self.refresh_overdue();
                     }
@@ -676,6 +734,19 @@ impl CalendarApp {
                         let save_failed = self.submitted_deletion.take().is_none();
                         if let Some(snapshot) = self.rollback_snapshot.take() {
                             self.snapshot = Some(snapshot);
+                    if let Some((series, index)) = self.finance_state.pending_projected
+                        && let Some(snap) = &self.snapshot
+                        && let Some((&task_id, _)) = snap.store.tasks.iter().find(|(_, task)| {
+                            task.occurrence
+                                .as_ref()
+                                .is_some_and(|o| o.series == series && o.index == index)
+                        })
+                    {
+                        self.finance_state.pending_projected = None;
+                        if self.editor.is_none() {
+                            self.editor = Some(Editor::edit(task_id, &snap.store, self.today));
+                        }
+                    }
                             self.refresh_after_task_change();
                         }
                         let mut notified = false;
@@ -960,10 +1031,15 @@ impl CalendarApp {
     }
 
     fn switch_screen(&mut self, list: bool, now: f64) {
-        if self.list == list {
+        self.switch_to_screen(if list { Screen::List } else { Screen::Calendar }, now);
+    }
+
+    fn switch_to_screen(&mut self, target: Screen, now: f64) {
+        let current = self.screen();
+        if current == target {
             return;
         }
-        if list {
+        if current == Screen::Calendar {
             let destination = self.target_stage.or(self.reveal_stage);
             self.stop_transition();
             if let Some(stage) = destination
@@ -973,25 +1049,33 @@ impl CalendarApp {
                 self.reset_calendar();
             }
         }
+        self.prev_screen = current;
         self.calendar_sidebar.sidebar_motion = None;
         self.calendar_sidebar.reveal = None;
-        self.day_flights.settle(!list && self.stage == Stage::Day);
+        self.day_flights
+            .settle(target == Screen::Calendar && self.stage == Stage::Day);
         self.list_state.clear_motion();
         self.day_rows.reveal = None;
-        self.list = list;
-        if !list {
+        self.list = target == Screen::List;
+        self.finance = target == Screen::Finance;
+        if target == Screen::Calendar {
             self.refresh_sidebar_after_pending_completions();
         }
-        if std::mem::take(&mut self.hidden_rows_dirty) {
-            self.refresh_rows(true);
-        } else if list && self.list_state.groups.is_empty() && self.list_view == ListView::Tasks {
-            self.rebuild_list();
-        } else if !list
-            && let Some(snapshot) = &self.snapshot
-            && self.sidebar_overdue != snapshot.index.overdue
-        {
-            self.sidebar_overdue.clone_from(&snapshot.index.overdue);
-            self.refresh_overdue();
+        if target != Screen::Finance {
+            if std::mem::take(&mut self.hidden_rows_dirty) {
+                self.refresh_rows(true);
+            } else if target == Screen::List
+                && self.list_state.groups.is_empty()
+                && self.list_view == ListView::Tasks
+            {
+                self.rebuild_list();
+            } else if target == Screen::Calendar
+                && let Some(snapshot) = &self.snapshot
+                && self.sidebar_overdue != snapshot.index.overdue
+            {
+                self.sidebar_overdue.clone_from(&snapshot.index.overdue);
+                self.refresh_overdue();
+            }
         }
         self.view_switch_started = Some(now);
         self.context.request_repaint();
@@ -1063,7 +1147,7 @@ impl CalendarApp {
     }
 
     fn sidebar_excluded_date(&self) -> Option<Date> {
-        (!self.list && self.stage == Stage::Day).then_some(self.selected)
+        (self.is_calendar() && self.stage == Stage::Day).then_some(self.selected)
     }
 
     fn later_sidebar_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
@@ -1119,7 +1203,7 @@ impl CalendarApp {
     }
 
     fn refresh_overdue(&mut self) {
-        let Some(snapshot) = self.snapshot.as_ref().filter(|_| !self.list) else {
+        let Some(snapshot) = self.snapshot.as_ref().filter(|_| self.is_calendar()) else {
             return;
         };
         let overdue = self.overdue_rows(snapshot);
@@ -1139,7 +1223,7 @@ impl CalendarApp {
     }
 
     fn affects_later(&self, id: Id) -> bool {
-        !self.list
+        self.is_calendar()
             && self
                 .snapshot
                 .as_ref()
@@ -1190,7 +1274,7 @@ impl CalendarApp {
         self.refresh(true);
     }
     fn navigate(&mut self, amount: i32) {
-        if self.list {
+        if !self.is_calendar() {
             return;
         }
         let next = match self.stage {
@@ -1315,7 +1399,7 @@ impl CalendarApp {
         self.reveal_stage = None;
     }
     fn zoom(&mut self, amount: i32) {
-        if self.list {
+        if !self.is_calendar() {
             return;
         }
         let stage = match (self.target_stage.unwrap_or(self.stage), amount < 0) {
@@ -1334,9 +1418,10 @@ impl CalendarApp {
         match action {
             Action::New(due) if self.can_create_task() => {
                 let due = due.or_else(|| {
-                    (!self.list && self.visible_stage() == Stage::Day).then_some(self.selected)
+                    (self.is_calendar() && self.visible_stage() == Stage::Day)
+                        .then_some(self.selected)
                 });
-                self.editor = Some(Editor::new(due, self.today));
+                self.editor = Some(Editor::new_with_finance(due, self.today, self.finance));
             }
             Action::Edit(id) => {
                 if let Some(s) = &self.snapshot
@@ -1454,7 +1539,7 @@ impl CalendarApp {
         if view_progress >= 1.0 {
             self.view_switch_started = None;
         }
-        if ordinary_scroll || self.list || self.editor.is_some() {
+        if ordinary_scroll || !self.is_calendar() || self.editor.is_some() {
             if ordinary_scroll
                 && let (Some(zoom), Some(paint)) = (&self.stage_zoom, &self.calendar_paint)
             {
@@ -1466,7 +1551,7 @@ impl CalendarApp {
             }
             if ordinary_scroll {
                 self.day_flights
-                    .settle(!self.list && self.stage == Stage::Day);
+                    .settle(self.is_calendar() && self.stage == Stage::Day);
             }
             self.stop_transition();
         } else if self.stage_zoom.as_ref().is_some_and(|z| {
@@ -1491,7 +1576,7 @@ impl CalendarApp {
         }
         if self.editor.is_none() && self.snapshot.is_some() {
             let wheel = ctx.input(|i| {
-                if !self.list
+                if self.is_calendar()
                     && i.modifiers.alt
                     && i.pointer.hover_pos().is_some_and(|p| {
                         self.calendar_paint
@@ -1556,15 +1641,15 @@ impl CalendarApp {
                     ui.horizontal(|ui| {
                         ui.label(strong_text("Taskview", 13.0).color(MUTED));
                         ui.add_space(28.0);
-                        let to = usize::from(self.list);
+                        let to = self.screen().index();
                         let from = if self.view_switch_started.is_some() {
-                            1 - to
+                            self.prev_screen.index()
                         } else {
                             to
                         };
                         for (index, button) in components::animated_selection(
                             ui,
-                            &["Calendar", "List"],
+                            &["Calendar", "List", "Finance"],
                             from,
                             to,
                             view_progress,
@@ -1573,13 +1658,15 @@ impl CalendarApp {
                         .enumerate()
                         {
                             if button.clicked() {
-                                self.switch_screen(index == 1, frame_time);
+                                self.switch_to_screen(Screen::from_index(index), frame_time);
                             }
                         }
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if self.list {
+                        if self.finance {
+                            ui.label(strong_text("Finance", 30.0).color(INK));
+                        } else if self.list {
                             ui.label(strong_text(self.list_view.title(), 30.0).color(INK));
                         } else {
                             self.period_heading(
@@ -1589,7 +1676,15 @@ impl CalendarApp {
                             );
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if self.list {
+                            if self.finance {
+                                let vp = self.finance_state.active_viewport(self.today);
+                                let range = format!(
+                                    "{} – {}",
+                                    vp.start.format("%-d %b"),
+                                    vp.end().format("%-d %b %Y")
+                                );
+                                ui.label(strong_text(range, 13.5).color(MUTED));
+                            } else if self.list {
                                 let active = self.list_view == ListView::Completed;
                                 if self
                                     .list_state
@@ -1663,6 +1758,7 @@ impl CalendarApp {
             [toolbar_rect.left_bottom(), toolbar_rect.right_bottom()],
             Stroke::new(1.0, LINE),
         );
+        let mut finance_actions = Vec::new();
         if let Some(snapshot) = self.snapshot.clone() {
             let changes = self.completions.date_changes(&snapshot.store);
             let count_on = |date| {
@@ -1674,8 +1770,13 @@ impl CalendarApp {
                     .unwrap_or(0)
                     .saturating_add_signed(changes.get(&date).copied().unwrap_or(0))
             };
+            let finance_report = self
+                .finance
+                .then(|| self.finance_state.report(&snapshot.store, self.today));
             if self.list {
                 self.list_state.begin_frame();
+                self.day_flights.settle(false);
+            } else if self.finance {
                 self.day_flights.settle(false);
             } else {
                 self.day_flights.begin_frame(
@@ -1684,6 +1785,26 @@ impl CalendarApp {
                     &mut self.day_rows,
                     motion::reduced(&ctx),
                 );
+            }
+            if let Some(report) = &finance_report
+                && !report.undated_ids.is_empty()
+            {
+                let sidebar_width = self.list_sidebar_width(ui.available_width());
+                Panel::right("sidebar_rail")
+                    .exact_size(sidebar_width)
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .frame(Frame::new().fill(RAIL).inner_margin(16))
+                    .show(ui, |ui| {
+                        ui.add_enabled_ui(!blocked, |ui| {
+                            self.finance_state.render_sidebar(
+                                ui,
+                                &snapshot.store,
+                                report,
+                                &mut finance_actions,
+                            );
+                        });
+                    });
             }
             if self.list && self.list_state.has_sidebar() {
                 let sidebar_width = self.list_sidebar_width(ui.available_width());
@@ -1705,17 +1826,18 @@ impl CalendarApp {
                         });
                     });
             }
+            let is_calendar = self.is_calendar();
             let sidebar = &mut self.calendar_sidebar;
             let show_sidebar = !sidebar.values.is_empty()
                 || sidebar
                     .sidebar_motion
                     .as_ref()
                     .is_some_and(|motion| motion.has_visible_rows());
-            if !self.list && !show_sidebar && sidebar.sidebar_motion.is_none() {
+            if is_calendar && !show_sidebar && sidebar.sidebar_motion.is_none() {
                 sidebar.sidebar_motion =
                     Some(Box::new(sidebar_motion::SidebarMotion::empty_initialized()));
             }
-            if !self.list && show_sidebar {
+            if is_calendar && show_sidebar {
                 let sidebar_width = self.list_sidebar_width(ui.available_width());
                 Panel::right("sidebar_rail")
                     .exact_size(sidebar_width)
@@ -1756,26 +1878,30 @@ impl CalendarApp {
                         pane_rect.right_bottom(),
                     );
                     let mut bounds = pane_rect;
-                    if self.list {
+                    if self.list || self.finance {
                         bounds.max.y = action_row.top() - 8.0;
                     } else if self.stage == Stage::Day {
                         bounds.max += vec2(DAY_ACTION_GAP, DAY_ACTION_GAP);
                     }
                     let mut content = pane.new_child(
                         UiBuilder::new()
-                            .id_salt(("main_content", self.list.then_some(self.list_view)))
+                            .id_salt((
+                                "main_content",
+                                self.screen(),
+                                self.list.then_some(self.list_view),
+                            ))
                             .max_rect(bounds),
                     );
                     content.set_clip_rect(bounds);
                     let ui = &mut content;
-                    capture_enabled(&ctx, !self.list);
+                    capture_enabled(&ctx, self.is_calendar());
                     let start = paint_index(ui);
                     let surface = match self.stage {
                         Stage::Month => Some(ElementId::MonthSurface(month(self.selected))),
                         Stage::Day => None,
                         Stage::Year => None,
                     };
-                    if !self.list
+                    if self.is_calendar()
                         && let Some(key) = surface
                     {
                         element(ui, key, |ui| ui.painter().rect_filled(bounds, 0, PAPER));
@@ -1786,7 +1912,14 @@ impl CalendarApp {
                             ui.disable();
                         }
                         ui.add_enabled_ui(!blocked, |ui| {
-                            if !self.list && self.stage == Stage::Day {
+                            if let Some(report) = &finance_report {
+                                self.finance_state.render_main(
+                                    ui,
+                                    report,
+                                    self.today,
+                                    &mut finance_actions,
+                                );
+                            } else if self.is_calendar() && self.stage == Stage::Day {
                                 self.day_panel(ui, &snapshot, &mut actions);
                             } else if self.list {
                                 self.list_state.render_main(
@@ -1806,11 +1939,11 @@ impl CalendarApp {
                             }
                         });
                     });
-                    if !self.list {
+                    if self.is_calendar() {
                         capture_span(ui, start);
                     }
                     capture_enabled(&ctx, false);
-                    if !self.list {
+                    if self.is_calendar() {
                         let mut paint =
                             CalendarPaint::capture(&ctx, bounds, self.visible_cards.clone());
                         let required = self
@@ -1836,7 +1969,7 @@ impl CalendarApp {
                         actions.push(Action::New(None));
                     }
                 });
-            if !self.list {
+            if self.is_calendar() {
                 self.day_flights.finish_frame(
                     ui,
                     &ctx,
@@ -1862,6 +1995,25 @@ impl CalendarApp {
         if self.list {
             self.list_state.paint_flights(&ctx, frame_time);
         }
+        for action in finance_actions {
+            match action {
+                FinanceAction::EditMaterialized(id) => actions.push(Action::Edit(id)),
+                FinanceAction::EditProjected {
+                    series,
+                    index,
+                    date,
+                } => {
+                    self.finance_state.pending_projected = Some((series, index));
+                    let target = self.ensured.max(date);
+                    self.ensured = target;
+                    self.send(Command::Ensure(target, self.today));
+                }
+                FinanceAction::ToggleMaterialized(id) => actions.push(Action::Toggle(id)),
+                FinanceAction::SetBalance(balance) => {
+                    self.send(Command::SetBalance(balance));
+                }
+            }
+        }
         for action in actions {
             self.act(action);
         }
@@ -1872,7 +2024,7 @@ impl CalendarApp {
             self.reset_calendar();
         }
         if self.stage_zoom.is_none()
-            && !self.list
+            && self.is_calendar()
             && !blocked
             && let Some(stage) = self.reveal_stage.take().or(self.target_stage)
         {
@@ -1957,7 +2109,13 @@ impl CalendarApp {
         if blocked || visibility < 1.0 || !self.can_create_task() {
             ui.disable();
         }
-        primary(&mut ui, "+  New Task").clicked()
+        components::action_with_icon(
+            &mut ui,
+            components::Icon::Plus,
+            "New Task",
+            components::ButtonKind::Primary,
+        )
+        .clicked()
     }
 
     fn day_panel(&mut self, ui: &mut Ui, snapshot: &Snapshot, actions: &mut Vec<Action>) {

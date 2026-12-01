@@ -1,6 +1,6 @@
 //! One date value, edited by segments or a calendar popup.
 use super::{
-    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, ICON_STROKE_REGULAR, INK, LINE,
+    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, INK, LINE,
     MUTED, ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only,
     period_action, picker_frame, strong_text, surface,
 };
@@ -124,38 +124,19 @@ impl DateInput {
                                 "Choose Date from Calendar",
                             )
                         });
-                        let icon = Rect::from_center_size(button.rect.center(), vec2(17.0, 16.0));
                         let icon_color = motion::icon_colour(
                             ui.ctx(),
                             button.id.with("icon"),
                             button.hovered() || button.has_focus(),
                         );
-                        let stroke = Stroke::new(ICON_STROKE_REGULAR, icon_color);
-                        ui.painter().add(Shape::closed_line(
-                            vec![
-                                icon.left_top(),
-                                icon.right_top(),
-                                icon.right_bottom(),
-                                icon.left_bottom(),
-                            ],
-                            stroke,
-                        ));
-                        ui.painter().line_segment(
-                            [
-                                icon.left_top() + vec2(0.0, 5.0),
-                                icon.right_top() + vec2(0.0, 5.0),
-                            ],
-                            stroke,
+                        super::icons::paint_scaled(
+                            ui.painter(),
+                            super::Icon::Calendar,
+                            button.rect.center(),
+                            1.45,
+                            super::IconWeight::Regular,
+                            icon_color,
                         );
-                        for x in [4.0, 12.0] {
-                            ui.painter().line_segment(
-                                [
-                                    icon.left_top() + vec2(x, -2.0),
-                                    icon.left_top() + vec2(x, 2.0),
-                                ],
-                                stroke,
-                            );
-                        }
                         button
                     })
                     .inner
