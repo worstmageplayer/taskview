@@ -89,7 +89,6 @@ pub(super) struct Form {
     pub(super) count: u32,
     pub(super) after_weeks: bool,
     pub(super) until: String,
-    pub(super) finance_enabled: bool,
     pub(super) finance_kind: FlowKind,
     pub(super) finance_amount: String,
     pub(super) finance_category: String,
@@ -118,7 +117,6 @@ impl Form {
             count: 5,
             after_weeks: false,
             until: today.to_string(),
-            finance_enabled: false,
             finance_kind: FlowKind::Expense,
             finance_amount: String::new(),
             finance_category: String::new(),
@@ -427,7 +425,7 @@ impl Form {
         let rule = (self.repeat && allow_rule)
             .then(|| self.repeat_rule())
             .transpose()?;
-        let finance = if self.finance_enabled {
+        let finance = if !self.finance_amount.trim().is_empty() {
             let cents = parse_amount_cents(&self.finance_amount)?;
             let category = self.finance_category.trim();
             Some(FinanceEntry {
@@ -472,6 +470,7 @@ pub(super) struct Editor {
     pub(super) until_input: components::DateInput,
     pub(super) repeat_panel_open: bool,
     pub(super) schedule_draft: Option<Form>,
+    pub(super) finance_expanded: bool,
 }
 
 impl Editor {
@@ -484,7 +483,6 @@ impl Editor {
         if due.is_none() {
             form.choose_date(DateChoice::Today, today);
         }
-        form.finance_enabled = expand_finance;
         let due_input = components::DateInput::from_text(&form.due, today);
         let until_input = components::DateInput::from_text(&form.until, today);
         Self {
@@ -501,6 +499,7 @@ impl Editor {
             until_input,
             repeat_panel_open: false,
             schedule_draft: None,
+            finance_expanded: expand_finance,
         }
     }
 
@@ -513,7 +512,6 @@ impl Editor {
         e.form.notes = task.notes.clone();
         e.form.priority = task.priority;
         if let Some(finance) = &task.finance {
-            e.form.finance_enabled = true;
             e.form.finance_kind = finance.kind;
             e.form.finance_amount = format_amount_input(finance.cents);
             e.form.finance_category = finance.category.clone().unwrap_or_default();
@@ -536,6 +534,8 @@ impl Editor {
             baseline.set_rule(series_rule);
         }
         let allow_rule = self.series_rule.is_none() || self.future;
+        let has_amount = !self.form.finance_amount.trim().is_empty();
+        let baseline_has_amount = !baseline.finance_amount.trim().is_empty();
         let common_same = self.form.date_choice == baseline.date_choice
             && (self.form.date_choice != DateChoice::Offset
                 || self.form.in_days == baseline.in_days)
@@ -543,8 +543,8 @@ impl Editor {
             && self.form.notes == baseline.notes
             && self.form.due == baseline.due
             && self.form.priority == baseline.priority
-            && self.form.finance_enabled == baseline.finance_enabled
-            && (!self.form.finance_enabled
+            && has_amount == baseline_has_amount
+            && (!has_amount
                 || (self.form.finance_kind == baseline.finance_kind
                     && self.form.finance_amount == baseline.finance_amount
                     && self.form.finance_category == baseline.finance_category));
@@ -676,57 +676,48 @@ impl Editor {
     }
 
     fn finance_controls(&mut self, ui: &mut Ui, categories: &[String]) {
-        if !self.form.finance_enabled {
-            return;
-        }
+        let label = components::field_label(ui, "Amount");
         ui.horizontal(|ui| {
-            components::field_label(ui, "Amount");
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if components::action(ui, "Remove Amount", components::ButtonKind::Secondary)
-                    .clicked()
-                {
-                    self.form.finance_enabled = false;
-                    self.form.finance_amount.clear();
-                    self.form.finance_category.clear();
-                }
-            });
-        });
-        if !self.form.finance_enabled {
-            return;
-        }
-        ui.horizontal(|ui| {
-            if components::selectable_with_icon(
+            let kind_width = components::icon_button_width(
                 ui,
-                self.form.finance_kind == FlowKind::Expense,
-                components::Icon::Minus,
-                RED,
-                "Expense",
+                &["Expense", "Income"],
+                components::ButtonKind::Secondary,
+            );
+            let (kind_icon, kind_color, kind_label) = match self.form.finance_kind {
+                FlowKind::Expense => (components::Icon::Minus, RED, "Expense"),
+                FlowKind::Income => (components::Icon::Plus, FINANCE_POSITIVE, "Income"),
+            };
+            if components::action_with_icon_colored(
+                ui,
+                kind_icon,
+                kind_color,
+                kind_label,
+                kind_color,
+                components::ButtonKind::Secondary,
+                kind_width,
             )
             .clicked()
             {
-                self.form.finance_kind = FlowKind::Expense;
-            }
-            if components::selectable_with_icon(
-                ui,
-                self.form.finance_kind == FlowKind::Income,
-                components::Icon::Plus,
-                FINANCE_POSITIVE,
-                "Income",
-            )
-            .clicked()
-            {
-                self.form.finance_kind = FlowKind::Income;
+                self.form.finance_kind = match self.form.finance_kind {
+                    FlowKind::Expense => FlowKind::Income,
+                    FlowKind::Income => FlowKind::Expense,
+                };
             }
             ui.add_space(6.0);
             ui.label(strong_text("$", 14.0).color(MUTED));
-            let resp = ui.add(
-                TextEdit::singleline(&mut self.form.finance_amount)
-                    .hint_text("0.00")
-                    .desired_width(120.0)
-                    .margin(vec2(12.0, 11.0)),
-            );
+            let resp = ui
+                .add(
+                    TextEdit::singleline(&mut self.form.finance_amount)
+                        .hint_text("Optional")
+                        .desired_width(120.0)
+                        .margin(vec2(12.0, 11.0)),
+                )
+                .labelled_by(label.id);
             components::focus_radius(ui.ctx(), resp.id, CONTROL_RADIUS);
         });
+        if !self.finance_expanded && self.form.finance_amount.trim().is_empty() {
+            return;
+        }
         components::text_field(
             ui,
             "Category",
@@ -790,23 +781,7 @@ impl Editor {
             self.repeat_panel_open = false;
         }
         let overdue = parse_date(&self.form.due).is_ok_and(|date| date < today);
-        ui.horizontal(|ui| {
-            components::priority_field(ui, &mut self.form.priority, overdue);
-            if !self.form.finance_enabled {
-                ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
-                    if components::action_with_icon(
-                        ui,
-                        components::Icon::Plus,
-                        "Add Amount",
-                        components::ButtonKind::Secondary,
-                    )
-                    .clicked()
-                    {
-                        self.form.finance_enabled = true;
-                    }
-                });
-            }
-        });
+        components::priority_field(ui, &mut self.form.priority, overdue);
         self.finance_controls(ui, categories);
         components::text_field(
             ui,

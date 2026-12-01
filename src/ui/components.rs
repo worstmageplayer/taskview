@@ -828,29 +828,64 @@ fn button_surface_with_radius(
     response
 }
 
+pub(super) fn icon_button_width(ui: &Ui, labels: &[&str], kind: ButtonKind) -> f32 {
+    let font = match kind {
+        ButtonKind::Primary => strong_font(15.0),
+        _ => FontId::proportional(14.0),
+    };
+    let icon_gap = 7.0;
+    let icon_w = 12.0;
+    let h_pad = 12.0;
+    labels
+        .iter()
+        .map(|label| {
+            let galley = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), INK);
+            (h_pad * 2.0 + icon_w + icon_gap + galley.size().x).max(36.0)
+        })
+        .fold(36.0_f32, f32::max)
+}
+
 pub(super) fn action_with_icon(
     ui: &mut Ui,
     icon: Icon,
     label: &str,
     kind: ButtonKind,
 ) -> Response {
-    let (text, weight, icon_color) = match kind {
-        ButtonKind::Primary => (strong_text(label, 15.0), IconWeight::Semibold, ON_ACCENT),
-        _ => (RichText::new(label), IconWeight::Regular, INK),
+    let (icon_color, label_color) = match kind {
+        ButtonKind::Primary => (ON_ACCENT, ON_ACCENT),
+        ButtonKind::Danger => (INK, RED),
+        ButtonKind::Secondary | ButtonKind::Quiet => (INK, INK),
+    };
+    action_with_icon_colored(ui, icon, icon_color, label, label_color, kind, 0.0)
+}
+
+pub(super) fn action_with_icon_colored(
+    ui: &mut Ui,
+    icon: Icon,
+    icon_color: Color32,
+    label: &str,
+    label_color: Color32,
+    kind: ButtonKind,
+    min_width: f32,
+) -> Response {
+    let (weight, font) = match kind {
+        ButtonKind::Primary => (IconWeight::Semibold, strong_font(15.0)),
+        _ => (IconWeight::Regular, FontId::proportional(14.0)),
     };
     let icon_color = if ui.is_enabled() { icon_color } else { MUTED };
+    let label_color = if ui.is_enabled() { label_color } else { MUTED };
     let response = action_style(ui, kind, |ui| {
         let galley = ui
             .painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(match kind {
-                ButtonKind::Primary => 15.0,
-                _ => 14.0,
-            }), icon_color);
-        let _ = text;
+            .layout_no_wrap(label.to_owned(), font, label_color);
         let icon_gap = 7.0;
         let icon_w = 12.0;
         let h_pad = 12.0;
-        let total_w = (h_pad * 2.0 + icon_w + icon_gap + galley.size().x).max(36.0);
+        let total_w = (h_pad * 2.0 + icon_w + icon_gap + galley.size().x)
+            .max(36.0)
+            .max(min_width);
         let response = ui.add(
             Button::new("")
                 .min_size(vec2(total_w, ACTION_HEIGHT))
@@ -869,79 +904,10 @@ pub(super) fn action_with_icon(
                 weight,
                 icon_color,
             );
-            let text_color = match kind {
-                ButtonKind::Primary if ui.is_enabled() => ON_ACCENT,
-                ButtonKind::Danger if ui.is_enabled() => RED,
-                _ if ui.is_enabled() => INK,
-                _ => MUTED,
-            };
-            let font = match kind {
-                ButtonKind::Primary => strong_font(15.0),
-                _ => FontId::proportional(14.0),
-            };
-            let text_galley = ui.painter().layout_no_wrap(label.to_owned(), font, text_color);
-            ui.painter().galley(
-                pos2(
-                    start_x + icon_w + icon_gap,
-                    cy - text_galley.size().y * 0.5,
-                ),
-                text_galley,
-                text_color,
-            );
-        }
-        if ui.is_enabled() {
-            response.on_hover_cursor(CursorIcon::PointingHand)
-        } else {
-            response
-        }
-    });
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
-    response
-}
-
-pub(super) fn selectable_with_icon(
-    ui: &mut Ui,
-    selected: bool,
-    icon: Icon,
-    icon_color: Color32,
-    label: &str,
-) -> Response {
-    let fills = if selected {
-        [SELECTION, SELECTION, PRESSED]
-    } else {
-        [Color32::TRANSPARENT, HOVER, PRESSED]
-    };
-    let response = button_surface(ui, fills, |ui| {
-        let text_color = if ui.is_enabled() { INK } else { MUTED };
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label.to_owned(), FontId::proportional(14.0), text_color);
-        let icon_w = 10.0;
-        let icon_gap = 6.0;
-        let h_pad = 10.0;
-        let total_w = h_pad * 2.0 + icon_w + icon_gap + galley.size().x;
-        let response = ui.add(
-            Button::new("")
-                .selected(selected)
-                .min_size(vec2(total_w, 28.0))
-                .fill(Color32::TRANSPARENT),
-        );
-        if ui.is_rect_visible(response.rect) {
-            let content_w = icon_w + icon_gap + galley.size().x;
-            let start_x = response.rect.center().x - content_w * 0.5;
-            let cy = response.rect.center().y;
-            icons::paint_scaled(
-                ui.painter(),
-                icon,
-                pos2(start_x + icon_w * 0.5, cy),
-                0.85,
-                IconWeight::Regular,
-                if ui.is_enabled() { icon_color } else { MUTED },
-            );
             ui.painter().galley(
                 pos2(start_x + icon_w + icon_gap, cy - galley.size().y * 0.5),
                 galley,
-                text_color,
+                label_color,
             );
         }
         if ui.is_enabled() {

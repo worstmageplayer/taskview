@@ -3553,7 +3553,6 @@ fn production_editor_sizes_to_visible_fields_and_keeps_delete_scope_compact() {
         editor_frame(&mut editor, &ctx, vec![]);
     }
     let (output, _, _) = editor_frame(&mut editor, &ctx, vec![]);
-    let outer = dialog_surface(&output, label_center(&output, "New Task"));
     let save = label_center(&output, "Add Task");
     assert!(find_label_center(&output, "A title is required to save.").is_none());
     assert!(label_center(&output, "Title").y - label_center(&output, "New Task").y > 25.0);
@@ -3631,15 +3630,34 @@ fn production_editor_sizes_to_visible_fields_and_keeps_delete_scope_compact() {
     assert!(!editor.form.repeat && !editor.repeat_panel_open);
     assert!(find_label_center(&output, "Done").is_none());
     assert!(find_label_center(&output, "Every Week").is_none());
+    let tall_frame = |editor: &mut Editor| -> FullOutput {
+        let mut close = false;
+        let mut command = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                ..Default::default()
+            },
+            |_ui| editor.show(&ctx, today, &[], false, &mut close, &mut command),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    for _ in 0..3 {
+        tall_frame(&mut editor);
+    }
+    let tall_out = tall_frame(&mut editor);
+    let tall_outer = dialog_surface(&tall_out, label_center(&tall_out, "New Task"));
+    let tall_save = label_center(&tall_out, "Add Task");
     editor.form.notes = "Task notes\n".repeat(12);
     for _ in 0..3 {
-        editor_frame(&mut editor, &ctx, vec![]);
+        tall_frame(&mut editor);
     }
-    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+    let output = tall_frame(&mut editor);
     let expanded = dialog_surface(&output, label_center(&output, "New Task"));
-    assert!(expanded.height() > outer.height());
+    assert!(expanded.height() > tall_outer.height());
     let expanded_save = label_center(&output, "Add Task");
-    assert!((expanded.bottom() - expanded_save.y - (outer.bottom() - save.y)).abs() < 1.0);
+    assert!((expanded.bottom() - expanded_save.y - (tall_outer.bottom() - tall_save.y)).abs() < 1.0);
     editor.id = Some(1);
     editor.delete = true;
     for _ in 0..3 {
@@ -6488,9 +6506,176 @@ fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
         Some(500_000)
     );
 
-    // New Task from Finance opens editor with finance section expanded
+    // New Task from Finance opens editor with category section expanded
     app.act(Action::New(None));
     let editor = app.editor.as_ref().expect("editor should open");
-    assert!(editor.form.finance_enabled);
+    assert!(editor.finance_expanded);
     assert!(!editor.changed());
+}
+
+fn has_label(output: &FullOutput, label: &str) -> bool {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some(label) || node.value() == Some(label))
+}
+
+fn row_text_input_rect(output: &FullOutput, row_center_y: f32) -> Rect {
+    output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .filter(|node| node.role() == Role::TextInput)
+        .filter_map(|node| node.bounds())
+        .map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)))
+        .find(|rect| (rect.center().y - row_center_y).abs() < 4.0)
+        .expect("missing TextInput on row")
+}
+
+#[test]
+fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_category() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    style(&ctx);
+    ctx.global_style_mut(|s| s.animation_time = 0.0);
+    let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+
+    let run = |editor: &mut Editor, events: Vec<Event>| -> (FullOutput, bool, Option<Command>) {
+        let mut close = false;
+        let mut command = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 900.0))),
+                events,
+                ..Default::default()
+            },
+            |_ui| {
+                editor.show(&ctx, today, &[], false, &mut close, &mut command);
+            },
+        );
+        out.textures_delta.clear();
+        (out, close, command)
+    };
+    let click = |editor: &mut Editor, pos: Pos2| {
+        run(editor, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            run(
+                editor,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    };
+
+    // 1. New Task editor: Amount row visible below Priority, Category hidden while empty
+    let mut editor = Editor::new(Some(today), today);
+    editor.form.title = "Groceries".into();
+    editor.focus = false;
+    for _ in 0..3 {
+        run(&mut editor, vec![]);
+    }
+    let (output, _, _) = run(&mut editor, vec![]);
+
+    assert!(!has_label(&output, "Add Amount"));
+    assert!(!has_label(&output, "Remove Amount"));
+    assert!(!has_label(&output, "Category"));
+
+    let priority_dec = control_rect(&output, "Decrease Priority");
+    let priority_left = priority_dec.right() - 100.0;
+    let expense_rect = control_rect(&output, "Expense");
+    assert!(expense_rect.top() > priority_dec.bottom());
+    assert!((expense_rect.left() - priority_left).abs() < 1.0);
+    assert!((expense_rect.height() - components::ACTION_HEIGHT).abs() < 0.1);
+    let amount_rect_before = row_text_input_rect(&output, expense_rect.center().y);
+
+    // Toggling Expense <-> Income keeps button and $ input geometry identical
+    click(&mut editor, expense_rect.center());
+    assert_eq!(editor.form.finance_kind, FlowKind::Income);
+    let (output, _, _) = run(&mut editor, vec![]);
+    let income_rect = control_rect(&output, "Income");
+    assert_eq!(income_rect, expense_rect);
+    let amount_rect_after = row_text_input_rect(&output, income_rect.center().y);
+    assert_eq!(amount_rect_after, amount_rect_before);
+
+    // Saving while amount is empty produces finance == None
+    assert!(editor.form.draft(true).unwrap().finance.is_none());
+    let (_, _, command) = run(&mut editor, vec![key(Key::Enter, Modifiers::CTRL)]);
+    match command {
+        Some(Command::Add(draft)) => assert!(draft.finance.is_none()),
+        _ => panic!("expected Command::Add"),
+    }
+
+    // Typing an amount reveals Category and saves a FinanceEntry
+    editor.form.finance_amount = "42.50".into();
+    editor.form.finance_category = "Food".into();
+    let (output, _, _) = run(&mut editor, vec![]);
+    assert!(has_label(&output, "Category"));
+    let draft = editor.form.draft(true).unwrap();
+    let finance = draft.finance.expect("expected finance entry");
+    assert_eq!(finance.kind, FlowKind::Income);
+    assert_eq!(finance.cents, 4250);
+    assert_eq!(finance.category.as_deref(), Some("Food"));
+
+    // Clearing the amount hides Category again and omits finance on save
+    editor.form.finance_amount.clear();
+    let (output, _, _) = run(&mut editor, vec![]);
+    assert!(!has_label(&output, "Category"));
+    assert!(editor.form.draft(true).unwrap().finance.is_none());
+
+    // 2. Edit Task editor for a priced task
+    let mut store = Store::default();
+    let id = store
+        .add(&Draft {
+            title: "Dinner".into(),
+            notes: String::new(),
+            due: Some(today),
+            priority: 2,
+            rule: None,
+            finance: Some(FinanceEntry {
+                kind: FlowKind::Expense,
+                cents: 1250,
+                category: Some("Dining".into()),
+            }),
+        })
+        .unwrap();
+    let mut edit = Editor::edit(id, &store, today);
+    edit.focus = false;
+    for _ in 0..3 {
+        run(&mut edit, vec![]);
+    }
+    let (output, _, _) = run(&mut edit, vec![]);
+
+    assert!(has_label(&output, "Category"));
+    assert!(!edit.changed());
+    let edit_expense_rect = control_rect(&output, "Expense");
+    let edit_amount_before = row_text_input_rect(&output, edit_expense_rect.center().y);
+    click(&mut edit, edit_expense_rect.center());
+    assert_eq!(edit.form.finance_kind, FlowKind::Income);
+    assert!(edit.changed());
+    let (output, _, _) = run(&mut edit, vec![]);
+    let edit_income_rect = control_rect(&output, "Income");
+    assert_eq!(edit_income_rect, edit_expense_rect);
+    assert_eq!(
+        row_text_input_rect(&output, edit_income_rect.center().y),
+        edit_amount_before
+    );
+
+    // Clearing the amount marks the editor changed, hides Category, and removes finance on save
+    edit.form.finance_amount.clear();
+    assert!(edit.changed());
+    let (output, _, _) = run(&mut edit, vec![]);
+    assert!(!has_label(&output, "Category"));
+    assert!(edit.form.draft(true).unwrap().finance.is_none());
 }
