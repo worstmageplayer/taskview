@@ -1,4 +1,3 @@
-//! Shared controls and layout rules for the application and component gallery.
 use super::{RepeatUnit, motion, theme::*};
 use eframe::egui::*;
 use std::sync::Arc;
@@ -14,7 +13,6 @@ pub(super) use task_card::{
     task_height_in_ctx,
 };
 
-// Shared container rules; compact menus and control internals have their own insets.
 pub(super) const CONTAINER_PADDING: i8 = 24;
 pub(super) const ACTION_HEIGHT: f32 = 38.0;
 pub(super) const DIALOG_ACTION_GAP: f32 = 16.0;
@@ -77,8 +75,7 @@ pub(super) fn balanced_text(ui: &Ui, mut job: text::LayoutJob) -> Arc<Galley> {
             return trim_wrapped_leading_whitespace(fonts, original);
         }
         let mut narrowest = widest * 0.5;
-        // Keep the original line count and hard breaks. Bound the extra layout
-        // work and let egui cache the candidate jobs alongside the natural wrap.
+
         for _ in 0..4 {
             let middle = (narrowest + widest) * 0.5;
             job.wrap.max_width = middle;
@@ -236,7 +233,7 @@ pub(super) fn scroll_dialog_body(
     let heading_height = ui.next_widget_position().y - ui.min_rect().top();
     let body_limit =
         max_height - 2.0 * padding - heading_height - ACTION_HEIGHT - DIALOG_ACTION_GAP;
-    // Give the form its own bounds so sizing it cannot reset the heading's cursor.
+
     let bounds = Rect::from_min_size(
         ui.next_widget_position(),
         vec2(ui.available_width(), body_limit.max(1.0)),
@@ -456,7 +453,11 @@ fn stepper_arrow(
         let center = rect.center();
         icons::paint_scaled(
             ui.painter(),
-            if up { Icon::ChevronUp } else { Icon::ChevronDown },
+            if up {
+                Icon::ChevronUp
+            } else {
+                Icon::ChevronDown
+            },
             center,
             0.85,
             IconWeight::Regular,
@@ -518,8 +519,7 @@ fn digits_only(ui: &Ui, id: Id) {
     if !ui.memory(|memory| memory.has_focus(id)) {
         return;
     }
-    // Filter before TextEdit processes replacements so rejected input leaves
-    // the value and its selection intact.
+
     ui.input_mut(|input| {
         input.events.retain(|event| match event {
             Event::Text(text)
@@ -546,7 +546,7 @@ fn keep_popup_above_modal(ui: &Ui, popup_id: Id) {
     if ui.layer_id().order != popup_layer.order {
         return;
     }
-    // A pointer press can raise the modal (or Repeat popup) while a popup is still open.
+
     let mut root = ui.layer_id();
     let mut nested = false;
     while let Some(parent) = ui.ctx().memory(|mem| mem.areas().parent_layer(root)) {
@@ -604,7 +604,7 @@ pub(super) fn repeat_panel(
     let panel_width = viewport.width().min(REPEAT_PANEL_WIDTH);
     let below = viewport.bottom() - button.rect.bottom() - PICKER_GAP;
     let above = button.rect.top() - viewport.top() - PICKER_GAP;
-    // Use the room needed by a typical schedule so changing its fields doesn't flip the popup.
+
     let (align, room) = if below >= 320.0 || below >= above {
         (RectAlign::BOTTOM_START, below)
     } else {
@@ -621,7 +621,6 @@ pub(super) fn repeat_panel(
         .frame(Frame::NONE);
     let previous_size = popup.get_expected_size();
     if let Some(popup) = popup.show(|ui| {
-        // Paint the frame and its controls together at full opacity.
         ui.set_opacity(1.0);
         let frame = picker_frame(ui)
             .fill(BASE)
@@ -671,7 +670,6 @@ pub(super) fn repeat_panel(
         } else if align == RectAlign::TOP_START
             && previous_size.is_some_and(|size| (size.y - popup.response.rect.height()).abs() > 1.0)
         {
-            // An above-button popup is positioned using its previous height.
             ui.ctx()
                 .request_discard("Reposition the resized Repeat popup before painting");
         }
@@ -847,12 +845,7 @@ pub(super) fn icon_button_width(ui: &Ui, labels: &[&str], kind: ButtonKind) -> f
         .fold(36.0_f32, f32::max)
 }
 
-pub(super) fn action_with_icon(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    kind: ButtonKind,
-) -> Response {
+pub(super) fn action_with_icon(ui: &mut Ui, icon: Icon, label: &str, kind: ButtonKind) -> Response {
     let (icon_color, label_color) = match kind {
         ButtonKind::Primary => (ON_ACCENT, ON_ACCENT),
         ButtonKind::Danger => (INK, RED),
@@ -990,8 +983,6 @@ pub(super) fn selection_button<'a>(selected: bool, text: impl IntoAtoms<'a>) -> 
 }
 
 pub(super) fn configure(ctx: &Context) {
-    // Geometry tests inspect the source rectangles. The corner painter has its
-    // own output test and also runs in software-rendered previews.
     #[cfg(not(test))]
     ctx.add_plugin(super::theme::ContinuousCorners);
     super::theme::install_fonts(ctx);
@@ -1029,6 +1020,84 @@ pub(super) enum TextField<'a> {
     Multiline { rows: usize },
 }
 
+pub(super) fn inline_text_input(
+    ui: &mut Ui,
+    text: &mut String,
+    field: TextField<'_>,
+    desired_width: f32,
+) -> Response {
+    inline_text_input_inner(ui, None, None, text, field, desired_width)
+}
+
+pub(super) fn inline_text_input_with_prefix_and_id(
+    ui: &mut Ui,
+    id: Id,
+    prefix: &str,
+    text: &mut String,
+    field: TextField<'_>,
+    desired_width: f32,
+) -> Response {
+    inline_text_input_inner(ui, Some(id), Some(prefix), text, field, desired_width)
+}
+
+fn inline_text_input_inner(
+    ui: &mut Ui,
+    id: Option<Id>,
+    prefix: Option<&str>,
+    text: &mut String,
+    field: TextField<'_>,
+    desired_width: f32,
+) -> Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().selection.stroke = Stroke::NONE;
+        let prefix_galley = prefix.map(|prefix| {
+            ui.painter()
+                .layout_no_wrap(prefix.to_owned(), strong_font(14.0), MUTED)
+        });
+        let left_margin = match &prefix_galley {
+            Some(galley) => (12.0 + galley.size().x + 4.0).ceil().min(i8::MAX as f32) as i8,
+            None => 12,
+        };
+        let mut input = match field {
+            TextField::SingleLine { hint } => TextEdit::singleline(text).hint_text(hint),
+            TextField::Multiline { rows } => TextEdit::multiline(text).desired_rows(rows),
+        };
+        if let Some(id) = id {
+            input = input.id(id);
+        }
+        let response = ui.add(input.desired_width(desired_width).margin(Margin {
+            left: left_margin,
+            right: 12,
+            top: 11,
+            bottom: 11,
+        }));
+        focus_radius(ui.ctx(), response.id, CONTROL_RADIUS);
+        if ui.is_rect_visible(response.rect) {
+            if let Some(galley) = prefix_galley {
+                let prefix_pos = pos2(
+                    response.rect.left() + 12.0,
+                    response.rect.center().y - galley.size().y * 0.5,
+                );
+                ui.painter().galley(prefix_pos, galley, MUTED);
+            }
+            let stroke = if response.has_focus() {
+                Stroke::new(1.5, FOCUS)
+            } else if response.hovered() {
+                Stroke::new(1.0, MUTED)
+            } else {
+                Stroke::new(1.0, FIELD_STROKE)
+            };
+            ui.painter()
+                .rect_stroke(response.rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+        }
+        response
+    })
+    .inner
+}
+
 pub(super) fn text_field(
     ui: &mut Ui,
     label: &str,
@@ -1036,31 +1105,7 @@ pub(super) fn text_field(
     field: TextField<'_>,
 ) -> Response {
     let label = field_label(ui, label);
-    let response = ui
-        .scope(|ui| {
-            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-            ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
-            ui.visuals_mut().selection.stroke = Stroke::NONE;
-            let input = match field {
-                TextField::SingleLine { hint } => TextEdit::singleline(text).hint_text(hint),
-                TextField::Multiline { rows } => TextEdit::multiline(text).desired_rows(rows),
-            };
-            let response = ui.add(input.desired_width(f32::INFINITY).margin(vec2(12.0, 11.0)));
-            if ui.is_rect_visible(response.rect) {
-                let stroke = if response.has_focus() {
-                    Stroke::new(1.5, FOCUS)
-                } else if response.hovered() {
-                    Stroke::new(1.0, MUTED)
-                } else {
-                    Stroke::new(1.0, FIELD_STROKE)
-                };
-                ui.painter()
-                    .rect_stroke(response.rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
-            }
-            response
-        })
-        .inner;
-    response.labelled_by(label.id)
+    inline_text_input(ui, text, field, f32::INFINITY).labelled_by(label.id)
 }
 
 pub(super) fn menu(
@@ -1107,7 +1152,6 @@ fn menu_with_width(
     options: &[&str],
     width: f32,
 ) -> InnerResponse<Option<Vec<Response>>> {
-    // Use egui's menu popup directly: ComboBox fixes its popup gap at zero.
     ui.push_id(id, |ui| {
         let popup_id = ui.make_persistent_id("options");
         let highlight_id = popup_id.with("keyboard_highlight");
@@ -1249,7 +1293,6 @@ fn menu_with_width(
     .inner
 }
 
-// Let each surface retain its own base color without overriding state feedback.
 pub(super) fn surface(
     ui: &mut Ui,
     fill: Color32,
@@ -1274,8 +1317,6 @@ fn surface_with_radius(
     button_surface_with_radius(ui, fills, radius, render)
 }
 
-/// Paint soft top/bottom edge fades over a scroll viewport when content
-/// overflows past an edge without a hard chrome boundary.
 pub(super) fn paint_scroll_edge_fades(
     painter: &Painter,
     viewport: Rect,
@@ -1321,8 +1362,6 @@ fn paint_vertical_fade(painter: &Painter, rect: Rect, top: Color32, bottom: Colo
     painter.add(Shape::mesh(mesh));
 }
 
-/// Paint a single moving selection surface behind fixed native button targets.
-/// Progress is supplied by the caller's animation clock; this control owns no timer.
 pub(super) fn animated_selection(
     ui: &mut Ui,
     labels: &[&str],
@@ -1375,9 +1414,6 @@ pub(super) fn focus_radius(ctx: &Context, id: Id, radius: u8) {
     focus_corner_radius(ctx, id, CornerRadius::same(radius));
 }
 
-// Paint after widgets so explicit button fills cannot hide keyboard focus.
-// Clipping to interact_rect also prevents an offscreen control's ring spilling
-// outside its scroll viewport. This paint does not alter layout or hit testing.
 pub(super) fn paint_focus(ctx: &Context) {
     if let Some(response) = ctx
         .memory(|memory| memory.focused())
@@ -1438,9 +1474,18 @@ pub(super) fn date_caption(
     date: crate::model::Date,
     relative_to: Option<crate::model::Date>,
 ) {
+    date_caption_with_overdue(ui, date, relative_to, true);
+}
+
+pub(super) fn date_caption_with_overdue(
+    ui: &mut Ui,
+    date: crate::model::Date,
+    relative_to: Option<crate::model::Date>,
+    overdue_past: bool,
+) {
     let text = relative_to.map_or_else(
         || date.format("%A, %-d %B %Y").to_string(),
-        |today| crate::model::date_label(date, today, true),
+        |today| crate::model::date_label_with_overdue(date, today, true, overdue_past),
     );
     ui.label(RichText::new(text).color(MUTED));
 }
@@ -1552,7 +1597,6 @@ mod animation_tests {
         let mut output = ctx.run_ui(RawInput::default(), |ui| {
             let font = FontId::proportional(15.0);
 
-            // Multi-space wrap: second line would otherwise begin with spaces.
             let mut multi_space =
                 text::LayoutJob::simple("aaaaaaa  bb".into(), font.clone(), INK, 60.0);
             assert!((20..120).any(|width| {
@@ -1564,7 +1608,6 @@ mod animation_tests {
             assert_eq!(trimmed.rows.len(), 2);
             assert_eq!(trimmed.rows[1].text(), "bb");
 
-            // Single-space wrap where the space overflows onto the second line.
             let mut single_space = text::LayoutJob::simple("aaaaaaa bb".into(), font, INK, 60.0);
             assert!((20..120).any(|width| {
                 single_space.wrap.max_width = width as f32;
@@ -1644,7 +1687,6 @@ mod animation_tests {
             output.shapes
         };
 
-        // Initial layout pass so focus traversal order is populated.
         render(vec![]);
 
         let expected_radii = [
@@ -1693,5 +1735,74 @@ mod animation_tests {
                 .expect("focused stepper sub-control should paint a focus ring");
             assert_eq!(focus_ring, expected);
         }
+    }
+
+    #[test]
+    fn bordered_inputs_and_buttons_keep_identical_height_across_states() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut amount = String::new();
+        let mut selected = false;
+        let mut time = 0.0;
+
+        let mut render = |events: Vec<Event>, selected_flag: bool| {
+            time += 0.1;
+            let mut input_rect = Rect::NOTHING;
+            let mut button_rect = Rect::NOTHING;
+            let mut chip_rect = Rect::NOTHING;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input_rect = inline_text_input(
+                        ui,
+                        &mut amount,
+                        TextField::SingleLine { hint: "Required" },
+                        120.0,
+                    )
+                    .rect;
+                    button_rect = action(ui, "Expense", ButtonKind::Secondary).rect;
+                    chip_rect = selectable(ui, selected_flag, "Transaction").rect;
+                },
+            );
+            out.textures_delta.clear();
+            (input_rect, button_rect, chip_rect)
+        };
+
+        let (rest_input, rest_btn, rest_chip) = render(vec![], selected);
+
+        let (hover_input, _, _) = render(vec![Event::PointerMoved(rest_input.center())], selected);
+        assert_eq!(rest_input.height(), hover_input.height());
+
+        let _ = render(
+            vec![
+                Event::PointerButton {
+                    pos: rest_input.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: rest_input.center(),
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            selected,
+        );
+        let (focus_input, _, _) = render(vec![], selected);
+        assert_eq!(rest_input.height(), focus_input.height());
+
+        let (_, hover_btn, _) = render(vec![Event::PointerMoved(rest_btn.center())], selected);
+        assert_eq!(rest_btn.height(), hover_btn.height());
+
+        selected = true;
+        let (_, _, sel_chip) = render(vec![Event::PointerMoved(rest_chip.center())], selected);
+        assert_eq!(rest_chip.height(), sel_chip.height());
     }
 }

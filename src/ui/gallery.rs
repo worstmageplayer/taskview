@@ -1,4 +1,3 @@
-//! Interactive inventory of the controls and surfaces used by taskview.
 use super::{components::*, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -909,58 +908,62 @@ impl Gallery {
     }
 
     fn icons(&self, ui: &mut Ui) {
-        group(ui, "Vector Icon Inventory (Style A · Soft Rounded-Stroke)", |ui| {
-            caption(
-                ui,
-                "Every icon uses typography-matched stroke weights: Caption (1.2 px), Regular (1.4 px), Semibold (1.8 px).",
-            );
-            ui.add_space(10.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                for icon in Icon::ALL {
-                    let (weight, color) = match icon {
-                        Icon::Repeat => (IconWeight::Caption, MUTED),
-                        Icon::ChevronLeft | Icon::ChevronRight => (IconWeight::Semibold, INK),
-                        Icon::Plus => (IconWeight::Semibold, ACCENT),
-                        Icon::OverdueAlert => (IconWeight::Semibold, RED),
-                        Icon::Minus => (IconWeight::Regular, RED),
-                        _ => (IconWeight::Regular, INK),
-                    };
-                    Frame::new()
-                        .fill(PAPER)
-                        .stroke(Stroke::new(1.0, LINE))
-                        .corner_radius(CornerRadius::same(CONTROL_RADIUS))
-                        .inner_margin(Margin::symmetric(12, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(126.0);
-                            ui.vertical_centered(|ui| {
-                                let (rect_2x, _) =
-                                    ui.allocate_exact_size(vec2(36.0, 28.0), Sense::hover());
-                                icons::paint_scaled(
-                                    ui.painter(),
-                                    icon,
-                                    rect_2x.center(),
-                                    2.0,
-                                    weight,
-                                    color,
-                                );
-                                ui.add_space(4.0);
-                                let (rect_1x, _) =
-                                    ui.allocate_exact_size(vec2(24.0, 18.0), Sense::hover());
-                                icons::paint(
-                                    ui.painter(),
-                                    icon,
-                                    rect_1x.center(),
-                                    weight,
-                                    color,
-                                );
-                                ui.add_space(4.0);
-                                ui.label(strong_text(icon.name(), 12.0).color(INK));
+        group(
+            ui,
+            "Vector Icon Inventory (Style A · Soft Rounded-Stroke)",
+            |ui| {
+                caption(
+                    ui,
+                    "Every icon uses typography-matched stroke weights: Caption (1.2 px), Regular (1.4 px), Semibold (1.8 px).",
+                );
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                    for icon in Icon::ALL {
+                        let (weight, color) = match icon {
+                            Icon::Repeat => (IconWeight::Caption, MUTED),
+                            Icon::ChevronLeft | Icon::ChevronRight => (IconWeight::Semibold, INK),
+                            Icon::Plus => (IconWeight::Semibold, ACCENT),
+                            Icon::OverdueAlert => (IconWeight::Semibold, RED),
+                            Icon::Minus => (IconWeight::Regular, RED),
+                            _ => (IconWeight::Regular, INK),
+                        };
+                        Frame::new()
+                            .fill(PAPER)
+                            .stroke(Stroke::new(1.0, LINE))
+                            .corner_radius(CornerRadius::same(CONTROL_RADIUS))
+                            .inner_margin(Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(126.0);
+                                ui.vertical_centered(|ui| {
+                                    let (rect_2x, _) =
+                                        ui.allocate_exact_size(vec2(36.0, 28.0), Sense::hover());
+                                    icons::paint_scaled(
+                                        ui.painter(),
+                                        icon,
+                                        rect_2x.center(),
+                                        2.0,
+                                        weight,
+                                        color,
+                                    );
+                                    ui.add_space(4.0);
+                                    let (rect_1x, _) =
+                                        ui.allocate_exact_size(vec2(24.0, 18.0), Sense::hover());
+                                    icons::paint(
+                                        ui.painter(),
+                                        icon,
+                                        rect_1x.center(),
+                                        weight,
+                                        color,
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(strong_text(icon.name(), 12.0).color(INK));
+                                });
                             });
-                        });
-                }
-            });
-        });
+                    }
+                });
+            },
+        );
     }
 
     fn sample_task_action(&mut self, command: impl FnOnce(&Task) -> Command) {

@@ -1,7 +1,6 @@
-//! One date value, edited by segments or a calendar popup.
 use super::{
-    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, INK, LINE,
-    MUTED, ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only,
+    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, INK, LINE, MUTED,
+    ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only, focus_radius,
     period_action, picker_frame, strong_text, surface,
 };
 use crate::ui::motion;
@@ -97,6 +96,16 @@ impl DateInput {
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, id: &str, today: NaiveDate) {
+        self.show_with_overdue(ui, id, today, true);
+    }
+
+    pub(crate) fn show_with_overdue(
+        &mut self,
+        ui: &mut Ui,
+        id: &str,
+        today: NaiveDate,
+        overdue_past: bool,
+    ) {
         ui.push_id(id, |ui| {
             let before = self.value();
             let invalid = before.is_none();
@@ -109,11 +118,82 @@ impl DateInput {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        segment(ui, "day", "Day", &mut self.day, "DD", 44.0);
+                        let day_id = ui.make_persistent_id("day");
+                        let month_id = ui.make_persistent_id("month");
+                        let year_id = ui.make_persistent_id("year");
+                        let focused_before = ui.ctx().memory(|m| m.focused());
+                        let (has_text_input, slash_pressed, backspace_pressed) =
+                            ui.input(|input| {
+                                let has_text = input.events.iter().any(|event| {
+                                    matches!(
+                                        event,
+                                        Event::Text(_)
+                                            | Event::Paste(_)
+                                            | Event::Ime(ImeEvent::Commit(_))
+                                    )
+                                });
+                                let slash =
+                                    input.events.iter().any(
+                                        |event| matches!(event, Event::Text(text) if text == "/"),
+                                    ) || input.key_pressed(Key::Slash);
+                                let backspace = input.key_pressed(Key::Backspace);
+                                (has_text, slash, backspace)
+                            });
+                        let month_was_empty = self.month.is_empty();
+                        let year_was_empty = self.year.is_empty();
+
+                        if slash_pressed && focused_before == Some(month_id) {
+                            ui.input_mut(|input| {
+                                input.events.retain(
+                                    |event| !matches!(event, Event::Text(text) if text == "/"),
+                                );
+                            });
+                        }
+
+                        let day_response =
+                            segment(ui, day_id, true, "Day", &mut self.day, "DD", 44.0);
                         ui.colored_label(MUTED, "/");
-                        segment(ui, "month", "Month", &mut self.month, "MMM", 64.0);
+                        let month_response =
+                            segment(ui, month_id, false, "Month", &mut self.month, "MMM", 64.0);
                         ui.colored_label(MUTED, "/");
-                        segment(ui, "year", "Year", &mut self.year, "YYYY", 70.0);
+                        segment(ui, year_id, true, "Year", &mut self.year, "YYYY", 70.0);
+
+                        if slash_pressed
+                            && focused_before == Some(day_id)
+                            && is_valid_day(&self.day)
+                        {
+                            focus_segment(ui.ctx(), month_id, &self.month);
+                        } else if slash_pressed
+                            && focused_before == Some(month_id)
+                            && is_valid_month(&self.month)
+                        {
+                            normalize_month(&mut self.month);
+                            focus_segment(ui.ctx(), year_id, &self.year);
+                        } else if day_response.changed()
+                            && has_text_input
+                            && should_advance_day(&self.day)
+                        {
+                            focus_segment(ui.ctx(), month_id, &self.month);
+                        } else if month_response.changed()
+                            && has_text_input
+                            && should_advance_month(&self.month)
+                        {
+                            normalize_month(&mut self.month);
+                            focus_segment(ui.ctx(), year_id, &self.year);
+                        } else if backspace_pressed
+                            && focused_before == Some(year_id)
+                            && year_was_empty
+                        {
+                            focus_segment(ui.ctx(), month_id, &self.month);
+                        } else if backspace_pressed
+                            && focused_before == Some(month_id)
+                            && month_was_empty
+                        {
+                            focus_segment(ui.ctx(), day_id, &self.day);
+                        } else if month_response.lost_focus() {
+                            normalize_month(&mut self.month);
+                        }
+
                         let button = action(ui, "  ", ButtonKind::Quiet)
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text("Choose Date from Calendar");
@@ -168,7 +248,7 @@ impl DateInput {
                 }
             }
             if let Some(date) = self.value() {
-                super::date_caption(ui, date, Some(today));
+                super::date_caption_with_overdue(ui, date, Some(today), overdue_past);
             } else {
                 super::balanced_label(
                     ui,
@@ -255,7 +335,7 @@ impl DateInput {
                     } else {
                         MUTED
                     };
-                    // A date has one selection marker: its background tint.
+
                     ui.push_id(date, |ui| {
                         ui.add_enabled_ui((1..=9999).contains(&date.year()), |ui| {
                             let response = surface(ui, fill, |ui| {
@@ -294,17 +374,99 @@ impl DateInput {
     }
 }
 
-fn segment(ui: &mut Ui, id: &str, label: &str, value: &mut String, hint: &str, width: f32) {
-    let widget_id = ui.make_persistent_id(id);
-    if matches!(id, "day" | "year") {
+fn focus_segment(ctx: &Context, id: Id, text: &str) {
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
+    state.cursor.set_char_range(Some(CCursorRange::two(
+        CCursor::new(0),
+        CCursor::new(text.chars().count()),
+    )));
+    state.store(ctx, id);
+}
+
+fn is_valid_day(day: &str) -> bool {
+    day.trim()
+        .parse::<u32>()
+        .ok()
+        .is_some_and(|day| (1..=31).contains(&day))
+}
+
+fn should_advance_day(day: &str) -> bool {
+    let trimmed = day.trim();
+    trimmed.len() == 2 && is_valid_day(trimmed)
+}
+
+fn parse_month(month: &str) -> Option<u32> {
+    let trimmed = month.trim();
+    trimmed
+        .parse::<u32>()
+        .ok()
+        .filter(|month| (1..=12).contains(month))
+        .or_else(|| {
+            MONTHS
+                .iter()
+                .position(|name| name.eq_ignore_ascii_case(trimmed))
+                .map(|index| index as u32 + 1)
+        })
+}
+
+fn normalize_month(month: &mut String) {
+    if let Some(m) = parse_month(month) {
+        *month = MONTHS[(m - 1) as usize].into();
+    }
+}
+
+fn is_valid_month(month: &str) -> bool {
+    parse_month(month).is_some()
+}
+
+fn should_advance_month(month: &str) -> bool {
+    let trimmed = month.trim();
+    let is_two_digit_numeric = trimmed.len() == 2
+        && trimmed
+            .parse::<u32>()
+            .ok()
+            .is_some_and(|month| (1..=12).contains(&month));
+    let is_three_letter_name =
+        trimmed.len() == 3 && MONTHS.iter().any(|name| name.eq_ignore_ascii_case(trimmed));
+    is_two_digit_numeric || is_three_letter_name
+}
+
+fn segment(
+    ui: &mut Ui,
+    widget_id: Id,
+    numeric_only: bool,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> WidgetAtomResponse {
+    if numeric_only {
         digits_only(ui, widget_id);
     }
-    let mut output = TextEdit::singleline(value)
-        .id(widget_id)
-        .hint_text(hint)
-        .desired_width(width)
-        .margin(vec2(8.0, 9.0))
-        .show(ui);
+    let segment_radius = CONTROL_RADIUS.saturating_sub(4).max(2);
+    let mut output = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.stroke = Stroke::NONE;
+            TextEdit::singleline(value)
+                .id(widget_id)
+                .frame(Frame::NONE)
+                .align(Align2::CENTER_CENTER)
+                .hint_text(hint)
+                .desired_width(width)
+                .margin(vec2(6.0, 9.0))
+                .show(ui)
+        })
+        .inner;
+    focus_radius(ui.ctx(), output.response.id, segment_radius);
+    if output.response.has_focus() && ui.is_rect_visible(output.response.rect) {
+        ui.painter().rect_stroke(
+            output.response.rect,
+            segment_radius,
+            Stroke::new(1.5, FOCUS),
+            StrokeKind::Inside,
+        );
+    }
     output.response.widget_info(|| {
         let mut info = WidgetInfo::text_edit(ui.is_enabled(), &*value, &*value, hint);
         info.label = Some(label.to_owned());
@@ -317,6 +479,7 @@ fn segment(ui: &mut Ui, id: &str, label: &str, value: &mut String, hint: &str, w
         )));
         output.state.store(ui.ctx(), output.response.id);
     }
+    output.response
 }
 
 #[cfg(test)]
@@ -387,14 +550,15 @@ mod tests {
         super::super::configure(&ctx);
         let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
         frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
         for (text, rejected) in [("20", Some("29d")), ("Feb", None), ("2028", Some("202x"))] {
-            frame(&mut input, &ctx, vec![key(Key::Tab)]);
-            frame(&mut input, &ctx, vec![]);
             if let Some(rejected) = rejected {
                 frame(&mut input, &ctx, vec![Event::Paste(rejected.into())]);
                 assert!(input.value().is_some());
             }
             frame(&mut input, &ctx, vec![Event::Text(text.into())]);
+            frame(&mut input, &ctx, vec![]);
         }
         assert_eq!(input.value(), NaiveDate::from_ymd_opt(2028, 2, 20));
         assert_eq!(
@@ -471,7 +635,6 @@ mod tests {
             .memory(|m| m.focused())
             .expect("calendar trigger button should be focused");
 
-        // Open with Enter, move focus inside the popup, then close with Escape.
         frame(&mut input, &ctx, vec![key(Key::Enter)]);
         frame(&mut input, &ctx, vec![]);
         assert!(Popup::is_any_open(&ctx));
@@ -484,7 +647,6 @@ mod tests {
         assert!(!Popup::is_any_open(&ctx));
         assert_eq!(ctx.memory(|m| m.focused()), Some(button_id));
 
-        // Reopen with Enter (confirming focus returned), then pick a date.
         frame(&mut input, &ctx, vec![key(Key::Enter)]);
         frame(&mut input, &ctx, vec![]);
         let output = frame(&mut input, &ctx, vec![]);
@@ -511,5 +673,175 @@ mod tests {
         assert!(!Popup::is_any_open(&ctx));
         assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 11, 15));
         assert_eq!(ctx.memory(|m| m.focused()), Some(button_id));
+    }
+
+    #[test]
+    fn auto_advance_requires_two_digits_or_three_letter_month_and_stays_in_year() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let day_id = ctx.memory(|m| m.focused()).expect("day should be focused");
+
+        frame(&mut input, &ctx, vec![Event::Text("2".into())]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(day_id));
+
+        frame(&mut input, &ctx, vec![Event::Text("4".into())]);
+        frame(&mut input, &ctx, vec![]);
+        let month_id = ctx
+            .memory(|m| m.focused())
+            .expect("month should be focused");
+        assert_ne!(month_id, day_id);
+        assert_eq!(input.day, "24");
+
+        frame(&mut input, &ctx, vec![Event::Text("0".into())]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(month_id));
+
+        frame(&mut input, &ctx, vec![Event::Text("5".into())]);
+        frame(&mut input, &ctx, vec![]);
+        let year_id = ctx.memory(|m| m.focused()).expect("year should be focused");
+        assert_ne!(year_id, month_id);
+        assert_eq!(input.month, "May");
+
+        frame(&mut input, &ctx, vec![Event::Text("2029".into())]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(year_id));
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2029, 5, 24));
+    }
+
+    #[test]
+    fn slash_advances_valid_single_digit_segments_without_inserting_slash() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let day_id = ctx.memory(|m| m.focused()).expect("day should be focused");
+
+        frame(&mut input, &ctx, vec![Event::Text("4".into())]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(day_id));
+
+        frame(&mut input, &ctx, vec![Event::Text("/".into())]);
+        frame(&mut input, &ctx, vec![]);
+        let month_id = ctx
+            .memory(|m| m.focused())
+            .expect("month should be focused");
+        assert_ne!(month_id, day_id);
+        assert_eq!(input.day, "4");
+
+        frame(&mut input, &ctx, vec![Event::Text("2".into())]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(month_id));
+
+        frame(&mut input, &ctx, vec![Event::Text("/".into())]);
+        frame(&mut input, &ctx, vec![]);
+        let year_id = ctx.memory(|m| m.focused()).expect("year should be focused");
+        assert_ne!(year_id, month_id);
+        assert_eq!(input.month, "Feb");
+    }
+
+    #[test]
+    fn invalid_segments_do_not_advance_and_have_no_rail_boxes() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let day_id = ctx.memory(|m| m.focused()).expect("day should be focused");
+
+        frame(&mut input, &ctx, vec![Event::Text("32".into())]);
+        let output = frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(day_id));
+        assert!(input.value().is_none());
+
+        frame(&mut input, &ctx, vec![Event::Text("/".into())]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(day_id));
+
+        fn has_rect_fill(shape: &Shape, fill: Color32) -> bool {
+            match shape {
+                Shape::Rect(rect) => rect.fill == fill,
+                Shape::Vec(shapes) => shapes.iter().any(|s| has_rect_fill(s, fill)),
+                _ => false,
+            }
+        }
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|c| has_rect_fill(&c.shape, ERROR_FILL)),
+            "invalid date input should render ERROR_FILL container"
+        );
+        assert!(
+            output
+                .shapes
+                .iter()
+                .all(|c| !has_rect_fill(&c.shape, super::super::RAIL)),
+            "invalid date input should not render inner RAIL text-edit boxes"
+        );
+    }
+
+    #[test]
+    fn backspace_on_empty_segment_moves_focus_backward() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let day_id = ctx.memory(|m| m.focused()).unwrap();
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let month_id = ctx.memory(|m| m.focused()).unwrap();
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let year_id = ctx.memory(|m| m.focused()).unwrap();
+
+        frame(&mut input, &ctx, vec![key(Key::Backspace)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(input.year, "");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(year_id));
+
+        frame(&mut input, &ctx, vec![key(Key::Backspace)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(month_id));
+
+        frame(&mut input, &ctx, vec![key(Key::Backspace)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(input.month, "");
+        assert_eq!(ctx.memory(|m| m.focused()), Some(month_id));
+
+        frame(&mut input, &ctx, vec![key(Key::Backspace)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(ctx.memory(|m| m.focused()), Some(day_id));
+    }
+
+    #[test]
+    fn pasting_complete_valid_segment_auto_advances() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 11, 18).unwrap());
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        let day_id = ctx.memory(|m| m.focused()).unwrap();
+
+        frame(&mut input, &ctx, vec![Event::Paste("24".into())]);
+        frame(&mut input, &ctx, vec![]);
+        let month_id = ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(month_id, day_id);
+
+        frame(&mut input, &ctx, vec![Event::Paste("Mar".into())]);
+        frame(&mut input, &ctx, vec![]);
+        let year_id = ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(year_id, month_id);
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 3, 24));
     }
 }
