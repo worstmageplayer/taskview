@@ -33,6 +33,9 @@ pub(super) const ON_ACCENT: Color32 = BASE;
 
 pub(super) const TASK_FILL: Color32 = Color32::from_rgb(230, 233, 250);
 pub(super) const SELECTION: Color32 = Color32::from_rgb(232, 224, 250);
+pub(super) fn text_selection() -> Color32 {
+    Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 64)
+}
 pub(super) const COMPLETED: Color32 = PAPER;
 
 pub(super) const COMPLETED_HOVER: Color32 = Color32::from_rgb(236, 230, 225);

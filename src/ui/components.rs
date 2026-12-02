@@ -288,6 +288,7 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().text_edit_bg_color = Some(Color32::TRANSPARENT);
+        ui.visuals_mut().selection.bg_fill = text_selection();
         ui.visuals_mut().selection.stroke = Stroke::NONE;
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [
@@ -508,10 +509,14 @@ pub(super) fn occurrence_count_field(ui: &mut Ui, count: &mut u32, after_weeks: 
 
 fn integer_input(value: DragValue<'_>) -> impl Widget + '_ {
     move |ui: &mut Ui| {
-        digits_only(ui, ui.next_auto_id());
-        value
-            .custom_parser(|text| decimal_digits(text).then_some(text)?.parse().ok())
-            .ui(ui)
+        ui.scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = text_selection();
+            digits_only(ui, ui.next_auto_id());
+            value
+                .custom_parser(|text| decimal_digits(text).then_some(text)?.parse().ok())
+                .ui(ui)
+        })
+        .inner
     }
 }
 
@@ -990,6 +995,7 @@ pub(super) fn configure(ctx: &Context) {
         visuals: super::theme::visuals(),
         ..Default::default()
     };
+    style.interaction.selectable_labels = false;
     style.spacing.item_spacing = vec2(10.0, 10.0);
     style.spacing.button_padding = vec2(14.0, 9.0);
     style.spacing.interact_size = vec2(38.0, 38.0);
@@ -1052,6 +1058,7 @@ fn inline_text_input_inner(
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
         ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
         ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().selection.bg_fill = text_selection();
         ui.visuals_mut().selection.stroke = Stroke::NONE;
         let prefix_galley = prefix.map(|prefix| {
             ui.painter()
@@ -1804,5 +1811,116 @@ mod animation_tests {
         selected = true;
         let (_, _, sel_chip) = render(vec![Event::PointerMoved(rest_chip.center())], selected);
         assert_eq!(rest_chip.height(), sel_chip.height());
+    }
+
+    #[test]
+    fn labels_are_not_selectable_and_text_inputs_use_translucent_selection() {
+        let ctx = Context::default();
+        configure(&ctx);
+        assert!(!ctx.style_of(Theme::Light).interaction.selectable_labels);
+        let highlight = text_selection();
+        assert!(highlight.a() > 0 && highlight.a() < 255);
+
+        let mut text = String::from("345");
+        let input_id = Id::unique("selection_input");
+        let mut selection_fill = None;
+        let mut input_rect = Rect::NOTHING;
+        let mut first_out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                ..Default::default()
+            },
+            |ui| {
+                input_rect = inline_text_input_with_prefix_and_id(
+                    ui,
+                    input_id,
+                    "$",
+                    &mut text,
+                    TextField::SingleLine { hint: "" },
+                    120.0,
+                )
+                .rect;
+            },
+        );
+        first_out.textures_delta.clear();
+        let mut click_out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                events: vec![
+                    Event::PointerMoved(input_rect.center()),
+                    Event::PointerButton {
+                        pos: input_rect.center(),
+                        button: PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                    Event::PointerButton {
+                        pos: input_rect.center(),
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                inline_text_input_with_prefix_and_id(
+                    ui,
+                    input_id,
+                    "$",
+                    &mut text,
+                    TextField::SingleLine { hint: "" },
+                    120.0,
+                );
+            },
+        );
+        click_out.textures_delta.clear();
+
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                events: vec![Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND | Modifiers::CTRL,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                inline_text_input_with_prefix_and_id(
+                    ui,
+                    input_id,
+                    "$",
+                    &mut text,
+                    TextField::SingleLine { hint: "" },
+                    120.0,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        fn find_fill(shape: &Shape, target: Color32) -> bool {
+            match shape {
+                Shape::Rect(rect) => rect.fill == target,
+                Shape::Text(text) => text.galley.rows.iter().any(|row| {
+                    row.visuals
+                        .mesh
+                        .vertices
+                        .iter()
+                        .any(|vertex| vertex.color == target)
+                }),
+                Shape::Vec(children) => children.iter().any(|child| find_fill(child, target)),
+                _ => false,
+            }
+        }
+        if output
+            .shapes
+            .iter()
+            .any(|clipped| find_fill(&clipped.shape, highlight))
+        {
+            selection_fill = Some(highlight);
+        }
+        assert_eq!(selection_fill, Some(highlight));
     }
 }

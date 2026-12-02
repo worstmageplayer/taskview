@@ -1,6 +1,7 @@
 use super::{
     ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, INK, LINE, MUTED,
     ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only, focus_radius,
+    text_selection,
     period_action, picker_frame, strong_text, surface,
 };
 use crate::ui::motion;
@@ -447,6 +448,7 @@ fn segment(
     let segment_radius = CONTROL_RADIUS.saturating_sub(4).max(2);
     let mut output = ui
         .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = text_selection();
             ui.visuals_mut().selection.stroke = Stroke::NONE;
             TextEdit::singleline(value)
                 .id(widget_id)
