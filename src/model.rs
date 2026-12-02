@@ -25,11 +25,16 @@ pub fn shift_month(date: Date, amount: i32) -> Option<Date> {
         .find_map(|d| Date::from_ymd_opt(year, mon, d))
 }
 pub fn relative_label(date: Date, today: Date) -> String {
+    relative_label_with_overdue(date, today, true)
+}
+pub(crate) fn relative_label_with_overdue(date: Date, today: Date, overdue_past: bool) -> String {
     match (date - today).num_days() {
         0 => "Today".into(),
         1 => "Tomorrow".into(),
-        -1 => "1 Day Overdue".into(),
-        n if n < 0 => format!("{} Days Overdue", -n),
+        -1 if overdue_past => "1 Day Overdue".into(),
+        -1 => "Yesterday".into(),
+        n if n < 0 && overdue_past => format!("{} Days Overdue", -n),
+        n if n < 0 => format!("{} Days Ago", -n),
         n => format!("In {n} Days"),
     }
 }
@@ -53,6 +58,14 @@ pub(crate) fn compact_date_label(date: Date, today: Date) -> String {
 }
 
 pub(crate) fn date_label(date: Date, today: Date, long_month: bool) -> String {
+    date_label_with_overdue(date, today, long_month, true)
+}
+pub(crate) fn date_label_with_overdue(
+    date: Date,
+    today: Date,
+    long_month: bool,
+    overdue_past: bool,
+) -> String {
     format!(
         "{} · {}",
         date.format(if long_month {
@@ -60,7 +73,7 @@ pub(crate) fn date_label(date: Date, today: Date, long_month: bool) -> String {
         } else {
             "%A, %-d %b %Y"
         }),
-        relative_label(date, today)
+        relative_label_with_overdue(date, today, overdue_past)
     )
 }
 pub fn horizon(date: Date) -> Date {
@@ -134,7 +147,6 @@ impl Rule {
         }
     }
 
-    // Calculate an ordinal directly: no scan across intervening calendar days.
     pub fn at(&self, start: Date, index: u32) -> Option<Date> {
         if self.interval == 0
             || matches!(self.ending, Ending::Count(n) if index >= n)
@@ -397,11 +409,37 @@ pub struct Series {
     pub finance: Option<FinanceEntry>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Transaction {
+    pub id: Id,
+    pub title: String,
+    pub notes: String,
+    pub date: Date,
+    pub finance: FinanceEntry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<Occurrence>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TransactionSeries {
+    pub id: Id,
+    pub title: String,
+    pub notes: String,
+    pub start: Date,
+    pub rule: Rule,
+    pub next_index: u32,
+    pub stopped_before: Option<u32>,
+    pub excluded: BTreeSet<u32>,
+    pub finance: FinanceEntry,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Store {
     pub version: u32,
     pub next_id: Id,
     pub tasks: BTreeMap<Id, Task>,
     pub series: BTreeMap<Id, Series>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub transactions: BTreeMap<Id, Transaction>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub transaction_series: BTreeMap<Id, TransactionSeries>,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -410,6 +448,50 @@ impl Default for Store {
             next_id: 1,
             tasks: BTreeMap::new(),
             series: BTreeMap::new(),
+            transactions: BTreeMap::new(),
+            transaction_series: BTreeMap::new(),
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransactionDraft {
+    pub title: String,
+    pub notes: String,
+    pub date: Date,
+    pub rule: Option<Rule>,
+    pub finance: FinanceEntry,
+}
+impl TransactionDraft {
+    pub fn validate(&self) -> Result<()> {
+        validate_transaction_fields(&self.title, self.date, self.rule.as_ref(), &self.finance)
+    }
+}
+fn validate_transaction_fields(
+    title: &str,
+    date: Date,
+    rule: Option<&Rule>,
+    finance: &FinanceEntry,
+) -> Result<()> {
+    if title.trim().is_empty() {
+        return Err("Enter a transaction title.".into());
+    }
+    if !(1..=9999).contains(&date.year()) {
+        return Err("Choose a date between years 1 and 9999.".into());
+    }
+    if let Some(rule) = rule {
+        rule.validate(date)?;
+    }
+    finance.validate()?;
+    Ok(())
+}
+impl From<&Transaction> for TransactionDraft {
+    fn from(t: &Transaction) -> Self {
+        Self {
+            title: t.title.clone(),
+            notes: t.notes.clone(),
+            date: t.date,
+            rule: None,
+            finance: t.finance.clone(),
         }
     }
 }
@@ -434,7 +516,6 @@ impl Draft {
     }
 }
 
-// Validation only reads these fields; do not allocate copies of task text or notes.
 fn validate_fields(
     title: &str,
     priority: u32,
@@ -511,6 +592,44 @@ impl Series {
     }
 }
 
+impl TransactionSeries {
+    fn next_transaction(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Transaction>> {
+        while self
+            .stopped_before
+            .is_none_or(|stop| self.next_index < stop)
+        {
+            let index = self.next_index;
+            let Some(date) = self.rule.at(self.start, index) else {
+                return Ok(None);
+            };
+            if date > through {
+                break;
+            }
+            if !self.excluded.contains(&index) {
+                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
+                let id = *next_id;
+                *next_id = next;
+                self.next_index += 1;
+                return Ok(Some(Transaction {
+                    id,
+                    title: self.title.clone(),
+                    notes: self.notes.clone(),
+                    date,
+                    finance: self.finance.clone(),
+                    occurrence: Some(Occurrence {
+                        series: self.id,
+                        index,
+                        original: date,
+                        modified: false,
+                    }),
+                }));
+            }
+            self.next_index += 1;
+        }
+        Ok(None)
+    }
+}
+
 impl Store {
     fn id(&mut self) -> Result<Id> {
         let id = self.next_id;
@@ -550,6 +669,34 @@ impl Store {
                 Some(&s.rule),
                 s.finance.as_ref(),
             )?;
+        }
+        let mut tx_slots = BTreeSet::new();
+        for (id, t) in &self.transactions {
+            if *id != t.id
+                || *id >= self.next_id
+                || self.tasks.contains_key(id)
+                || self.series.contains_key(id)
+            {
+                return Err("Invalid transaction ID.".into());
+            }
+            validate_transaction_fields(&t.title, t.date, None, &t.finance)?;
+            if let Some(o) = &t.occurrence
+                && (!self.transaction_series.contains_key(&o.series)
+                    || !tx_slots.insert((o.series, o.index)))
+            {
+                return Err("Invalid or duplicate recurring transaction occurrence.".into());
+            }
+        }
+        for (id, s) in &self.transaction_series {
+            if *id != s.id
+                || *id >= self.next_id
+                || self.tasks.contains_key(id)
+                || self.series.contains_key(id)
+                || self.transactions.contains_key(id)
+            {
+                return Err("Invalid transaction series ID.".into());
+            }
+            validate_transaction_fields(&s.title, s.start, Some(&s.rule), &s.finance)?;
         }
         Ok(())
     }
@@ -591,9 +738,14 @@ impl Store {
         }
         Ok(id)
     }
-    /// Whether ensure would advance any series, including excluded slots.
+
     pub(crate) fn needs_ensure(&self, through: Date) -> bool {
         self.series.values().any(|s| {
+            !s.stopped_before.is_some_and(|n| s.next_index >= n)
+                && s.rule
+                    .at(s.start, s.next_index)
+                    .is_some_and(|d| d <= through)
+        }) || self.transaction_series.values().any(|s| {
             !s.stopped_before.is_some_and(|n| s.next_index >= n)
                 && s.rule
                     .at(s.start, s.next_index)
@@ -609,11 +761,16 @@ impl Store {
             }
             changed |= cursor != series.next_index;
         }
+        for series in self.transaction_series.values_mut() {
+            let cursor = series.next_index;
+            while let Some(tx) = series.next_transaction(through, &mut self.next_id)? {
+                self.transactions.insert(tx.id, tx);
+            }
+            changed |= cursor != series.next_index;
+        }
         Ok(changed)
     }
 
-    // A new series owns slot zero, even when its first weekday is beyond the
-    // browsed horizon. Later, protected slots may already be excluded.
     pub(crate) fn generate_new_series(
         &mut self,
         id: Id,
@@ -767,6 +924,200 @@ impl Store {
         }
         Ok(())
     }
+
+    pub fn add_transaction(&mut self, draft: &TransactionDraft) -> Result<Id> {
+        draft.validate()?;
+        let id = self.id()?;
+        let finance = draft.finance.normalized();
+        if let Some(rule) = &draft.rule {
+            self.transaction_series.insert(
+                id,
+                TransactionSeries {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    start: draft.date,
+                    rule: rule.clone(),
+                    next_index: 0,
+                    stopped_before: None,
+                    excluded: BTreeSet::new(),
+                    finance,
+                },
+            );
+        } else {
+            self.transactions.insert(
+                id,
+                Transaction {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    date: draft.date,
+                    finance,
+                    occurrence: None,
+                },
+            );
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn generate_new_transaction_series(&mut self, id: Id, through: Date) -> Result<()> {
+        let Some(series) = self.transaction_series.get_mut(&id) else {
+            return Ok(());
+        };
+        let through = series
+            .rule
+            .at(series.start, 0)
+            .map_or(through, |first| through.max(first));
+        while let Some(tx) = series.next_transaction(through, &mut self.next_id)? {
+            self.transactions.insert(tx.id, tx);
+        }
+        Ok(())
+    }
+
+    pub fn edit_transaction(
+        &mut self,
+        id: Id,
+        draft: &TransactionDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<()> {
+        self.edit_transaction_with_replacement(id, draft, future, through)
+            .map(|_| ())
+    }
+
+    pub(crate) fn edit_transaction_with_replacement(
+        &mut self,
+        id: Id,
+        draft: &TransactionDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<Option<Id>> {
+        draft.validate()?;
+        let finance = draft.finance.normalized();
+        let occurrence = {
+            let t = self
+                .transactions
+                .get_mut(&id)
+                .ok_or("Transaction no longer exists.")?;
+            match (&mut t.occurrence, future, &draft.rule) {
+                (Some(o), false, _) => {
+                    t.title = draft.title.trim().into();
+                    t.notes = draft.notes.clone();
+                    t.date = draft.date;
+                    t.finance = finance;
+                    o.modified = true;
+                    return Ok(None);
+                }
+                (None, _, None) => {
+                    t.title = draft.title.trim().into();
+                    t.notes = draft.notes.clone();
+                    t.date = draft.date;
+                    t.finance = finance;
+                    return Ok(None);
+                }
+                (occ, _, _) => occ.clone(),
+            }
+        };
+        if let Some(o) = occurrence {
+            let protected: Vec<_> = self
+                .transactions
+                .values()
+                .filter(|t| {
+                    t.occurrence
+                        .as_ref()
+                        .is_some_and(|x| x.series == o.series && x.index > o.index && x.modified)
+                })
+                .map(|t| t.id)
+                .collect();
+            self.remove_transaction(id, true)?;
+            let replacement = self.add_transaction(draft)?;
+            if draft.rule.is_some() {
+                for tid in protected {
+                    if let Some(t) = self.transactions.get_mut(&tid)
+                        && let Some(previous) = t.occurrence.as_mut()
+                    {
+                        previous.series = replacement;
+                        previous.index -= o.index;
+                        previous.modified = true;
+                        if let Some(series) = self.transaction_series.get_mut(&replacement) {
+                            series.excluded.insert(previous.index);
+                        }
+                    }
+                }
+                self.generate_new_transaction_series(replacement, through)?;
+            }
+            return Ok(Some(replacement));
+        }
+        self.transactions.remove(&id);
+        let series = self.add_transaction(draft)?;
+        self.generate_new_transaction_series(series, through)?;
+        Ok(Some(series))
+    }
+
+    pub fn remove_transaction(&mut self, id: Id, future: bool) -> Result<()> {
+        let occurrence = self
+            .transactions
+            .get(&id)
+            .ok_or("Transaction no longer exists.")?
+            .occurrence
+            .clone();
+        if future && let Some(o) = occurrence {
+            let s = self
+                .transaction_series
+                .get_mut(&o.series)
+                .ok_or("Missing recurring schedule.")?;
+            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
+            self.transactions.retain(|tid, t| {
+                *tid != id
+                    && (!t
+                        .occurrence
+                        .as_ref()
+                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
+                        || t.occurrence.as_ref().is_some_and(|x| x.modified))
+            });
+        } else {
+            self.transactions.remove(&id);
+        }
+        Ok(())
+    }
+
+    pub fn convert_task_to_transaction(
+        &mut self,
+        id: Id,
+        draft: &TransactionDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<Id> {
+        draft.validate()?;
+        if !self.tasks.contains_key(&id) {
+            return Err("Task no longer exists.".into());
+        }
+        self.remove(id, future)?;
+        let new_id = self.add_transaction(draft)?;
+        if draft.rule.is_some() {
+            self.generate_new_transaction_series(new_id, through)?;
+        }
+        Ok(new_id)
+    }
+
+    pub fn convert_transaction_to_task(
+        &mut self,
+        id: Id,
+        draft: &Draft,
+        future: bool,
+        through: Date,
+    ) -> Result<Id> {
+        draft.validate()?;
+        if !self.transactions.contains_key(&id) {
+            return Err("Transaction no longer exists.".into());
+        }
+        self.remove_transaction(id, future)?;
+        let new_id = self.add(draft)?;
+        if draft.rule.is_some() {
+            self.generate_new_series(new_id, through, false)?;
+        }
+        Ok(new_id)
+    }
 }
 
 pub(crate) fn overdue_position(
@@ -795,8 +1146,6 @@ pub struct Index {
     pub unfinished: usize,
 }
 impl Index {
-    /// Completion preserves all sort keys. Only counts and overdue membership change.
-    /// Use a full rebuild instead if recurrence generated additional tasks.
     pub(crate) fn after_toggle(&self, store: &Store, id: Id, today: Date) -> Self {
         let mut out = self.clone();
         let Some(task) = store.tasks.get(&id) else {

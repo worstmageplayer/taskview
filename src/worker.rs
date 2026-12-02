@@ -23,6 +23,11 @@ pub enum Command {
     Add(Draft),
     Edit(Id, Draft, bool),
     Remove(Id, bool),
+    AddTransaction(TransactionDraft),
+    EditTransaction(Id, TransactionDraft, bool),
+    RemoveTransaction(Id, bool),
+    ConvertTaskToTransaction(Id, TransactionDraft, bool),
+    ConvertTransactionToTask(Id, Draft, bool),
     UndoRemove,
     UndoMove(u64),
     ForgetMove(u64),
@@ -52,6 +57,8 @@ pub enum SavedChange {
 struct Deletion {
     tasks: Vec<Task>,
     schedule: Option<(Id, Option<u32>)>,
+    transactions: Vec<Transaction>,
+    transaction_schedule: Option<(Id, Option<u32>)>,
 }
 
 struct SavedMove {
@@ -252,7 +259,39 @@ impl Deletion {
         } else {
             vec![before.tasks[&id].clone()]
         };
-        Self { tasks, schedule }
+        Self {
+            tasks,
+            schedule,
+            transactions: Vec::new(),
+            transaction_schedule: None,
+        }
+    }
+
+    fn between_transaction(before: &Store, after: &Store, id: Id, future: bool) -> Self {
+        let transaction_schedule = if future {
+            before.transactions[&id].occurrence.as_ref().map(|o| {
+                let series = &before.transaction_series[&o.series];
+                (series.id, series.stopped_before)
+            })
+        } else {
+            None
+        };
+        let transactions = if transaction_schedule.is_some() {
+            before
+                .transactions
+                .iter()
+                .filter(|(tid, _)| !after.transactions.contains_key(tid))
+                .map(|(_, tx)| tx.clone())
+                .collect()
+        } else {
+            vec![before.transactions[&id].clone()]
+        };
+        Self {
+            tasks: Vec::new(),
+            schedule: None,
+            transactions,
+            transaction_schedule,
+        }
     }
 
     fn restore(&self, store: &mut Store) {
@@ -264,6 +303,14 @@ impl Deletion {
         store
             .tasks
             .extend(self.tasks.iter().map(|task| (task.id, task.clone())));
+        if let Some((id, stopped_before)) = self.transaction_schedule
+            && let Some(series) = store.transaction_series.get_mut(&id)
+        {
+            series.stopped_before = stopped_before;
+        }
+        store
+            .transactions
+            .extend(self.transactions.iter().map(|tx| (tx.id, tx.clone())));
     }
 
     fn preserve_later_edit(&mut self, occurrence: &Occurrence) {
@@ -279,6 +326,21 @@ impl Deletion {
                         || deleted.series != occurrence.series
                         || deleted.index < occurrence.index
                 })
+        });
+    }
+
+    fn preserve_later_transaction_edit(&mut self, occurrence: &Occurrence) {
+        if let Some((id, stop)) = &mut self.transaction_schedule
+            && *id == occurrence.series
+        {
+            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+        }
+        self.transactions.retain(|tx| {
+            tx.occurrence.as_ref().is_none_or(|deleted| {
+                deleted.modified
+                    || deleted.series != occurrence.series
+                    || deleted.index < occurrence.index
+            })
         });
     }
 }
@@ -354,9 +416,7 @@ impl Worker {
                     return;
                 }
             };
-            // The worker and UI share the accepted immutable state. A mutation needs
-            // one candidate copy, which becomes published after file replacement.
-            // A post-commit durability warning must not roll that state back.
+
             let mut current = Arc::new(Snapshot::new(store, today));
             let _ = replies.send(Reply {
                 snapshot: Ok(current.clone()),
@@ -390,8 +450,7 @@ impl Worker {
                     Command::Ensure(end, today) => (through.max(*end), *today),
                     _ => (through, clock),
                 };
-                // Every accepted state already has its next upcoming occurrence.
-                // With the same date and no series to advance, reuse it verbatim.
+
                 if !mutation && next_clock == clock && !current.store.needs_ensure(next_through) {
                     through = next_through;
                     if replies
@@ -414,6 +473,7 @@ impl Worker {
                 let mut candidate = current.store.clone();
                 let mut removed = None;
                 let mut later_edit = None;
+                let mut later_tx_edit = None;
                 let mut added = None;
                 let mut moved = None;
                 let mut saved_change = None;
@@ -458,6 +518,58 @@ impl Worker {
                     Command::Remove(id, future) => candidate.remove(id, future).map(|()| {
                         removed = Some(Deletion::between(&current.store, &candidate, id, future));
                     }),
+                    Command::AddTransaction(d) => candidate.add_transaction(&d).and_then(|id| {
+                        if d.rule.is_some() {
+                            candidate.generate_new_transaction_series(id, through)?;
+                        }
+                        Ok(())
+                    }),
+                    Command::EditTransaction(id, d, future) => {
+                        if future {
+                            later_tx_edit = current
+                                .store
+                                .transactions
+                                .get(&id)
+                                .and_then(|tx| tx.occurrence.clone());
+                        }
+                        candidate
+                            .edit_transaction_with_replacement(id, &d, future, through)
+                            .map(|_| ())
+                    }
+                    Command::RemoveTransaction(id, future) => {
+                        candidate.remove_transaction(id, future).map(|()| {
+                            removed = Some(Deletion::between_transaction(
+                                &current.store,
+                                &candidate,
+                                id,
+                                future,
+                            ));
+                        })
+                    }
+                    Command::ConvertTaskToTransaction(id, d, future) => {
+                        if future {
+                            later_edit = current
+                                .store
+                                .tasks
+                                .get(&id)
+                                .and_then(|task| task.occurrence.clone());
+                        }
+                        candidate
+                            .convert_task_to_transaction(id, &d, future, through)
+                            .map(|_| ())
+                    }
+                    Command::ConvertTransactionToTask(id, d, future) => {
+                        if future {
+                            later_tx_edit = current
+                                .store
+                                .transactions
+                                .get(&id)
+                                .and_then(|tx| tx.occurrence.clone());
+                        }
+                        candidate
+                            .convert_transaction_to_task(id, &d, future, through)
+                            .map(|_| ())
+                    }
                     Command::UndoRemove => deletion
                         .as_ref()
                         .ok_or_else(|| "There is no deletion to undo.".to_owned())
@@ -476,7 +588,6 @@ impl Worker {
                     Command::Ensure(..) => candidate.ensure(next_through).map(|_| ()),
                 }
                 .and_then(|_| {
-                    // Completing a one-off cannot consume a series' upcoming occurrence.
                     if toggle.is_none_or(|id| candidate.tasks[&id].occurrence.is_some()) {
                         candidate.ensure_next(next_clock)?;
                     }
@@ -526,6 +637,9 @@ impl Worker {
                             deletion_before_edit = Some(deleted.clone());
                         }
                         Arc::make_mut(deleted).preserve_later_edit(&occurrence);
+                    } else if let (Some(deleted), Some(occurrence)) = (&mut deletion, later_tx_edit)
+                    {
+                        Arc::make_mut(deleted).preserve_later_transaction_edit(&occurrence);
                     }
                     if let Some((id, date)) = added {
                         let id = date.map_or(Some(id), |date| {
@@ -905,5 +1019,70 @@ mod tests {
         assert_eq!(snapshot.store.tasks.len(), 2);
         let disk: Store = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(disk, snapshot.store);
+    }
+
+    #[test]
+    fn worker_handles_transaction_lifecycle_undo_and_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let today: Date = "2026-12-01".parse().unwrap();
+        let worker = Worker::start(path, today, Default::default());
+        let initial = receive(&worker).snapshot.unwrap();
+        assert!(initial.store.transactions.is_empty());
+
+        worker
+            .send
+            .send(Command::AddTransaction(TransactionDraft {
+                title: "Groceries".into(),
+                notes: String::new(),
+                date: today,
+                rule: None,
+                finance: FinanceEntry {
+                    kind: FlowKind::Expense,
+                    cents: 6_450,
+                    category: Some("Groceries".into()),
+                },
+            }))
+            .unwrap();
+        let after_add = receive(&worker).snapshot.unwrap();
+        assert_eq!(after_add.store.transactions.len(), 1);
+        assert!(after_add.store.tasks.is_empty());
+        let tx_id = *after_add.store.transactions.keys().next().unwrap();
+
+        worker
+            .send
+            .send(Command::RemoveTransaction(tx_id, false))
+            .unwrap();
+        let after_remove = receive(&worker);
+        assert!(after_remove.can_undo);
+        assert!(after_remove.snapshot.unwrap().store.transactions.is_empty());
+
+        worker.send.send(Command::UndoRemove).unwrap();
+        let after_undo = receive(&worker).snapshot.unwrap();
+        assert!(after_undo.store.transactions.contains_key(&tx_id));
+
+        worker
+            .send
+            .send(Command::ConvertTransactionToTask(
+                tx_id,
+                Draft {
+                    title: "Pay Groceries".into(),
+                    notes: String::new(),
+                    due: Some(today),
+                    priority: 5,
+                    rule: None,
+                    finance: Some(FinanceEntry {
+                        kind: FlowKind::Expense,
+                        cents: 6_450,
+                        category: Some("Groceries".into()),
+                    }),
+                },
+                false,
+            ))
+            .unwrap();
+        let after_convert = receive(&worker).snapshot.unwrap();
+        assert!(after_convert.store.transactions.is_empty());
+        assert_eq!(after_convert.store.tasks.len(), 1);
+        assert_eq!(after_convert.index.unfinished, 1);
     }
 }

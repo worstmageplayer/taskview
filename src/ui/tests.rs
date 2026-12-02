@@ -669,7 +669,7 @@ fn scroll_settles_current_leg_cancels_pipeline_and_scrolls_immediately() {
                 .get(k)
                 .is_some_and(|a| a.bounds.center().y < v.bounds.center().y - 1.0)
     }));
-    // Alt+scroll still navigates stages after ordinary scrolling.
+
     timed_frame(
         &mut app,
         &ctx,
@@ -728,8 +728,7 @@ fn duplicate_titles_use_task_ids_and_completion_parts_are_retained() {
     assert!(source.elements.contains_key(&ElementId::TaskStrike(first)));
     assert!(target.elements.contains_key(&ElementId::TaskStrike(first)));
     assert!(!target.elements.contains_key(&ElementId::TaskStrike(second)));
-    // Sidebar duplicates are outside the calendar capture; inspect the
-    // interpolated title elements directly, each with its own destination.
+
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0));
     for id in [first, second] {
         let key = ElementId::TaskTitle(id);
@@ -818,8 +817,7 @@ fn transition_clock_starts_after_destination_layout_is_prepared() {
     app.set_stage(Stage::Year);
     timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
     assert!(app.stage_zoom.as_ref().unwrap().started.is_none());
-    // Simulate a slow layout frame: the subsequent frame starts the clock
-    // instead of skipping straight to the end of the animation.
+
     timed_frame(&mut app, &ctx, 5.0, vec![], Modifiers::NONE);
     assert_eq!(
         app.stage_zoom
@@ -940,7 +938,7 @@ fn offscreen_month_dates_keep_shared_geometry_and_full_opacity_in_both_direction
     let ctx = Context::default();
     let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
     ready(&mut app, &ctx);
-    // Six-week month at minimum size: later weeks lie outside Month's viewport.
+
     let selected = Date::from_ymd_opt(app.today.year(), 3, 7).unwrap();
     app.selected = selected;
     app.stage = Stage::Year;
@@ -1139,7 +1137,7 @@ fn month_and_day_share_panel_marker_and_task_anchors_with_working_controls() {
             .contains_key(&key)
     );
     finish_transition(&mut app, &ctx);
-    // Empty future days retain their surface and marker, too.
+
     app.selected = date + Duration::days(1);
     app.set_stage(Stage::Day);
     finish_transition(&mut app, &ctx);
@@ -1363,8 +1361,7 @@ fn visible_digits_are_centered_at_fractional_and_integer_display_scales() {
                     );
                 }
             }
-            // Month and sidebar headings use a left edge plus optical
-            // vertical centering, preserving the column alignment.
+
             let galley =
                 ui.painter()
                     .layout_no_wrap("November".into(), FontId::proportional(18.0), INK);
@@ -1854,7 +1851,6 @@ fn overdue_reopen_updates_the_sidebar_while_saving_and_rolls_back_on_failure() {
         assert!(app.calendar_sidebar.values == before);
         assert!(app.snapshot.as_ref().unwrap().store.tasks[&reopened].done);
 
-        // Returning to Calendar before the worker replies still shows the reopen.
         app.switch_screen(true, 0.0);
         app.act(Action::Toggle(reopened));
         assert!(matches!(commands.try_recv(), Ok(Command::Toggle(id)) if id == reopened));
@@ -2305,8 +2301,7 @@ fn dense_days_only_paint_visible_content() {
             .unwrap();
     }
     app.snapshot = Some(Arc::new(Snapshot::new(store, app.today)));
-    // Direct fixture replacement bypasses poll(), which normally clears
-    // layouts when a new data snapshot arrives.
+
     app.month_layouts.clear();
     app.reset_calendar();
     for _ in 0..3 {
@@ -2455,7 +2450,6 @@ fn opening_month_names_today_actions_and_exposes_undated_tasks() {
     }));
 }
 
-/// CPU layout/paint timings; run alone in release mode, without a compositor.
 #[test]
 #[ignore = "manual release performance measurement"]
 fn measure_layout_workloads() {
@@ -2503,7 +2497,7 @@ fn measure_layout_workloads() {
             let start = Instant::now();
             frame(&mut app, &ctx, vec![], Modifiers::NONE);
             let pending = start.elapsed();
-            // Match a successful completion reply: same rows and text, new snapshot.
+
             let mut store = app.snapshot.as_ref().unwrap().store.clone();
             store.toggle(1).unwrap();
             let (send, receive) = std::sync::mpsc::channel();
@@ -2772,7 +2766,6 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
             .contains_key(&date)
     );
 
-    // An unchanged browsing reply must not clear any measured rows.
     send.send(crate::worker::Reply {
         saved_change: None,
         preview: false,
@@ -2821,7 +2814,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
     app.stage = Stage::Month;
     app.reset_calendar();
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
-    // A recurring completion may add a new ordinary occurrence: remeasure it.
+
     let added = store.add(&draft).unwrap();
     store.toggle(id).unwrap();
     publish(&store, Some(id), &mut app);
@@ -2837,7 +2830,6 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
             .contains(&added)
     );
 
-    // Editing text still invalidates the measured geometry.
     store
         .edit(
             added,
@@ -3032,7 +3024,7 @@ fn year_resize_keeps_the_visible_year_and_toolbar_in_bounds() {
             output.textures_delta.clear();
             assert_eq!(app.selected.year(), 2026);
         }
-        // Resize partway through a year as well as at its heading.
+
         let before = app.year_heights.clone();
         let offset = before.iter().take(2).sum::<f32>() + before[2] * 0.35;
         app.year_offset = Some(offset);
@@ -3657,7 +3649,9 @@ fn production_editor_sizes_to_visible_fields_and_keeps_delete_scope_compact() {
     let expanded = dialog_surface(&output, label_center(&output, "New Task"));
     assert!(expanded.height() > tall_outer.height());
     let expanded_save = label_center(&output, "Add Task");
-    assert!((expanded.bottom() - expanded_save.y - (tall_outer.bottom() - tall_save.y)).abs() < 1.0);
+    assert!(
+        (expanded.bottom() - expanded_save.y - (tall_outer.bottom() - tall_save.y)).abs() < 1.0
+    );
     editor.id = Some(1);
     editor.delete = true;
     for _ in 0..3 {
@@ -3761,7 +3755,6 @@ fn calendar_popup_stays_above_modal_and_repeat_panel_through_pointer_dismissal()
 
     let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
 
-    // Due Date -> On a Date (calendar popup directly inside the editor modal)
     for target in [Some("Priority"), Some("CalendarIcon"), None] {
         let ctx = Context::default();
         style(&ctx);
@@ -3813,7 +3806,6 @@ fn calendar_popup_stays_above_modal_and_repeat_panel_through_pointer_dismissal()
         assert!(find_label_center(&output, "November 2026").is_none());
     }
 
-    // Repeat -> Ends -> On a Date (calendar popup nested inside repeat_panel)
     for target in [Some("Every"), Some("Title"), None] {
         let ctx = Context::default();
         style(&ctx);
@@ -3895,7 +3887,6 @@ fn dropdown_menu_stays_above_modal_and_repeat_panel_through_pointer_dismissal() 
 
     let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
 
-    // Due Date dropdown directly inside the editor modal
     for target in [Some("Title"), None] {
         let ctx = Context::default();
         style(&ctx);
@@ -3940,7 +3931,6 @@ fn dropdown_menu_stays_above_modal_and_repeat_panel_through_pointer_dismissal() 
         assert!(find_label_center(&output, "On a Date").is_none());
     }
 
-    // Ends dropdown nested inside repeat_panel
     for target in [Some("Every"), None] {
         let ctx = Context::default();
         style(&ctx);
@@ -4179,7 +4169,6 @@ fn priority_field_uses_task_card_colors_and_stepper_arrows() {
         task_card_colors(1, false, false).0
     );
 
-    // Overdue due date switches the priority input to overdue colors.
     editor.form.choose_date(DateChoice::Date, today);
     editor.form.due = (today - Duration::days(1)).to_string();
     for _ in 0..3 {
@@ -4423,7 +4412,7 @@ fn optimistic_add_keeps_navigation_live_and_recovers_a_failed_draft() {
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let message = label_center(&output, "Couldn’t Save “Recover this task”");
     assert!(!app.snapshot.as_ref().unwrap().store.tasks.contains_key(&id));
-    // The footer has a second recovery button. Click the one beside the notice.
+
     let pos = output
         .shapes
         .iter()
@@ -5501,7 +5490,6 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
     ready(&mut app, &ctx);
     app.switch_screen(true, 0.0);
 
-    // Empty store: only Today is shown with empty message, no overdue/future, no sidebar.
     assert_eq!(app.list_state.groups.len(), 1);
     assert_eq!(app.list_state.groups[0].date, app.today);
     assert!(app.list_state.groups[0].tasks.is_empty());
@@ -5510,7 +5498,6 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
     label_center(&output, "Today");
     label_center(&output, "Nothing scheduled today.");
 
-    // Add overdue, future, completed today, and undated tasks.
     let overdue_old = app.today - Duration::days(3);
     let overdue_recent = app.today - Duration::days(1);
     let future_date = app.today + Duration::days(4);
@@ -5544,7 +5531,6 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
     app.act(Action::Toggle(done_today_id));
     ready(&mut app, &ctx);
 
-    // Chronological order: overdue_old -> overdue_recent -> today (empty) -> future_date.
     let dates: Vec<Date> = app.list_state.groups.iter().map(|g| g.date).collect();
     assert_eq!(
         dates,
@@ -5641,20 +5627,18 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
     let scrolled_top = app.list_state.scroll_top;
     assert!(scrolled_top > 10.0);
 
-    // Clicking Completed enters Completed view and keeps the button at the exact same spot.
     click_control(&mut app, &ctx, "Completed");
     assert_eq!(app.list_view, ListView::Completed);
     let completed_out = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let completed_rect_done = control_rect(&completed_out, "Completed");
     assert!((completed_rect_tasks.center() - completed_rect_done.center()).length() < 1.0);
-    // Reverse-chronological order: newer before older; completed undated in sidebar; no "Overdue" label.
+
     let newer_y = label_center(&completed_out, "Finished newer").y;
     let older_y = label_center(&completed_out, "Finished older").y;
     assert!(newer_y < older_y);
     assert!(label_center(&completed_out, "Finished undated").x > 700.0);
     assert!(text_positions(&completed_out, "Overdue").is_empty());
 
-    // Clicking the same Completed button again toggles back to Tasks and restores scroll position.
     click_control(&mut app, &ctx, "Completed");
     assert_eq!(app.list_view, ListView::Tasks);
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
@@ -5681,7 +5665,6 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
     app.switch_screen(true, 0.0);
     timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
 
-    // Standard motion: clicking completes the task, removes it from Tasks, and launches a flight.
     click_label(&mut app, &ctx, "Complete with flight");
     assert!(app.list_state.has_active_flights());
     assert_eq!(app.list_state.groups[0].tasks.len(), 1);
@@ -5691,7 +5674,6 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
     assert!(!app.list_state.has_active_flights());
     ready(&mut app, &ctx);
 
-    // Reduced motion: completing updates immediately without launching a flight.
     ctx.global_style_mut(|s| s.animation_time = 0.0);
     timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
     click_label(&mut app, &ctx, "Complete reduced motion");
@@ -5699,7 +5681,6 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
     assert!(app.list_state.groups[0].tasks.is_empty());
     ready(&mut app, &ctx);
 
-    // Reopening from Completed moves it back to Tasks.
     click_control(&mut app, &ctx, "Completed");
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     click_label(&mut app, &ctx, "Complete with flight");
@@ -5739,7 +5720,6 @@ fn undated_sidebar_keeps_exact_position_when_switching_between_calendar_and_list
         out
     };
 
-    // Settle in Calendar, then switch quickly to List and back.
     render_wide(&mut app, 0.02);
     let cal = render_wide(&mut app, 0.04);
     let cal_heading = label_center(&cal, "Undated · 1");
@@ -5761,7 +5741,6 @@ fn undated_sidebar_keeps_exact_position_when_switching_between_calendar_and_list
         );
     }
 
-    // Verify the List main feed is centered within the central pane on a 1920x1080 screen.
     let today_x = label_center(&list_settled, "Nothing scheduled today.").x;
     assert!(
         today_x > 300.0 && today_x < 900.0,
@@ -5779,8 +5758,6 @@ fn year_to_month_transition_does_not_paint_grid_dividers_over_day_cells() {
     app.reset_calendar();
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
 
-    // Untagged Month background shapes render on top of DaySurface during Year <-> Month
-    // camera transitions, so no filled background rect may cover day-cell interiors.
     fn covers_cell_interior(shape: &Shape) -> bool {
         match shape {
             Shape::Rect(rect) => {
@@ -5808,33 +5785,29 @@ fn error_notifications_do_not_expire_and_dismiss_explicitly_at_window_bottom() {
     let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
     ready(&mut app, &ctx);
 
-    // No footer status text appears at rest.
     let resting = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     assert!(text_positions(&resting, "Unfinished").is_empty());
 
-    // Push a persistent error notification and advance well past all normal banner timeouts.
     let message = "Could Not Save Task Completion. Disk full";
     app.error_notice(message.into(), TaskNoticeAction::CompletionError);
     timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
     let initial = timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
     let label_pos = label_center(&initial, message);
-    // Anchored near the bottom of the 650 px window (no footer offset).
+
     assert!(
         label_pos.y > 570.0 && label_pos.y < 645.0,
         "expected banner anchored to window bottom, got y={}",
         label_pos.y
     );
-    // Uses error styling (ERROR_FILL fill, RED stroke).
+
     assert!(initial.shapes.iter().any(|s| matches!(
         &s.shape,
         Shape::Rect(rect) if rect.fill == ERROR_FILL && rect.stroke.color == RED
     )));
 
-    // After 60 seconds, the error notification is STILL visible (never expires).
     let later = timed_frame(&mut app, &ctx, 60.0, vec![], Modifiers::NONE);
     label_center(&later, message);
 
-    // Clicking Dismiss explicitly removes the error notification.
     ctx.global_style_mut(|s| s.animation_time = 0.0);
     click_control(&mut app, &ctx, "Dismiss");
     let after_dismiss = frame(&mut app, &ctx, vec![], Modifiers::NONE);
@@ -5931,7 +5904,6 @@ fn task_cards_use_priority_and_overdue_tints_with_ink_titles_and_no_priority_foo
         assert_eq!(color, INK, "title color mismatch for {title}");
     }
 
-    // No P{n} footer badges are drawn anywhere on the cards.
     for tag in ["P1", "P3", "P6"] {
         assert!(
             text_positions(&output, tag).is_empty(),
@@ -5989,7 +5961,6 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
         timed_frame(&mut app, &ctx, 0.05, vec![], Modifiers::NONE);
     }
 
-    // 1. Month -> Day: StageZoom owns the card morph; no duplicate boundary flight launches.
     app.set_stage(Stage::Day);
     timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
     timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
@@ -5997,7 +5968,6 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
     finish_transition(&mut app, &ctx);
     assert!(app.day_flights.active.is_empty());
 
-    // 2. Day (today) -> Day (tomorrow): today_id flies Day -> Sidebar, tomorrow_id flies Sidebar -> Day.
     app.navigate(1);
     let mid = timed_frame(&mut app, &ctx, 0.05, vec![], Modifiers::NONE);
     let leaving_today = app
@@ -6020,7 +5990,6 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
     assert!(app.calendar_sidebar.hidden.contains(&today_id));
     assert!(!mid.shapes.is_empty());
 
-    // After 0.25 s both flights land and destination cards are no longer hidden.
     for _ in 0..5 {
         timed_frame(&mut app, &ctx, 0.06, vec![], Modifiers::NONE);
     }
@@ -6028,7 +5997,6 @@ fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
     assert!(app.day_rows.hidden.is_empty());
     assert!(app.calendar_sidebar.hidden.is_empty());
 
-    // 3. Day -> Month: StageZoom owns the return morph; no duplicate boundary flight launches.
     app.set_stage(Stage::Month);
     timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
     timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
@@ -6084,7 +6052,6 @@ fn day_sidebar_flights_handle_offscreen_virtual_rects_edits_and_reduced_motion()
         timed_frame(&mut app, &ctx, 0.03, vec![], Modifiers::NONE);
     }
 
-    // Stepping in Day onto `later` flies the offscreen Later card from its virtual y > 650.
     app.navigate(1);
     timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
     let flight = app
@@ -6103,7 +6070,6 @@ fn day_sidebar_flights_handle_offscreen_virtual_rects_edits_and_reduced_motion()
     }
     assert!(app.day_flights.active.is_empty());
 
-    // Editing its due date off the selected Day flies it from Day -> Sidebar.
     app.act(Action::Edit(offscreen_id));
     let mut editor = app.editor.take().unwrap();
     editor.form.choose_date(DateChoice::Date, today);
@@ -6123,7 +6089,6 @@ fn day_sidebar_flights_handle_offscreen_virtual_rects_edits_and_reduced_motion()
     }
     assert!(app.day_flights.active.is_empty());
 
-    // Reduced motion settles immediately with zero flights.
     ctx.global_style_mut(|s| s.animation_time = 0.0);
     app.navigate(1);
     timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
@@ -6183,7 +6148,6 @@ fn window_too_small_replaces_calendar_content() {
     );
     assert!(!has_small_msg_normal);
 
-    // Ensure the corner push cycle has no positional discontinuities or sudden snaps.
     let mut prev = super::corner_push_pose(0.0);
     let mut max_rebound = 0.0_f32;
     for step in 1..=460 {
@@ -6207,7 +6171,6 @@ fn window_too_small_replaces_calendar_content() {
     }
     assert!(max_rebound > 3.0 && max_rebound <= 5.0);
 
-    // Ensure hot_cold_color stays red -> amber below target and snaps to green once met.
     let green = Color32::from_rgb(30, 122, 75);
     let min_col = super::hot_cold_color(256.0, 256.0, 900.0);
     assert_eq!(min_col, Color32::from_rgb(178, 48, 68));
@@ -6415,7 +6378,6 @@ fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
     }
     assert!(app.snapshot.is_some());
 
-    // Switch to Finance screen and render at both wide and standard window sizes
     app.switch_to_screen(Screen::Finance, 0.0);
     let mut wide_out = ctx.run_ui(
         RawInput {
@@ -6466,11 +6428,152 @@ fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
     assert!(texts.iter().any(|t| t.contains("+$2,500")));
     assert!(texts.iter().any(|t| t.contains("Housing")));
 
-    // New Task from Finance opens editor with category section expanded
     app.act(Action::New(None));
     let editor = app.editor.as_ref().expect("editor should open");
     assert!(editor.finance_expanded);
     assert!(!editor.changed());
+}
+
+#[test]
+fn finance_redesign_dedupes_date_range_uses_neutral_zero_and_received_income() {
+    let ctx = Context::default();
+    style(&ctx);
+    let today = Date::from_ymd_opt(2026, 12, 1).unwrap();
+
+    let empty_worker = Worker::start_sample(Store::default(), today, ctx.clone());
+    let mut empty_app = CalendarApp::with_worker(&ctx, today, empty_worker);
+    for _ in 0..30 {
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| empty_app.show(ui),
+        );
+        out.textures_delta.clear();
+        if empty_app.snapshot.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(empty_app.snapshot.is_some());
+    empty_app.switch_to_screen(Screen::Finance, 0.0);
+    let mut empty_out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
+            ..Default::default()
+        },
+        |ui| empty_app.show(ui),
+    );
+    empty_out.textures_delta.clear();
+
+    fn collect_texts_and_strokes<'a>(
+        shape: &'a epaint::Shape,
+        texts: &mut Vec<&'a str>,
+        curve_colors: &mut Vec<Color32>,
+    ) {
+        match shape {
+            epaint::Shape::Text(text) => texts.push(text.galley.job.text.as_str()),
+            epaint::Shape::LineSegment { stroke, .. } if (stroke.width - 2.2).abs() < 0.05 => {
+                curve_colors.push(stroke.color);
+            }
+            epaint::Shape::Vec(shapes) => {
+                for s in shapes {
+                    collect_texts_and_strokes(s, texts, curve_colors);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut texts = Vec::new();
+    let mut curve_colors = Vec::new();
+    for clipped in &empty_out.shapes {
+        collect_texts_and_strokes(&clipped.shape, &mut texts, &mut curve_colors);
+    }
+
+    let vp = empty_app.finance_state.active_viewport(empty_app.today);
+    let expected_range = format!(
+        "{} – {}",
+        vp.start.format("%-d %b"),
+        vp.end().format("%-d %b %Y")
+    );
+    let range_count = texts.iter().filter(|&&t| t == expected_range).count();
+    assert_eq!(
+        range_count, 1,
+        "date range '{expected_range}' should appear exactly once, got texts: {texts:?}"
+    );
+    assert!(texts.contains(&"No cashflow activity in this window."));
+    assert!(
+        !curve_colors.is_empty(),
+        "expected balance curve segments to be painted"
+    );
+    assert!(
+        curve_colors.contains(&MUTED),
+        "expected past $0 curve segments in MUTED"
+    );
+    assert!(
+        curve_colors.contains(&FINANCE_NEUTRAL_FORECAST),
+        "expected future $0 curve segments in FINANCE_NEUTRAL_FORECAST"
+    );
+    assert!(
+        curve_colors
+            .iter()
+            .all(|&c| c == MUTED || c == FINANCE_NEUTRAL_FORECAST),
+        "flat $0 curve should not use green or red: {curve_colors:?}"
+    );
+
+    let mut store = Store::default();
+    let salary_id = store
+        .add(&Draft {
+            title: "Salary".into(),
+            notes: String::new(),
+            due: Some(today),
+            priority: 5,
+            rule: None,
+            finance: Some(FinanceEntry {
+                kind: FlowKind::Income,
+                cents: 250_000,
+                category: Some("Salary".into()),
+            }),
+        })
+        .unwrap();
+    store.toggle(salary_id).unwrap();
+
+    let worker = Worker::start_sample(store, today, ctx.clone());
+    let mut app = CalendarApp::with_worker(&ctx, today, worker);
+    for _ in 0..30 {
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1200.0))),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        out.textures_delta.clear();
+        if app.snapshot.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(app.snapshot.is_some());
+    app.switch_to_screen(Screen::Finance, 0.0);
+    let mut out = ctx.run_ui(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 1200.0))),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+
+    let mut income_texts = Vec::new();
+    let mut ignored_colors = Vec::new();
+    for clipped in &out.shapes {
+        collect_texts_and_strokes(&clipped.shape, &mut income_texts, &mut ignored_colors);
+    }
+    assert!(income_texts.contains(&"Received"));
+    assert!(!income_texts.contains(&"Paid"));
 }
 
 fn has_label(output: &FullOutput, label: &str) -> bool {
@@ -6495,7 +6598,12 @@ fn row_text_input_rect(output: &FullOutput, row_center_y: f32) -> Rect {
         .map(|(_, node)| node)
         .filter(|node| node.role() == Role::TextInput)
         .filter_map(|node| node.bounds())
-        .map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32)))
+        .map(|b| {
+            Rect::from_min_max(
+                pos2(b.x0 as f32, b.y0 as f32),
+                pos2(b.x1 as f32, b.y1 as f32),
+            )
+        })
         .find(|rect| (rect.center().y - row_center_y).abs() < 4.0)
         .expect("missing TextInput on row")
 }
@@ -6539,7 +6647,6 @@ fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_ca
         }
     };
 
-    // 1. New Task editor: Amount row visible below Priority, Category hidden while empty
     let mut editor = Editor::new(Some(today), today);
     editor.form.title = "Groceries".into();
     editor.focus = false;
@@ -6555,12 +6662,12 @@ fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_ca
     let priority_dec = control_rect(&output, "Decrease Priority");
     let priority_left = priority_dec.right() - 100.0;
     let expense_rect = control_rect(&output, "Expense");
-    assert!(expense_rect.top() > priority_dec.bottom());
-    assert!((expense_rect.left() - priority_left).abs() < 1.0);
-    assert!((expense_rect.height() - components::ACTION_HEIGHT).abs() < 0.1);
     let amount_rect_before = row_text_input_rect(&output, expense_rect.center().y);
+    assert!(expense_rect.top() > priority_dec.bottom());
+    assert!((amount_rect_before.left() - priority_left).abs() < 1.0);
+    assert!(expense_rect.left() > amount_rect_before.right());
+    assert!((expense_rect.height() - components::ACTION_HEIGHT).abs() < 0.1);
 
-    // Toggling Expense <-> Income keeps button and $ input geometry identical
     click(&mut editor, expense_rect.center());
     assert_eq!(editor.form.finance_kind, FlowKind::Income);
     let (output, _, _) = run(&mut editor, vec![]);
@@ -6569,7 +6676,6 @@ fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_ca
     let amount_rect_after = row_text_input_rect(&output, income_rect.center().y);
     assert_eq!(amount_rect_after, amount_rect_before);
 
-    // Saving while amount is empty produces finance == None
     assert!(editor.form.draft(true).unwrap().finance.is_none());
     let (_, _, command) = run(&mut editor, vec![key(Key::Enter, Modifiers::CTRL)]);
     match command {
@@ -6577,7 +6683,6 @@ fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_ca
         _ => panic!("expected Command::Add"),
     }
 
-    // Typing an amount reveals Category and saves a FinanceEntry
     editor.form.finance_amount = "42.50".into();
     editor.form.finance_category = "Food".into();
     let (output, _, _) = run(&mut editor, vec![]);
@@ -6588,13 +6693,11 @@ fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_ca
     assert_eq!(finance.cents, 4250);
     assert_eq!(finance.category.as_deref(), Some("Food"));
 
-    // Clearing the amount hides Category again and omits finance on save
     editor.form.finance_amount.clear();
     let (output, _, _) = run(&mut editor, vec![]);
     assert!(!has_label(&output, "Category"));
     assert!(editor.form.draft(true).unwrap().finance.is_none());
 
-    // 2. Edit Task editor for a priced task
     let mut store = Store::default();
     let id = store
         .add(&Draft {
@@ -6632,10 +6735,93 @@ fn editor_amount_row_is_always_visible_with_fixed_kind_toggle_and_conditional_ca
         edit_amount_before
     );
 
-    // Clearing the amount marks the editor changed, hides Category, and removes finance on save
     edit.form.finance_amount.clear();
     assert!(edit.changed());
     let (output, _, _) = run(&mut edit, vec![]);
     assert!(!has_label(&output, "Category"));
     assert!(edit.form.draft(true).unwrap().finance.is_none());
+}
+
+#[test]
+fn amount_input_leading_sign_switches_expense_and_income() {
+    let today = Date::from_ymd_opt(2026, 11, 25).unwrap();
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    style(&ctx);
+    ctx.global_style_mut(|s| s.animation_time = 0.0);
+
+    let run = |editor: &mut Editor, events: Vec<Event>| {
+        let mut close = false;
+        let mut command = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 900.0))),
+                events,
+                ..Default::default()
+            },
+            |_ui| editor.show(&ctx, today, &[], false, &mut close, &mut command),
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let click = |editor: &mut Editor, pos: Pos2| {
+        run(editor, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            run(
+                editor,
+                vec![Event::PointerButton {
+                    pos,
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    };
+
+    let mut task_editor = Editor::new(Some(today), today);
+    task_editor.focus = false;
+    for _ in 0..3 {
+        run(&mut task_editor, vec![]);
+    }
+    let output = run(&mut task_editor, vec![]);
+    let expense_rect = control_rect(&output, "Expense");
+    let amount_rect = row_text_input_rect(&output, expense_rect.center().y);
+    click(&mut task_editor, amount_rect.center());
+
+    run(&mut task_editor, vec![Event::Text("+".into())]);
+    assert_eq!(task_editor.form.finance_kind, FlowKind::Income);
+    assert_eq!(task_editor.form.finance_amount, "");
+
+    run(&mut task_editor, vec![Event::Text("2".into())]);
+    assert_eq!(task_editor.form.finance_amount, "2");
+    run(&mut task_editor, vec![Event::Text("5".into())]);
+    assert_eq!(task_editor.form.finance_amount, "25");
+
+    run(&mut task_editor, vec![Event::Text(".".into())]);
+    run(&mut task_editor, vec![Event::Text("5".into())]);
+    run(&mut task_editor, vec![Event::Text(".".into())]);
+    run(&mut task_editor, vec![Event::Text("a".into())]);
+    assert_eq!(task_editor.form.finance_amount, "25.5");
+
+    run(&mut task_editor, vec![Event::Text("-".into())]);
+    assert_eq!(task_editor.form.finance_kind, FlowKind::Expense);
+    assert_eq!(task_editor.form.finance_amount, "25.5");
+
+    for _ in 0..4 {
+        run(&mut task_editor, vec![key(Key::Backspace, Modifiers::NONE)]);
+    }
+    assert_eq!(task_editor.form.finance_amount, "");
+    run(&mut task_editor, vec![Event::Text("7".into())]);
+    assert_eq!(task_editor.form.finance_amount, "7");
+
+    run(
+        &mut task_editor,
+        vec![
+            key(Key::A, Modifiers::COMMAND),
+            Event::Paste("+10.50".into()),
+        ],
+    );
+    assert_eq!(task_editor.form.finance_kind, FlowKind::Income);
+    assert_eq!(task_editor.form.finance_amount, "10.50");
 }

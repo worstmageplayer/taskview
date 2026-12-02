@@ -1,16 +1,9 @@
-use crate::model::{
-    Date, FinanceEntry, FlowKind, Id, Store, month, shift_month,
-};
+use crate::model::{Date, FinanceEntry, FlowKind, Id, Store, month, shift_month};
 use chrono::Duration;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const STARTER_CATEGORIES: &[&str] = &[
-    "Housing",
-    "Utilities",
-    "Groceries",
-    "Transport",
-    "Salary",
-];
+pub const STARTER_CATEGORIES: &[&str] =
+    &["Housing", "Utilities", "Groceries", "Transport", "Salary"];
 
 pub const MIN_SPAN_DAYS: i64 = 7;
 pub const MAX_SPAN_DAYS: i64 = 730;
@@ -133,8 +126,10 @@ impl CategoryFilter {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PricedSource {
-    Materialized(Id),
-    Projected { series: Id, index: u32 },
+    Task(Id),
+    ProjectedTask { series: Id, index: u32 },
+    Transaction(Id),
+    ProjectedTransaction { series: Id, index: u32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +167,7 @@ pub struct MonthlyCashflow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerStatus {
     Paid,
+    Received,
     Pending,
     Scheduled,
 }
@@ -180,6 +176,7 @@ impl LedgerStatus {
     pub fn label(self) -> &'static str {
         match self {
             Self::Paid => "Paid",
+            Self::Received => "Received",
             Self::Pending => "Pending",
             Self::Scheduled => "Scheduled",
         }
@@ -239,6 +236,22 @@ pub fn known_categories(store: &Store) -> Vec<String> {
             }
         }
     }
+    for tx in store.transactions.values() {
+        if let Some(cat) = tx.finance.category.as_deref() {
+            let key = cat.to_lowercase();
+            if seen.insert(key) {
+                used.push(cat.to_owned());
+            }
+        }
+    }
+    for series in store.transaction_series.values() {
+        if let Some(cat) = series.finance.category.as_deref() {
+            let key = cat.to_lowercase();
+            if seen.insert(key) {
+                used.push(cat.to_owned());
+            }
+        }
+    }
     used.sort_by_key(|c| c.to_lowercase());
     for &starter in STARTER_CATEGORIES {
         if seen.insert(starter.to_lowercase()) {
@@ -261,7 +274,7 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
             continue;
         }
         items.push(PricedItem {
-            source: PricedSource::Materialized(task.id),
+            source: PricedSource::Task(task.id),
             title: task.title.clone(),
             date,
             priority: task.priority,
@@ -285,7 +298,7 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
             }
             if date >= start && !series.excluded.contains(&index) {
                 items.push(PricedItem {
-                    source: PricedSource::Projected {
+                    source: PricedSource::ProjectedTask {
                         series: series.id,
                         index,
                     },
@@ -295,6 +308,51 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
                     done: false,
                     recurring: true,
                     finance: finance.clone(),
+                });
+            }
+            let Some(next) = index.checked_add(1) else {
+                break;
+            };
+            index = next;
+        }
+    }
+
+    for tx in store.transactions.values() {
+        if tx.date < start || tx.date > end {
+            continue;
+        }
+        items.push(PricedItem {
+            source: PricedSource::Transaction(tx.id),
+            title: tx.title.clone(),
+            date: tx.date,
+            priority: u32::MAX,
+            done: false,
+            recurring: tx.occurrence.is_some(),
+            finance: tx.finance.clone(),
+        });
+    }
+
+    for series in store.transaction_series.values() {
+        let mut index = series.next_index;
+        while series.stopped_before.is_none_or(|stop| index < stop) {
+            let Some(date) = series.rule.at(series.start, index) else {
+                break;
+            };
+            if date > end {
+                break;
+            }
+            if date >= start && !series.excluded.contains(&index) {
+                items.push(PricedItem {
+                    source: PricedSource::ProjectedTransaction {
+                        series: series.id,
+                        index,
+                    },
+                    title: series.title.clone(),
+                    date,
+                    priority: u32::MAX,
+                    done: false,
+                    recurring: true,
+                    finance: series.finance.clone(),
                 });
             }
             let Some(next) = index.checked_add(1) else {
@@ -329,7 +387,21 @@ fn earliest_priced_date(store: &Store) -> Option<Date> {
     }
     for series in store.series.values() {
         if series.finance.is_some()
-            && series.stopped_before.is_none_or(|stop| series.next_index < stop)
+            && series
+                .stopped_before
+                .is_none_or(|stop| series.next_index < stop)
+            && let Some(date) = series.rule.at(series.start, series.next_index)
+        {
+            earliest = Some(earliest.map_or(date, |e| e.min(date)));
+        }
+    }
+    for tx in store.transactions.values() {
+        earliest = Some(earliest.map_or(tx.date, |e| e.min(tx.date)));
+    }
+    for series in store.transaction_series.values() {
+        if series
+            .stopped_before
+            .is_none_or(|stop| series.next_index < stop)
             && let Some(date) = series.rule.at(series.start, series.next_index)
         {
             earliest = Some(earliest.map_or(date, |e| e.min(date)));
@@ -386,7 +458,6 @@ pub fn build_report(
         0
     };
 
-    // Build daily balance series across [start, end]
     let capacity = viewport.span_days.clamp(0, MAX_SPAN_DAYS) as usize;
     let mut points = Vec::with_capacity(capacity);
     let mut running_day_balance = start_prev_balance;
@@ -410,7 +481,6 @@ pub fn build_report(
         cursor = next;
     }
 
-    // Window items, totals, category chips, monthly P&L, and accounting ledger
     let mut window_in_cents = 0u64;
     let mut window_out_cents = 0u64;
     let mut cat_map: BTreeMap<Option<String>, (String, u64, u64, usize)> = BTreeMap::new();
@@ -461,9 +531,24 @@ pub fn build_report(
 
         if filter.matches(item.finance.category.as_deref()) {
             let status = match item.source {
-                PricedSource::Materialized(_) if item.done => LedgerStatus::Paid,
-                PricedSource::Materialized(_) if item.date <= today => LedgerStatus::Pending,
-                _ => LedgerStatus::Scheduled,
+                PricedSource::Task(_) if item.done => match item.finance.kind {
+                    FlowKind::Income => LedgerStatus::Received,
+                    FlowKind::Expense => LedgerStatus::Paid,
+                },
+                PricedSource::Task(_) if item.date <= today => LedgerStatus::Pending,
+                PricedSource::Task(_) | PricedSource::ProjectedTask { .. } => {
+                    LedgerStatus::Scheduled
+                }
+                PricedSource::Transaction(_) | PricedSource::ProjectedTransaction { .. } => {
+                    if item.date <= today {
+                        match item.finance.kind {
+                            FlowKind::Income => LedgerStatus::Received,
+                            FlowKind::Expense => LedgerStatus::Paid,
+                        }
+                    } else {
+                        LedgerStatus::Scheduled
+                    }
+                }
             };
             ledger.push(LedgerRow {
                 item,
@@ -476,7 +561,7 @@ pub fn build_report(
     let window_net_cents = net_i64(window_in_cents, window_out_cents);
 
     let today_month = month(today);
-    let months: Vec<MonthlyCashflow> = month_totals
+    let mut months: Vec<MonthlyCashflow> = month_totals
         .into_iter()
         .map(|(month_start, (in_cents, out_cents))| {
             let net_cents = net_i64(in_cents, out_cents);
@@ -496,6 +581,18 @@ pub fn build_report(
             }
         })
         .collect();
+    if let (Some(first), Some(last)) = (
+        months
+            .iter()
+            .position(|m| m.in_cents > 0 || m.out_cents > 0),
+        months
+            .iter()
+            .rposition(|m| m.in_cents > 0 || m.out_cents > 0),
+    ) {
+        months = months.drain(first..=last).collect();
+    } else {
+        months.clear();
+    }
 
     let mut categories: Vec<CategorySummary> = cat_map
         .into_iter()
@@ -520,7 +617,6 @@ pub fn build_report(
             .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
     });
 
-    // Unpaid due expenses across all materialized tasks with due <= today and !done
     let mut unpaid_due_count = 0usize;
     let mut unpaid_due_cents = 0u64;
     for task in store.tasks.values() {
@@ -664,7 +760,7 @@ mod tests {
     fn balance_starts_at_zero_before_earliest_task_and_accumulates_running_balance() {
         let today = d("2026-12-10");
         let mut store = Store::default();
-        // Past expense on Dec 8: -$200 (Dec 7 is $0, Dec 8 is -$200)
+
         let past_bill = store
             .add(&priced_draft(
                 "Electric Bill",
@@ -675,7 +771,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        // Future expense on Dec 12: -$1,200 (drops balance to -$1,400)
+
         store
             .add(&priced_draft(
                 "Rent",
@@ -686,7 +782,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        // Future income on Dec 15: +$2,500 (brings balance to +$1,100)
+
         store
             .add(&priced_draft(
                 "Salary",
@@ -726,7 +822,6 @@ mod tests {
         assert_eq!(report.ledger[1].running_balance_cents, -140_000);
         assert_eq!(report.ledger[2].running_balance_cents, 110_000);
 
-        // Panning to a later viewport preserves the exact same cumulative balance
         let later_vp = FinanceViewport::new(d("2026-12-11"), 6);
         let later_report = build_report(&store, today, later_vp, &CategoryFilter::All);
         assert_eq!(
@@ -739,7 +834,6 @@ mod tests {
             -140_000
         );
 
-        // Marking the past bill paid clears Unpaid Due without shifting the balance curve
         store.toggle(past_bill).unwrap();
         let paid_report = build_report(&store, today, viewport, &CategoryFilter::All);
         assert_eq!(paid_report.unpaid_due_count, 0);
@@ -792,7 +886,7 @@ mod tests {
             ))
             .unwrap();
 
-        let viewport = FinanceViewport::new(d("2026-12-01"), 90); // Dec, Jan, Feb
+        let viewport = FinanceViewport::new(d("2026-12-01"), 90);
         let report = build_report(&store, today, viewport, &CategoryFilter::All);
         assert_eq!(report.months.len(), 3);
         assert_eq!(report.months[0].in_cents, 300_000);
@@ -801,7 +895,6 @@ mod tests {
         assert!((report.months[0].savings_rate_pct.unwrap() - 40.0).abs() < 0.01);
         assert_eq!(report.undated_ids, vec![undated_id]);
 
-        // Category filter restricts ledger only, preserving full account running balance
         let housing = build_report(
             &store,
             today,
@@ -828,5 +921,333 @@ mod tests {
         assert_eq!(vp.span_days, MAX_SPAN_DAYS);
         vp.pan_days(15);
         assert_eq!(vp.span_days, MAX_SPAN_DAYS);
+    }
+
+    #[test]
+    fn completed_income_is_received_and_completed_expense_is_paid() {
+        let today = d("2026-12-10");
+        let mut store = Store::default();
+        let income_id = store
+            .add(&priced_draft(
+                "Salary",
+                Some(d("2026-12-08")),
+                FlowKind::Income,
+                250_000,
+                Some("Salary"),
+                None,
+            ))
+            .unwrap();
+        let expense_id = store
+            .add(&priced_draft(
+                "Electric Bill",
+                Some(d("2026-12-09")),
+                FlowKind::Expense,
+                20_000,
+                Some("Utilities"),
+                None,
+            ))
+            .unwrap();
+
+        let viewport = FinanceViewport::new(d("2026-12-01"), 30);
+        let before = build_report(&store, today, viewport, &CategoryFilter::All);
+        assert_eq!(before.ledger[0].status, LedgerStatus::Pending);
+        assert_eq!(before.ledger[1].status, LedgerStatus::Pending);
+
+        store.toggle(income_id).unwrap();
+        store.toggle(expense_id).unwrap();
+
+        let after = build_report(&store, today, viewport, &CategoryFilter::All);
+        assert_eq!(after.ledger[0].status, LedgerStatus::Received);
+        assert_eq!(after.ledger[0].status.label(), "Received");
+        assert_eq!(after.ledger[1].status, LedgerStatus::Paid);
+        assert_eq!(after.ledger[1].status.label(), "Paid");
+    }
+
+    #[test]
+    fn monthly_cashflow_trims_leading_and_trailing_zero_months_preserving_interior_zeros() {
+        let today = d("2026-12-01");
+        let mut store = Store::default();
+        let viewport = FinanceViewport::new(d("2026-10-01"), 180);
+
+        let empty_report = build_report(&store, today, viewport, &CategoryFilter::All);
+        assert!(empty_report.months.is_empty());
+
+        store
+            .add(&priced_draft(
+                "November Freelance",
+                Some(d("2026-11-15")),
+                FlowKind::Income,
+                100_000,
+                None,
+                None,
+            ))
+            .unwrap();
+        store
+            .add(&priced_draft(
+                "February Rent",
+                Some(d("2027-02-01")),
+                FlowKind::Expense,
+                80_000,
+                None,
+                None,
+            ))
+            .unwrap();
+
+        let report = build_report(&store, today, viewport, &CategoryFilter::All);
+        let labels: Vec<&str> = report.months.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels, vec!["Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027"]);
+        assert_eq!(report.months[1].in_cents, 0);
+        assert_eq!(report.months[1].out_cents, 0);
+        assert_eq!(report.months[2].in_cents, 0);
+        assert_eq!(report.months[2].out_cents, 0);
+    }
+
+    #[test]
+    fn transactions_stay_out_of_task_index_and_auto_settle_in_finance() {
+        use crate::model::{Index, TransactionDraft};
+
+        let today = d("2026-12-10");
+        let mut store = Store::default();
+
+        let tx_groceries = store
+            .add_transaction(&TransactionDraft {
+                title: "Groceries".into(),
+                notes: String::new(),
+                date: d("2026-12-08"),
+                rule: None,
+                finance: FinanceEntry {
+                    kind: FlowKind::Expense,
+                    cents: 8_500,
+                    category: Some("Groceries".into()),
+                },
+            })
+            .unwrap();
+        let tx_salary = store
+            .add_transaction(&TransactionDraft {
+                title: "Salary".into(),
+                notes: String::new(),
+                date: d("2026-12-10"),
+                rule: None,
+                finance: FinanceEntry {
+                    kind: FlowKind::Income,
+                    cents: 300_000,
+                    category: Some("Salary".into()),
+                },
+            })
+            .unwrap();
+        let tx_future = store
+            .add_transaction(&TransactionDraft {
+                title: "Netflix".into(),
+                notes: String::new(),
+                date: d("2026-12-20"),
+                rule: None,
+                finance: FinanceEntry {
+                    kind: FlowKind::Expense,
+                    cents: 1_500,
+                    category: Some("Subscriptions".into()),
+                },
+            })
+            .unwrap();
+        let bill_task = store
+            .add(&priced_draft(
+                "Electric Bill",
+                Some(d("2026-12-09")),
+                FlowKind::Expense,
+                14_000,
+                Some("Utilities"),
+                None,
+            ))
+            .unwrap();
+
+        let index = Index::new(&store, today);
+        assert_eq!(index.unfinished, 1);
+        assert_eq!(index.overdue, vec![bill_task]);
+        assert!(index.on(d("2026-12-08")).is_empty());
+        assert!(index.on(d("2026-12-10")).is_empty());
+        assert!(index.on(d("2026-12-20")).is_empty());
+
+        let viewport = FinanceViewport::new(d("2026-12-01"), 30);
+        let report = build_report(&store, today, viewport, &CategoryFilter::All);
+        assert_eq!(report.ledger.len(), 4);
+
+        assert_eq!(report.unpaid_due_count, 1);
+        assert_eq!(report.unpaid_due_cents, 14_000);
+
+        assert_eq!(report.window_in_cents, 300_000);
+        assert_eq!(report.window_out_cents, 8_500 + 14_000 + 1_500);
+
+        let status_for = |source: PricedSource| {
+            report
+                .ledger
+                .iter()
+                .find(|r| r.item.source == source)
+                .unwrap()
+                .status
+        };
+        assert_eq!(
+            status_for(PricedSource::Transaction(tx_groceries)),
+            LedgerStatus::Paid
+        );
+        assert_eq!(
+            status_for(PricedSource::Task(bill_task)),
+            LedgerStatus::Pending
+        );
+        assert_eq!(
+            status_for(PricedSource::Transaction(tx_salary)),
+            LedgerStatus::Received
+        );
+        assert_eq!(
+            status_for(PricedSource::Transaction(tx_future)),
+            LedgerStatus::Scheduled
+        );
+        assert!(
+            known_categories(&store)
+                .iter()
+                .any(|c| c == "Subscriptions")
+        );
+    }
+
+    #[test]
+    fn convert_between_task_and_transaction_and_v3_backwards_compat() {
+        use crate::model::{Index, TransactionDraft};
+
+        let today = d("2026-12-10");
+        let mut store = Store::default();
+        let bill_id = store
+            .add(&priced_draft(
+                "Internet Bill",
+                Some(d("2026-12-09")),
+                FlowKind::Expense,
+                7_000,
+                Some("Utilities"),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(Index::new(&store, today).overdue, vec![bill_id]);
+
+        let tx_id = store
+            .convert_task_to_transaction(
+                bill_id,
+                &TransactionDraft {
+                    title: "Internet Auto-Pay".into(),
+                    notes: String::new(),
+                    date: d("2026-12-09"),
+                    rule: None,
+                    finance: FinanceEntry {
+                        kind: FlowKind::Expense,
+                        cents: 7_000,
+                        category: Some("Utilities".into()),
+                    },
+                },
+                false,
+                d("2027-12-31"),
+            )
+            .unwrap();
+        assert!(!store.tasks.contains_key(&bill_id));
+        assert!(store.transactions.contains_key(&tx_id));
+        assert!(Index::new(&store, today).overdue.is_empty());
+
+        let json = serde_json::to_string(&store).unwrap();
+        let reloaded: Store = serde_json::from_str(&json).unwrap();
+        reloaded.validate().unwrap();
+        assert_eq!(reloaded, store);
+
+        let legacy_v3 = r#"{"version":3,"next_id":1,"tasks":{},"series":{}}"#;
+        let legacy: Store = serde_json::from_str(legacy_v3).unwrap();
+        legacy.validate().unwrap();
+        assert!(legacy.transactions.is_empty());
+        assert!(legacy.transaction_series.is_empty());
+
+        let new_task_id = store
+            .convert_transaction_to_task(
+                tx_id,
+                &priced_draft(
+                    "Internet Bill",
+                    Some(d("2026-12-09")),
+                    FlowKind::Expense,
+                    7_000,
+                    Some("Utilities"),
+                    None,
+                ),
+                false,
+                d("2027-12-31"),
+            )
+            .unwrap();
+        assert!(!store.transactions.contains_key(&tx_id));
+        assert!(store.tasks.contains_key(&new_task_id));
+        assert_eq!(Index::new(&store, today).overdue, vec![new_task_id]);
+    }
+
+    #[test]
+    fn recurring_transaction_projects_auto_settles_and_supports_edits() {
+        use crate::model::{Index, TransactionDraft};
+
+        let today = d("2026-12-10");
+        let mut store = Store::default();
+        let series_id = store
+            .add_transaction(&TransactionDraft {
+                title: "Gym".into(),
+                notes: String::new(),
+                date: d("2026-12-01"),
+                rule: Some(Rule {
+                    frequency: Frequency::Months,
+                    interval: 1,
+                    ending: Ending::Count(3),
+                }),
+                finance: FinanceEntry {
+                    kind: FlowKind::Expense,
+                    cents: 5_000,
+                    category: Some("Fitness".into()),
+                },
+            })
+            .unwrap();
+        store.ensure(d("2026-12-31")).unwrap();
+        assert_eq!(store.transactions.len(), 1);
+        assert!(Index::new(&store, today).dates.is_empty());
+
+        let viewport = FinanceViewport::new(d("2026-12-01"), 90);
+        let report = build_report(&store, today, viewport, &CategoryFilter::All);
+        assert_eq!(report.ledger.len(), 3);
+        assert_eq!(report.ledger[0].status, LedgerStatus::Paid);
+        assert_eq!(report.ledger[1].status, LedgerStatus::Scheduled);
+        assert_eq!(report.ledger[2].status, LedgerStatus::Scheduled);
+        assert!(matches!(
+            report.ledger[1].item.source,
+            PricedSource::ProjectedTransaction { series, index: 1 } if series == series_id
+        ));
+
+        store.ensure(d("2027-02-28")).unwrap();
+        let jan_id = store
+            .transactions
+            .values()
+            .find(|t| t.date == d("2027-01-01"))
+            .unwrap()
+            .id;
+        store
+            .edit_transaction(
+                jan_id,
+                &TransactionDraft {
+                    title: "Gym (Holiday Discount)".into(),
+                    notes: String::new(),
+                    date: d("2027-01-02"),
+                    rule: None,
+                    finance: FinanceEntry {
+                        kind: FlowKind::Expense,
+                        cents: 2_500,
+                        category: Some("Fitness".into()),
+                    },
+                },
+                false,
+                d("2027-02-28"),
+            )
+            .unwrap();
+        assert_eq!(store.transactions[&jan_id].finance.cents, 2_500);
+        assert!(
+            store.transactions[&jan_id]
+                .occurrence
+                .as_ref()
+                .unwrap()
+                .modified
+        );
     }
 }

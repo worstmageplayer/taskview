@@ -1,6 +1,3 @@
-//! Soft Wisteria custom pastel palette.
-//! Keep palette values and application roles together so every custom-painted
-//! view and egui widget uses the same theme.
 use super::*;
 
 pub(super) const CONTROL_RADIUS: u8 = 11;
@@ -9,49 +6,48 @@ pub(super) const PANEL_RADIUS: u8 = 16;
 pub(super) const DIALOG_RADIUS: u8 = 18;
 pub(super) const DATE_MARKER_RADIUS: u8 = 9;
 
-/// Concentric inner corner radius for a child inset inside a rounded container.
 pub(super) const fn concentric_radius(outer: u8, inset: u8) -> u8 {
     outer.saturating_sub(inset)
 }
 
-/// Icon stroke weights paired with surrounding Regular/SemiBold typography.
 pub(super) const ICON_STROKE_CAPTION: f32 = 1.2;
 pub(super) const ICON_STROKE_REGULAR: f32 = 1.4;
 pub(super) const ICON_STROKE_SEMIBOLD: f32 = 1.8;
 
-pub(super) const INK: Color32 = Color32::from_rgb(56, 50, 71); // Warm Plum-Charcoal
-pub(super) const MUTED: Color32 = Color32::from_rgb(92, 85, 110); // Soft Mauve-Slate
-pub(super) const BASE: Color32 = Color32::from_rgb(252, 251, 249); // Crisp Warm White
-pub(super) const PAPER: Color32 = Color32::from_rgb(245, 241, 236); // Warm Cream Paper
-pub(super) const RAIL: Color32 = Color32::from_rgb(236, 232, 244); // Pastel Lavender Mist
-pub(super) const WEEKEND: Color32 = Color32::from_rgb(249, 247, 249); // Whisper Lilac-Cream
-pub(super) const LINE: Color32 = Color32::from_rgb(223, 217, 210); // Warm Stone Hairline
+pub(super) const INK: Color32 = Color32::from_rgb(56, 50, 71);
+pub(super) const MUTED: Color32 = Color32::from_rgb(92, 85, 110);
+pub(super) const BASE: Color32 = Color32::from_rgb(252, 251, 249);
+pub(super) const PAPER: Color32 = Color32::from_rgb(245, 241, 236);
+pub(super) const RAIL: Color32 = Color32::from_rgb(236, 232, 244);
+pub(super) const WEEKEND: Color32 = Color32::from_rgb(249, 247, 249);
+pub(super) const LINE: Color32 = Color32::from_rgb(223, 217, 210);
 pub(super) const FIELD_STROKE: Color32 = LINE;
-pub(super) const ACCENT: Color32 = Color32::from_rgb(110, 91, 166); // Dusty Wisteria
-pub(super) const FOCUS: Color32 = Color32::from_rgb(72, 103, 190); // Soft Cornflower Blue (OKLCH L=0.535)
-pub(super) const RED: Color32 = Color32::from_rgb(161, 52, 77); // Muted Rose-Berry (OKLCH L=0.491)
-pub(super) const FINANCE_POSITIVE: Color32 = Color32::from_rgb(45, 122, 86); // Dusty Sage-Green (#2D7A56, OKLCH L=0.50)
-pub(super) const FINANCE_POSITIVE_FORECAST: Color32 = Color32::from_rgb(136, 183, 160); // Soft Sage Mist (#88B7A0)
-pub(super) const FINANCE_NEGATIVE_FORECAST: Color32 = Color32::from_rgb(206, 136, 152); // Soft Rose-Berry Mist (#CE8898)
+pub(super) const ACCENT: Color32 = Color32::from_rgb(110, 91, 166);
+pub(super) const FOCUS: Color32 = Color32::from_rgb(72, 103, 190);
+pub(super) const RED: Color32 = Color32::from_rgb(161, 52, 77);
+pub(super) const FINANCE_POSITIVE: Color32 = Color32::from_rgb(45, 122, 86);
+pub(super) const FINANCE_POSITIVE_FORECAST: Color32 = Color32::from_rgb(136, 183, 160);
+pub(super) const FINANCE_NEGATIVE_FORECAST: Color32 = Color32::from_rgb(206, 136, 152);
+pub(super) const FINANCE_NEUTRAL_FORECAST: Color32 = Color32::from_rgb(167, 161, 181);
 pub(super) const ON_ACCENT: Color32 = BASE;
-// Opaque blends keep animated surfaces and contrast independent of their backdrop.
-pub(super) const TASK_FILL: Color32 = Color32::from_rgb(230, 233, 250); // Pastel Periwinkle Pill
-pub(super) const SELECTION: Color32 = Color32::from_rgb(232, 224, 250); // Pastel Lilac
+
+pub(super) const TASK_FILL: Color32 = Color32::from_rgb(230, 233, 250);
+pub(super) const SELECTION: Color32 = Color32::from_rgb(232, 224, 250);
 pub(super) const COMPLETED: Color32 = PAPER;
-// Precomputed OKLCH mixes (verified against `tint()` in unit tests).
-pub(super) const COMPLETED_HOVER: Color32 = Color32::from_rgb(236, 230, 225); // tint(COMPLETED, INK, 0.05)
-pub(super) const COMPLETED_PRESSED: Color32 = Color32::from_rgb(230, 224, 218); // tint(COMPLETED, INK, 0.08)
-// Shared interaction roles. Widgets must consume these colors, not mix their own.
+
+pub(super) const COMPLETED_HOVER: Color32 = Color32::from_rgb(236, 230, 225);
+pub(super) const COMPLETED_PRESSED: Color32 = Color32::from_rgb(230, 224, 218);
+
 pub(super) const HOVER: Color32 = Color32::from_rgb(239, 234, 249);
 pub(super) const PRESSED: Color32 = Color32::from_rgb(226, 217, 245);
-pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(90, 74, 137); // tint(ACCENT, BLACK, 0.13)
-pub(super) const PRIMARY_PRESSED: Color32 = Color32::from_rgb(77, 63, 118); // tint(ACCENT, BLACK, 0.22)
+pub(super) const PRIMARY_HOVER: Color32 = Color32::from_rgb(90, 74, 137);
+pub(super) const PRIMARY_PRESSED: Color32 = Color32::from_rgb(77, 63, 118);
 pub(super) const ERROR_FILL: Color32 = Color32::from_rgb(252, 232, 236);
-pub(super) const ERROR_HOVER: Color32 = Color32::from_rgb(247, 219, 225); // tint(ERROR_FILL, RED, 0.07)
-pub(super) const ERROR_PRESSED: Color32 = Color32::from_rgb(241, 207, 213); // tint(ERROR_FILL, RED, 0.14)
-pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(100, 82, 155); // OKLCH L=0.491
-pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(23, 110, 106); // OKLCH L=0.489
-pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(65, 94, 156); // OKLCH L=0.490
+pub(super) const ERROR_HOVER: Color32 = Color32::from_rgb(247, 219, 225);
+pub(super) const ERROR_PRESSED: Color32 = Color32::from_rgb(241, 207, 213);
+pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(100, 82, 155);
+pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(23, 110, 106);
+pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(65, 94, 156);
 pub(super) const MODAL_BACKDROP: Color32 = Color32::from_black_alpha(100);
 
 pub(super) fn modal_backdrop(opacity: f32) -> Color32 {
@@ -202,7 +198,6 @@ fn oklch_to_rgb(l: f32, c: f32, h: f32) -> Color32 {
     Color32::from_rgb(linear_to_srgb(r), linear_to_srgb(g), linear_to_srgb(bl))
 }
 
-/// Interpolate between two sRGB colors in OKLCH space using shortest-arc hue blending.
 pub(super) fn tint(base: Color32, accent: Color32, amount: f32) -> Color32 {
     let t = amount.clamp(0.0, 1.0);
     let a0 = f32::from(base.a());
@@ -234,8 +229,6 @@ pub(super) fn tint(base: Color32, accent: Color32, amount: f32) -> Color32 {
     }
 }
 
-/// Hot-cold gradient from red-berry through warm amber to green for window resize feedback,
-/// interpolated in OKLCH space to preserve saturation across the transition.
 pub(super) fn hot_cold_color(value: f32, min_resize: f32, target: f32) -> Color32 {
     if value >= target {
         return Color32::from_rgb(30, 122, 75);
@@ -263,10 +256,6 @@ fn sample_oklch_stops(stops: &[(f32, f32, f32, f32)], w: f32) -> (f32, f32, f32)
     (l, c, h)
 }
 
-/// Rest, hover, and pressed fills for a task card using a continuous asymptotic
-/// OKLCH gradient (`w = 4 / (4 + priority - 1)`) from blossom peach through
-/// honey buttercream, sage mint, soft seafoam, and powder sky toward a wisteria
-/// mist limit, or a continuous rose-blush gradient when overdue.
 pub(super) fn task_card_colors(
     priority: u32,
     overdue: bool,
@@ -281,12 +270,12 @@ pub(super) fn task_card_colors(
         (0.952 - 0.048 * w, 0.012 + 0.034 * w, 4.5)
     } else {
         const STOPS: &[(f32, f32, f32, f32)] = &[
-            (1.00, 0.916, 0.048, 39.0),  // Blossom Peach
-            (0.80, 0.946, 0.056, 86.0),  // Honey Buttercream
-            (0.66, 0.942, 0.036, 155.0), // Sage Mint
-            (0.55, 0.945, 0.030, 186.0), // Soft Seafoam
-            (0.45, 0.944, 0.028, 248.0), // Powder Sky
-            (0.00, 0.944, 0.026, 288.0), // Wisteria Mist
+            (1.00, 0.916, 0.048, 39.0),
+            (0.80, 0.946, 0.056, 86.0),
+            (0.66, 0.942, 0.036, 155.0),
+            (0.55, 0.945, 0.030, 186.0),
+            (0.45, 0.944, 0.028, 248.0),
+            (0.00, 0.944, 0.026, 288.0),
         ];
         sample_oklch_stops(STOPS, w)
     };
@@ -314,16 +303,16 @@ pub(super) fn visuals() -> Visuals {
     v.selection.bg_fill = SELECTION;
     v.selection.stroke = Stroke::new(1.5, FOCUS);
     v.text_cursor.stroke.color = ACCENT;
-    for (widget, fill, border) in [
-        (&mut v.widgets.noninteractive, PAPER, Color32::TRANSPARENT),
-        (&mut v.widgets.inactive, PAPER, Color32::TRANSPARENT),
-        (&mut v.widgets.hovered, HOVER, Color32::TRANSPARENT),
-        (&mut v.widgets.active, PRESSED, Color32::TRANSPARENT),
-        (&mut v.widgets.open, SELECTION, Color32::TRANSPARENT),
+    for (widget, fill) in [
+        (&mut v.widgets.noninteractive, PAPER),
+        (&mut v.widgets.inactive, PAPER),
+        (&mut v.widgets.hovered, HOVER),
+        (&mut v.widgets.active, PRESSED),
+        (&mut v.widgets.open, SELECTION),
     ] {
         widget.bg_fill = fill;
         widget.weak_bg_fill = fill;
-        widget.bg_stroke = Stroke::new(1.0, border);
+        widget.bg_stroke = Stroke::NONE;
         widget.fg_stroke = Stroke::new(1.0, INK);
         widget.expansion = 0.0;
         widget.corner_radius = CornerRadius::same(CONTROL_RADIUS);
@@ -335,8 +324,6 @@ pub(super) fn visuals() -> Visuals {
     v
 }
 
-/// Apply continuous corners after the widgets and transition renderer have both
-/// used the original rectangles for layout, hit testing, and interpolation.
 pub(super) struct ContinuousCorners;
 
 impl Plugin for ContinuousCorners {
@@ -392,7 +379,7 @@ pub(super) fn continuous_corners(shape: &mut Shape) {
                 }
                 for step in 0..=8 {
                     let t = step as f32 / 8.0;
-                    // The cubic has zero curvature where it joins each edge.
+
                     points.push(
                         corner + reach * (incoming * (1.0 - t).powi(3) + outgoing * t.powi(3)),
                     );
@@ -484,7 +471,7 @@ mod tests {
                 output.textures_delta.clear();
                 (rows, viewport, current)
             };
-            // Let the popup finish its sizing pass before exercising its rows.
+
             render(vec![]);
             render(vec![]);
             let (baseline, _, _) = render(vec![]);
@@ -553,7 +540,7 @@ mod tests {
         let baseline = render(vec![]);
         for target in 0..baseline.len() {
             let pos = baseline[target].center();
-            // Button visuals use the preceding frame's interaction state.
+
             for _ in 0..3 {
                 render(vec![Event::PointerMoved(pos)]);
             }
@@ -667,7 +654,7 @@ mod tests {
             };
             linear(color.r()) * 0.2126 + linear(color.g()) * 0.7152 + linear(color.b()) * 0.0722
         };
-        // Normal gradient spans pastel peach -> yellow -> mint green -> sky blue -> pale blue.
+
         let (p1, _, _) = task_card_colors(1, false, false);
         let (p2, _, _) = task_card_colors(2, false, false);
         let (p3, _, _) = task_card_colors(3, false, false);
@@ -681,7 +668,6 @@ mod tests {
         assert!(p12.b() > p12.r());
         assert!(p_max.b() > p_max.r() && p_max != COMPLETED && p_max != p12);
 
-        // Overdue overrides hue to Red and tapers smoothly up to u32::MAX.
         let overdue_rest: Vec<_> = [1, 2, 3, 5, 12, 100, u32::MAX]
             .into_iter()
             .map(|p| task_card_colors(p, true, false).0)
@@ -691,7 +677,6 @@ mod tests {
             assert!(luminance(pair[0]) < luminance(pair[1]));
         }
 
-        // Completed tasks always use the neutral Completed colors.
         for priority in [1, 2, 3, 4, 5, 12, u32::MAX] {
             for overdue in [false, true] {
                 assert_eq!(
@@ -711,7 +696,6 @@ mod tests {
         assert_eq!(ERROR_HOVER, tint(ERROR_FILL, RED, 0.07));
         assert_eq!(ERROR_PRESSED, tint(ERROR_FILL, RED, 0.14));
 
-        // Midpoint of hot_cold_color preserves OKLCH chroma instead of desaturating.
         let mid = hot_cold_color(500.0, 256.0, 900.0);
         let (_, c, _) = rgb_to_oklch(mid);
         assert!(c > 0.13, "expected vibrant OKLCH midpoint chroma, got {c}");

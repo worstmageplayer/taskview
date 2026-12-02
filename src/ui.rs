@@ -103,6 +103,7 @@ use transition::*;
 enum Action {
     New(Option<Date>),
     Edit(Id),
+    EditTransaction(Id),
     Toggle(Id),
     Day(Date),
     Month(Date),
@@ -408,12 +409,49 @@ impl CalendarApp {
     fn can_create_task(&self) -> bool {
         self.list || self.finance || self.visible_stage() != Stage::Year
     }
+    fn resolve_pending_projected(&mut self) {
+        let Some(pending) = self.finance_state.pending_projected else {
+            return;
+        };
+        let Some(snap) = &self.snapshot else {
+            return;
+        };
+        match pending {
+            PendingProjected::Task { series, index } => {
+                if let Some((&task_id, _)) = snap.store.tasks.iter().find(|(_, task)| {
+                    task.occurrence
+                        .as_ref()
+                        .is_some_and(|o| o.series == series && o.index == index)
+                }) {
+                    self.finance_state.pending_projected = None;
+                    if self.editor.is_none() {
+                        self.editor = Some(Editor::edit(task_id, &snap.store, self.today));
+                    }
+                }
+            }
+            PendingProjected::Transaction { series, index } => {
+                if let Some((&tx_id, _)) = snap.store.transactions.iter().find(|(_, tx)| {
+                    tx.occurrence
+                        .as_ref()
+                        .is_some_and(|o| o.series == series && o.index == index)
+                }) {
+                    self.finance_state.pending_projected = None;
+                    if self.editor.is_none() {
+                        self.editor =
+                            Some(Editor::edit_transaction(tx_id, &snap.store, self.today));
+                    }
+                }
+            }
+        }
+    }
     fn send(&mut self, command: Command) -> bool {
         if self.pending {
             return false;
         }
         let deletion_message = match &command {
-            Command::Remove(_, true) => Some("This and Future Occurrences Deleted".to_owned()),
+            Command::Remove(_, true) | Command::RemoveTransaction(_, true) => {
+                Some("This and Future Occurrences Deleted".to_owned())
+            }
             Command::Remove(id, false) => Some(
                 self.snapshot
                     .as_ref()
@@ -421,6 +459,15 @@ impl CalendarApp {
                     .map_or_else(
                         || "Task Deleted".to_owned(),
                         |task| format!("Deleted “{}”", notice_title(&task.title)),
+                    ),
+            ),
+            Command::RemoveTransaction(id, false) => Some(
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.store.transactions.get(id))
+                    .map_or_else(
+                        || "Transaction Deleted".to_owned(),
+                        |tx| format!("Deleted “{}”", notice_title(&tx.title)),
                     ),
             ),
             _ => None,
@@ -652,8 +699,7 @@ impl CalendarApp {
                         .snapshot
                         .as_ref()
                         .is_some_and(|old| Arc::ptr_eq(old, &snapshot));
-                    // Completion changes paint, not text or row heights. Recurrence
-                    // can add another occurrence, which still needs a full refresh.
+
                     let completion_only = is_toggle
                         && self
                             .snapshot
@@ -670,19 +716,7 @@ impl CalendarApp {
                         self.sidebar_overdue.insert(position, task.id);
                     }
                     self.snapshot = Some(snapshot);
-                    if let Some((series, index)) = self.finance_state.pending_projected
-                        && let Some(snap) = &self.snapshot
-                        && let Some((&task_id, _)) = snap.store.tasks.iter().find(|(_, task)| {
-                            task.occurrence
-                                .as_ref()
-                                .is_some_and(|o| o.series == series && o.index == index)
-                        })
-                    {
-                        self.finance_state.pending_projected = None;
-                        if self.editor.is_none() {
-                            self.editor = Some(Editor::edit(task_id, &snap.store, self.today));
-                        }
-                    }
+                    self.resolve_pending_projected();
                     if reopened_overdue.is_some() {
                         self.refresh_overdue();
                     }
@@ -734,19 +768,7 @@ impl CalendarApp {
                         let save_failed = self.submitted_deletion.take().is_none();
                         if let Some(snapshot) = self.rollback_snapshot.take() {
                             self.snapshot = Some(snapshot);
-                    if let Some((series, index)) = self.finance_state.pending_projected
-                        && let Some(snap) = &self.snapshot
-                        && let Some((&task_id, _)) = snap.store.tasks.iter().find(|(_, task)| {
-                            task.occurrence
-                                .as_ref()
-                                .is_some_and(|o| o.series == series && o.index == index)
-                        })
-                    {
-                        self.finance_state.pending_projected = None;
-                        if self.editor.is_none() {
-                            self.editor = Some(Editor::edit(task_id, &snap.store, self.today));
-                        }
-                    }
+                            self.resolve_pending_projected();
                             self.refresh_after_task_change();
                         }
                         let mut notified = false;
@@ -838,7 +860,6 @@ impl CalendarApp {
         }
     }
 
-    /// Returns the task ID when the banner opens a task in the active view.
     fn show_notification_banner(&mut self, ctx: &Context, bottom_edge: f32) -> Option<Id> {
         if self.editor.is_some() {
             self.banner.clear_exit();
@@ -1176,8 +1197,7 @@ impl CalendarApp {
         if !self.has_active_overdue(snapshot) {
             return Vec::new();
         }
-        // Keep saved members (including cards retained for quick reopening) and
-        // add pending reopens until the worker confirms their membership.
+
         let mut ids = self.sidebar_overdue.clone();
         for id in self.completions.pending.keys() {
             if let Some(task) = snapshot.store.tasks.get(id)
@@ -1421,7 +1441,11 @@ impl CalendarApp {
                     (self.is_calendar() && self.visible_stage() == Stage::Day)
                         .then_some(self.selected)
                 });
-                self.editor = Some(Editor::new_with_finance(due, self.today, self.finance));
+                self.editor = Some(if self.finance {
+                    Editor::new_transaction(due.unwrap_or(self.today), self.today)
+                } else {
+                    Editor::new(due, self.today)
+                });
             }
             Action::Edit(id) => {
                 if let Some(s) = &self.snapshot
@@ -1432,6 +1456,17 @@ impl CalendarApp {
                         .is_none_or(|old| old.store.tasks.contains_key(&id))
                 {
                     self.editor = Some(Editor::edit(id, &s.store, self.today));
+                }
+            }
+            Action::EditTransaction(id) => {
+                if let Some(s) = &self.snapshot
+                    && s.store.transactions.contains_key(&id)
+                    && self
+                        .rollback_snapshot
+                        .as_ref()
+                        .is_none_or(|old| old.store.transactions.contains_key(&id))
+                {
+                    self.editor = Some(Editor::edit_transaction(id, &s.store, self.today));
                 }
             }
             Action::Toggle(id) => {
@@ -1677,13 +1712,7 @@ impl CalendarApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if self.finance {
-                                let vp = self.finance_state.active_viewport(self.today);
-                                let range = format!(
-                                    "{} – {}",
-                                    vp.start.format("%-d %b"),
-                                    vp.end().format("%-d %b %Y")
-                                );
-                                ui.label(strong_text(range, 13.5).color(MUTED));
+                                self.finance_state.render_toolbar_controls(ui, self.today);
                             } else if self.list {
                                 let active = self.list_view == ListView::Completed;
                                 if self
@@ -1997,18 +2026,31 @@ impl CalendarApp {
         }
         for action in finance_actions {
             match action {
-                FinanceAction::EditMaterialized(id) => actions.push(Action::Edit(id)),
-                FinanceAction::EditProjected {
+                FinanceAction::EditTask(id) => actions.push(Action::Edit(id)),
+                FinanceAction::EditTransaction(id) => actions.push(Action::EditTransaction(id)),
+                FinanceAction::EditProjectedTask {
                     series,
                     index,
                     date,
                 } => {
-                    self.finance_state.pending_projected = Some((series, index));
+                    self.finance_state.pending_projected =
+                        Some(PendingProjected::Task { series, index });
                     let target = self.ensured.max(date);
                     self.ensured = target;
                     self.send(Command::Ensure(target, self.today));
                 }
-                FinanceAction::ToggleMaterialized(id) => actions.push(Action::Toggle(id)),
+                FinanceAction::EditProjectedTransaction {
+                    series,
+                    index,
+                    date,
+                } => {
+                    self.finance_state.pending_projected =
+                        Some(PendingProjected::Transaction { series, index });
+                    let target = self.ensured.max(date);
+                    self.ensured = target;
+                    self.send(Command::Ensure(target, self.today));
+                }
+                FinanceAction::ToggleTask(id) => actions.push(Action::Toggle(id)),
             }
         }
         for action in actions {
@@ -2109,7 +2151,11 @@ impl CalendarApp {
         components::action_with_icon(
             &mut ui,
             components::Icon::Plus,
-            "New Task",
+            if self.finance {
+                "New Transaction"
+            } else {
+                "New Task"
+            },
             components::ButtonKind::Primary,
         )
         .clicked()
@@ -2227,8 +2273,7 @@ impl CalendarApp {
         let base_len = (short_side * 0.08).clamp(16.0, 26.0);
         let arm_len = base_len * (1.0 + 0.40 * squish);
         let thick = 6.0 * (1.0 - 0.35 * squish);
-        // Keep the stroke's outer edge at `outer_gap` from the window wall so `outer_gap == 0`
-        // pins the bracket flush against the corner while it compresses thinner and spreads longer.
+
         let inset = outer_gap + thick * 0.5;
         let bracket_color = ACCENT;
         for (sx, sy) in [(-1.0_f32, -1.0_f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
@@ -2304,25 +2349,20 @@ fn corner_push_pose(time: f64) -> (f32, f32) {
     if t < 0.40 {
         (rest, 0.0)
     } else if t < 0.76 {
-        // Accelerate into rigid wall contact (cubic ease-in).
         let u = (t - 0.40) / 0.36;
         let ease = u * u * u;
         (rest * (1.0 - ease), 0.0)
     } else if t < 0.84 {
-        // Fast forceful compression against the corner.
         let u = (t - 0.76) / 0.08;
         let ease = 1.0 - (1.0 - u).powi(3);
         (0.0, ease)
     } else if t < 0.89 {
-        // Brief hold under pressure.
         (0.0, 1.0)
     } else if t < 1.07 {
-        // Slower sponge-like unsquish while staying pressed flush against the wall.
         let u = (t - 0.89) / 0.18;
         let sponge = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 + 0.45 * u);
         (0.0, (1.0 - sponge).max(0.0))
     } else if t < 1.27 {
-        // Slight, smooth elastic rebound off the corner before driving back in.
         let u = (t - 1.07) / 0.20;
         let gap = if u < 0.45 {
             let v = u / 0.45;
@@ -2333,20 +2373,16 @@ fn corner_push_pose(time: f64) -> (f32, f32) {
         };
         (gap, 0.0)
     } else if t < 1.34 {
-        // Second forceful squish directly against the corner.
         let u = (t - 1.27) / 0.07;
         let ease = 1.0 - (1.0 - u).powi(3);
         (0.0, 0.85 * ease)
     } else if t < 1.39 {
-        // Brief second hold under pressure.
         (0.0, 0.85)
     } else if t < 1.58 {
-        // Sponge unsquish back to unstrained shape while still flush at the corner.
         let u = (t - 1.39) / 0.19;
         let sponge = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 + 0.45 * u);
         (0.0, (0.85 * (1.0 - sponge)).max(0.0))
     } else if t < 1.90 {
-        // Smooth glide back to rest position.
         let u = (t - 1.58) / 0.32;
         let ease = 1.0 - (1.0 - u).powi(2);
         (rest * ease, 0.0)
@@ -2394,8 +2430,7 @@ fn occurrence_scope(ui: &mut Ui, future: &mut bool) {
 fn primary(ui: &mut Ui, text: &str) -> Response {
     components::action(ui, text, components::ButtonKind::Primary)
 }
-// Center visible glyph ink rather than the font's ascender/descender box.
-// Kept shared with animation geometry so entering/leaving a view cannot nudge text.
+
 fn aligned_galley(at: Pos2, anchor: Align2, text: Arc<egui::Galley>, color: Color32) -> Shape {
     let bounds = if text.mesh_bounds.is_finite() && text.mesh_bounds.is_positive() {
         text.mesh_bounds
