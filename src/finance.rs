@@ -1,5 +1,5 @@
 use crate::model::{
-    Date, FinanceBalance, FinanceEntry, FlowKind, Id, Store, month, shift_month,
+    Date, FinanceEntry, FlowKind, Id, Store, month, shift_month,
 };
 use chrono::Duration;
 use std::collections::{BTreeMap, BTreeSet};
@@ -207,8 +207,6 @@ pub struct CategorySummary {
 pub struct FinanceReport {
     pub start: Date,
     pub end: Date,
-    pub anchor: FinanceBalance,
-    pub has_explicit_balance: bool,
     pub today_balance_cents: i64,
     pub window_in_cents: u64,
     pub window_out_cents: u64,
@@ -322,24 +320,30 @@ fn net_i64(in_cents: u64, out_cents: u64) -> i64 {
     i.saturating_sub(o)
 }
 
-fn balance_at_date(anchor: FinanceBalance, daily_net: &BTreeMap<Date, i64>, target: Date) -> i64 {
-    if target == anchor.as_of {
-        anchor.cents
-    } else if target > anchor.as_of {
-        let mut bal = anchor.cents;
-        for (&date, &net) in daily_net.range((std::ops::Bound::Excluded(anchor.as_of), std::ops::Bound::Included(target))) {
-            let _ = date;
-            bal = bal.saturating_add(net);
+fn earliest_priced_date(store: &Store) -> Option<Date> {
+    let mut earliest: Option<Date> = None;
+    for task in store.tasks.values() {
+        if let (Some(date), Some(_)) = (task.due, task.finance.as_ref()) {
+            earliest = Some(earliest.map_or(date, |e| e.min(date)));
         }
-        bal
-    } else {
-        let mut bal = anchor.cents;
-        for (&date, &net) in daily_net.range((std::ops::Bound::Excluded(target), std::ops::Bound::Included(anchor.as_of))) {
-            let _ = date;
-            bal = bal.saturating_sub(net);
-        }
-        bal
     }
+    for series in store.series.values() {
+        if series.finance.is_some()
+            && series.stopped_before.is_none_or(|stop| series.next_index < stop)
+            && let Some(date) = series.rule.at(series.start, series.next_index)
+        {
+            earliest = Some(earliest.map_or(date, |e| e.min(date)));
+        }
+    }
+    earliest
+}
+
+fn balance_at_date(daily_net: &BTreeMap<Date, i64>, target: Date) -> i64 {
+    let mut bal: i64 = 0;
+    for (&_date, &net) in daily_net.range(..=target) {
+        bal = bal.saturating_add(net);
+    }
+    bal
 }
 
 pub fn build_report(
@@ -350,14 +354,10 @@ pub fn build_report(
 ) -> FinanceReport {
     let start = viewport.start;
     let end = viewport.end();
-    let has_explicit_balance = store.balance.is_some();
-    let anchor = store.balance.unwrap_or(FinanceBalance {
-        cents: 0,
-        as_of: today,
-    });
 
-    let collect_start = start.min(anchor.as_of).min(today);
-    let collect_end = end.max(anchor.as_of).max(today);
+    let collect_start =
+        earliest_priced_date(store).map_or(start.min(today), |e| e.min(start).min(today));
+    let collect_end = end.max(today);
     let all_span_items = collect_priced_items(store, collect_start, collect_end);
 
     let mut daily_in: BTreeMap<Date, u64> = BTreeMap::new();
@@ -378,14 +378,12 @@ pub fn build_report(
         *net_entry = net_entry.saturating_add(item.finance.signed_cents());
     }
 
-    let today_balance_cents = balance_at_date(anchor, &daily_net, today);
+    let today_balance_cents = balance_at_date(&daily_net, today);
     let start_prev = shift_days(start, -1);
     let start_prev_balance = if start_prev < start {
-        balance_at_date(anchor, &daily_net, start_prev)
+        balance_at_date(&daily_net, start_prev)
     } else {
-        // Only possible at Date::MIN boundary
-        balance_at_date(anchor, &daily_net, start)
-            .saturating_sub(daily_net.get(&start).copied().unwrap_or(0))
+        0
     };
 
     // Build daily balance series across [start, end]
@@ -559,8 +557,6 @@ pub fn build_report(
     FinanceReport {
         start,
         end,
-        anchor,
-        has_explicit_balance,
         today_balance_cents,
         window_in_cents,
         window_out_cents,
@@ -580,7 +576,7 @@ mod tests {
     use super::*;
     use crate::model::{
         Draft, Ending, Frequency, Rule, format_balance_cents, format_cents, format_signed_cents,
-        parse_amount_cents, parse_signed_balance_cents,
+        parse_amount_cents,
     };
     use crate::persistence::TaskFile;
 
@@ -622,14 +618,6 @@ mod tests {
         assert!(parse_amount_cents("-50").is_err());
         assert!(parse_amount_cents("12.345").is_err());
 
-        assert_eq!(parse_signed_balance_cents("0").unwrap(), 0);
-        assert_eq!(parse_signed_balance_cents("$4,200").unwrap(), 420_000);
-        assert_eq!(parse_signed_balance_cents("-150.5").unwrap(), -15_050);
-        assert_eq!(parse_signed_balance_cents("$-150.50").unwrap(), -15_050);
-        assert_eq!(parse_signed_balance_cents("-$150.50").unwrap(), -15_050);
-        assert!(parse_signed_balance_cents("").is_err());
-        assert!(parse_signed_balance_cents("--5").is_err());
-
         assert_eq!(format_cents(180_000), "$1,800");
         assert_eq!(format_cents(1_250), "$12.50");
         assert_eq!(format_signed_cents(240_000), "+$2,400");
@@ -641,7 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_storage_roundtrips_finance_and_balance_and_rejects_v2() {
+    fn v3_storage_roundtrips_finance_and_rejects_v2() {
         let dir = tempfile::tempdir().unwrap();
         let v2_path = dir.path().join("legacy.json");
         let v2_raw = r#"{"version":2,"next_id":1,"tasks":{},"series":{}}"#;
@@ -661,24 +649,11 @@ mod tests {
                 None,
             ))
             .unwrap();
-        store
-            .set_balance(FinanceBalance {
-                cents: 420_000,
-                as_of: d("2026-12-01"),
-            })
-            .unwrap();
         file.save(&store).unwrap();
         drop(file);
 
         let (_file, loaded) = TaskFile::open(&v3_path).unwrap();
         assert_eq!(loaded.version, 3);
-        assert_eq!(
-            loaded.balance,
-            Some(FinanceBalance {
-                cents: 420_000,
-                as_of: d("2026-12-01"),
-            })
-        );
         let finance = loaded.tasks[&id].finance.as_ref().unwrap();
         assert_eq!(finance.kind, FlowKind::Expense);
         assert_eq!(finance.cents, 180_000);
@@ -686,17 +661,10 @@ mod tests {
     }
 
     #[test]
-    fn balance_anchor_computes_past_today_future_and_ledger_running_balance() {
+    fn balance_starts_at_zero_before_earliest_task_and_accumulates_running_balance() {
         let today = d("2026-12-10");
         let mut store = Store::default();
-        // Anchor: $1,000 as of Dec 10
-        store
-            .set_balance(FinanceBalance {
-                cents: 100_000,
-                as_of: today,
-            })
-            .unwrap();
-        // Past expense on Dec 8: -$200 (means Dec 7 balance was $1,200)
+        // Past expense on Dec 8: -$200 (Dec 7 is $0, Dec 8 is -$200)
         let past_bill = store
             .add(&priced_draft(
                 "Electric Bill",
@@ -707,7 +675,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        // Future expense on Dec 12: -$1,200 (drops balance to -$200)
+        // Future expense on Dec 12: -$1,200 (drops balance to -$1,400)
         store
             .add(&priced_draft(
                 "Rent",
@@ -718,7 +686,7 @@ mod tests {
                 None,
             ))
             .unwrap();
-        // Future income on Dec 15: +$2,500 (brings balance to +$2,300)
+        // Future income on Dec 15: +$2,500 (brings balance to +$1,100)
         store
             .add(&priced_draft(
                 "Salary",
@@ -733,7 +701,7 @@ mod tests {
         let viewport = FinanceViewport::new(d("2026-12-07"), 10);
         let report = build_report(&store, today, viewport, &CategoryFilter::All);
 
-        assert_eq!(report.today_balance_cents, 100_000);
+        assert_eq!(report.today_balance_cents, -20_000);
         assert_eq!(report.unpaid_due_count, 1);
         assert_eq!(report.unpaid_due_cents, 20_000);
 
@@ -745,18 +713,31 @@ mod tests {
                 .map(|p| p.balance_cents)
                 .unwrap()
         };
-        assert_eq!(bal("2026-12-07"), 120_000);
-        assert_eq!(bal("2026-12-08"), 100_000);
-        assert_eq!(bal("2026-12-10"), 100_000);
-        assert_eq!(bal("2026-12-12"), -20_000);
-        assert_eq!(bal("2026-12-15"), 230_000);
+        assert_eq!(bal("2026-12-07"), 0);
+        assert_eq!(bal("2026-12-08"), -20_000);
+        assert_eq!(bal("2026-12-10"), -20_000);
+        assert_eq!(bal("2026-12-12"), -140_000);
+        assert_eq!(bal("2026-12-15"), 110_000);
 
         assert_eq!(report.ledger.len(), 3);
         assert_eq!(report.ledger[0].status, LedgerStatus::Pending);
-        assert_eq!(report.ledger[0].running_balance_cents, 100_000);
+        assert_eq!(report.ledger[0].running_balance_cents, -20_000);
         assert_eq!(report.ledger[1].status, LedgerStatus::Scheduled);
-        assert_eq!(report.ledger[1].running_balance_cents, -20_000);
-        assert_eq!(report.ledger[2].running_balance_cents, 230_000);
+        assert_eq!(report.ledger[1].running_balance_cents, -140_000);
+        assert_eq!(report.ledger[2].running_balance_cents, 110_000);
+
+        // Panning to a later viewport preserves the exact same cumulative balance
+        let later_vp = FinanceViewport::new(d("2026-12-11"), 6);
+        let later_report = build_report(&store, today, later_vp, &CategoryFilter::All);
+        assert_eq!(
+            later_report
+                .points
+                .iter()
+                .find(|p| p.date == d("2026-12-12"))
+                .unwrap()
+                .balance_cents,
+            -140_000
+        );
 
         // Marking the past bill paid clears Unpaid Due without shifting the balance curve
         store.toggle(past_bill).unwrap();
@@ -764,7 +745,7 @@ mod tests {
         assert_eq!(paid_report.unpaid_due_count, 0);
         assert_eq!(paid_report.unpaid_due_cents, 0);
         assert_eq!(paid_report.ledger[0].status, LedgerStatus::Paid);
-        assert_eq!(paid_report.today_balance_cents, 100_000);
+        assert_eq!(paid_report.today_balance_cents, -20_000);
     }
 
     #[test]

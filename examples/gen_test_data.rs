@@ -2,8 +2,7 @@ use chrono::{Datelike, Duration, Local};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use taskview::model::{
-    Date, Draft, Ending, FinanceBalance, FinanceEntry, FlowKind, Frequency, Rule, Store,
-    shift_month,
+    Date, Draft, Ending, FinanceEntry, FlowKind, Frequency, Rule, Store, shift_month,
 };
 
 fn shift_days(date: Date, days: i64) -> Date {
@@ -55,13 +54,6 @@ fn income(cents: u64, category: Option<&str>) -> Option<FinanceEntry> {
 
 fn build_test_store(today: Date) -> Result<Store, String> {
     let mut store = Store::default();
-
-    // Anchor current balance at $1,200 as of today so the past car repair before payday
-    // produces a clear green -> red zero-crossing dip -> green recovery in both 1M and 3M views.
-    store.set_balance(FinanceBalance {
-        cents: 120_000,
-        as_of: today,
-    })?;
 
     let materialize_through = shift_days(today, 45);
 

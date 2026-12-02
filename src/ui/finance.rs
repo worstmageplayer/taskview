@@ -11,7 +11,6 @@ pub(super) enum FinanceAction {
     EditMaterialized(Id),
     EditProjected { series: Id, index: u32, date: Date },
     ToggleMaterialized(Id),
-    SetBalance(FinanceBalance),
 }
 
 pub(super) struct FinanceState {
@@ -21,9 +20,6 @@ pub(super) struct FinanceState {
     pub(super) pending_projected: Option<(Id, u32)>,
     pub(super) pan_remainder_days: f32,
     pub(super) hovered_date: Option<Date>,
-    pub(super) editing_balance: bool,
-    pub(super) balance_input: String,
-    pub(super) balance_error: Option<String>,
 }
 
 impl Default for FinanceState {
@@ -35,9 +31,6 @@ impl Default for FinanceState {
             pending_projected: None,
             pan_remainder_days: 0.0,
             hovered_date: None,
-            editing_balance: false,
-            balance_input: String::new(),
-            balance_error: None,
         }
     }
 }
@@ -94,8 +87,6 @@ impl FinanceState {
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
                                 ui.set_width((content_width - 32.0).max(200.0));
-                                self.render_headline_and_balance(ui, report, today, out_actions);
-                                ui.add_space(12.0);
                                 self.render_balance_chart_panel(ui, report, today);
                                 ui.add_space(14.0);
                                 render_summary_strip(ui, report);
@@ -155,147 +146,6 @@ impl FinanceState {
             scroll.state.clamped_offset().y,
             scroll.content_size.y,
         );
-    }
-
-    fn render_headline_and_balance(
-        &mut self,
-        ui: &mut Ui,
-        report: &FinanceReport,
-        today: Date,
-        out_actions: &mut Vec<FinanceAction>,
-    ) {
-        let hovered_pt = self
-            .hovered_date
-            .and_then(|d| report.points.iter().find(|p| p.date == d).copied());
-
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                let (headline_cents, subtitle, subtitle_color, day_flow) =
-                    if let Some(pt) = hovered_pt {
-                        let delta = pt.balance_cents.saturating_sub(report.today_balance_cents);
-                        let delta_str = if report.today_balance_cents != 0 {
-                            let pct = (delta as f64
-                                / report.today_balance_cents.unsigned_abs() as f64)
-                                * 100.0;
-                            format!("{} ({:+.1}%) vs Today", format_signed_cents(delta), pct)
-                        } else {
-                            format!("{} vs Today", format_signed_cents(delta))
-                        };
-                        let date_str = if pt.date == today {
-                            "Today".to_owned()
-                        } else if pt.is_future {
-                            format!("{} · Projected", pt.date.format("%a, %-d %b %Y"))
-                        } else {
-                            pt.date.format("%a, %-d %b %Y").to_string()
-                        };
-                        let color = if pt.is_future {
-                            MUTED
-                        } else if delta >= 0 {
-                            FINANCE_POSITIVE
-                        } else {
-                            RED
-                        };
-                        let flow = if pt.in_cents > 0 || pt.out_cents > 0 {
-                            Some(format!(
-                                "In {}  ·  Out {}",
-                                format_cents(pt.in_cents),
-                                format_cents(pt.out_cents)
-                            ))
-                        } else {
-                            None
-                        };
-                        (
-                            pt.balance_cents,
-                            format!("{date_str}  ·  {delta_str}"),
-                            color,
-                            flow,
-                        )
-                    } else {
-                        let sub = if report.has_explicit_balance {
-                            format!(
-                                "Today's Balance  ·  Anchored {}",
-                                report.anchor.as_of.format("%-d %b %Y")
-                            )
-                        } else {
-                            "Today's Balance  ·  Set your current balance to anchor".to_owned()
-                        };
-                        (report.today_balance_cents, sub, MUTED, None)
-                    };
-
-                let headline_color = if headline_cents < 0 { RED } else { INK };
-                ui.label(
-                    strong_text(format_balance_cents(headline_cents), 28.0).color(headline_color),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(RichText::new(subtitle).size(12.5).color(subtitle_color));
-                    if let Some(flow) = day_flow {
-                        ui.label(RichText::new(flow).size(12.0).color(MUTED));
-                    }
-                });
-            });
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.editing_balance {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let save_clicked = primary(ui, "Save").clicked();
-                            let cancel_clicked =
-                                components::action(ui, "Cancel", components::ButtonKind::Secondary)
-                                    .clicked();
-                            let edit_resp = ui.add(
-                                TextEdit::singleline(&mut self.balance_input)
-                                    .desired_width(115.0)
-                                    .hint_text("e.g. 4200")
-                                    .margin(vec2(10.0, 8.0)),
-                            );
-                            let enter_pressed = edit_resp.lost_focus()
-                                && ui.input(|i| i.key_pressed(Key::Enter));
-                            let esc_pressed = ui.input(|i| i.key_pressed(Key::Escape));
-
-                            if cancel_clicked || esc_pressed {
-                                self.editing_balance = false;
-                                self.balance_error = None;
-                            } else if save_clicked || enter_pressed {
-                                match parse_signed_balance_cents(&self.balance_input) {
-                                    Ok(cents) => {
-                                        out_actions.push(FinanceAction::SetBalance(
-                                            FinanceBalance {
-                                                cents,
-                                                as_of: today,
-                                            },
-                                        ));
-                                        self.editing_balance = false;
-                                        self.balance_error = None;
-                                    }
-                                    Err(err) => {
-                                        self.balance_error = Some(err);
-                                    }
-                                }
-                            }
-                        });
-                        if let Some(err) = &self.balance_error {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(err).size(11.5).color(RED));
-                        }
-                    });
-                } else {
-                    let btn_label = if report.has_explicit_balance {
-                        "Update Balance"
-                    } else {
-                        "Set Balance"
-                    };
-                    if components::action(ui, btn_label, components::ButtonKind::Secondary)
-                        .clicked()
-                    {
-                        self.editing_balance = true;
-                        self.balance_input = format_balance_input(report.today_balance_cents);
-                        self.balance_error = None;
-                    }
-                }
-            });
-        });
     }
 
     fn render_balance_chart_panel(&mut self, ui: &mut Ui, report: &FinanceReport, today: Date) {

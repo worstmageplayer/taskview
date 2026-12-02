@@ -84,28 +84,7 @@ pub(crate) fn paint_scaled(
     color: Color32,
 ) {
     let mut shapes = Vec::new();
-    collect_shapes(icon, center, scale, weight, color, color, &mut shapes);
-    for shape in shapes {
-        painter.add(shape);
-    }
-}
-
-pub(crate) fn paint_pencil_duocolor(
-    painter: &Painter,
-    center: Pos2,
-    body: Color32,
-    tip: Color32,
-) {
-    let mut shapes = Vec::new();
-    collect_shapes(
-        Icon::EditPencil,
-        center,
-        1.0,
-        IconWeight::Regular,
-        body,
-        tip,
-        &mut shapes,
-    );
+    collect_shapes(icon, center, scale, weight, color, &mut shapes);
     for shape in shapes {
         painter.add(shape);
     }
@@ -119,7 +98,7 @@ pub(crate) fn build_shape(
     color: Color32,
 ) -> Shape {
     let mut shapes = Vec::new();
-    collect_shapes(icon, center, scale, weight, color, color, &mut shapes);
+    collect_shapes(icon, center, scale, weight, color, &mut shapes);
     Shape::Vec(shapes)
 }
 
@@ -207,7 +186,6 @@ fn collect_shapes(
     scale: f32,
     weight: IconWeight,
     color: Color32,
-    tip_color: Color32,
     out: &mut Vec<Shape>,
 ) {
     let pt = |x: f32, y: f32| center + vec2(x * scale, y * scale);
@@ -252,10 +230,10 @@ fn collect_shapes(
             );
         }
         Icon::EditPencil => {
-            // Soft rounded-butt pencil body + collar + tip
-            let tip_stroke = Stroke::new(weight.stroke_width(), tip_color);
-            out.push(Shape::line(
+            // Single clean rounded-butt pencil outline + eraser collar
+            out.push(Shape::closed_line(
                 vec![
+                    pt(-4.6, 4.6),
                     pt(-4.0, 1.8),
                     pt(1.9, -4.1),
                     pt(2.6, -4.45),
@@ -266,10 +244,6 @@ fn collect_shapes(
                     pt(-1.8, 4.0),
                 ],
                 stroke,
-            ));
-            out.push(Shape::closed_line(
-                vec![pt(-4.0, 1.8), pt(-1.8, 4.0), pt(-4.6, 4.6)],
-                tip_stroke,
             ));
             out.push(Shape::line_segment([pt(0.6, -2.8), pt(2.8, -0.6)], stroke));
         }

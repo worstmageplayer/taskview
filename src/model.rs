@@ -203,24 +203,6 @@ impl Rule {
 pub const MAX_FINANCE_CENTS: u64 = 999_999_999_999;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FinanceBalance {
-    pub cents: i64,
-    pub as_of: Date,
-}
-
-impl FinanceBalance {
-    pub fn validate(&self) -> Result<()> {
-        if self.cents.unsigned_abs() > MAX_FINANCE_CENTS {
-            return Err("Balance amount is too large.".into());
-        }
-        if !(1..=9999).contains(&self.as_of.year()) {
-            return Err("Choose a balance date between years 1 and 9999.".into());
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum FlowKind {
     Income,
     Expense,
@@ -323,15 +305,6 @@ pub fn format_amount_input(cents: u64) -> String {
     }
 }
 
-pub fn format_balance_input(cents: i64) -> String {
-    let magnitude = format_amount_input(cents.unsigned_abs());
-    if cents < 0 {
-        format!("-{magnitude}")
-    } else {
-        magnitude
-    }
-}
-
 fn parse_unsigned_dollars_to_cents(raw: &str) -> Result<u64> {
     let mut parts = raw.split('.');
     let whole_str = parts.next().unwrap_or("");
@@ -390,38 +363,6 @@ pub fn parse_amount_cents(raw: &str) -> Result<u64> {
     Ok(cents)
 }
 
-pub fn parse_signed_balance_cents(raw: &str) -> Result<i64> {
-    let mut s = raw.trim();
-    if s.is_empty() {
-        return Err("Enter a balance amount (for example 2500 or -150.50).".into());
-    }
-    let mut negative = false;
-    if let Some(rest) = s.strip_prefix('-') {
-        negative = true;
-        s = rest.trim();
-    } else if let Some(rest) = s.strip_prefix('+') {
-        s = rest.trim();
-    }
-    if let Some(rest) = s.strip_prefix('$') {
-        s = rest.trim();
-    }
-    if let Some(rest) = s.strip_prefix('-') {
-        if negative {
-            return Err("Enter a valid dollar amount (for example 2500 or -150.50).".into());
-        }
-        negative = true;
-        s = rest.trim();
-    }
-    let cleaned: String = s.chars().filter(|&c| c != ',').collect();
-    let cents = parse_unsigned_dollars_to_cents(&cleaned)?;
-    let signed = i64::try_from(cents).map_err(|_| "Balance amount is too large.".to_owned())?;
-    Ok(if negative {
-        signed.saturating_neg()
-    } else {
-        signed
-    })
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occurrence {
     pub series: Id,
@@ -461,8 +402,6 @@ pub struct Store {
     pub next_id: Id,
     pub tasks: BTreeMap<Id, Task>,
     pub series: BTreeMap<Id, Series>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub balance: Option<FinanceBalance>,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -471,7 +410,6 @@ impl Default for Store {
             next_id: 1,
             tasks: BTreeMap::new(),
             series: BTreeMap::new(),
-            balance: None,
         }
     }
 }
@@ -582,21 +520,12 @@ impl Store {
             .ok_or("Task IDs are exhausted.")?;
         Ok(id)
     }
-    pub fn set_balance(&mut self, balance: FinanceBalance) -> Result<()> {
-        balance.validate()?;
-        self.balance = Some(balance);
-        Ok(())
-    }
-
     pub fn validate(&self) -> Result<()> {
         if self.version != 3 {
             return Err("Unsupported task file; choose a new JSON path.".into());
         }
         if self.next_id == 0 {
             return Err("Invalid next task ID.".into());
-        }
-        if let Some(balance) = self.balance {
-            balance.validate()?;
         }
         let mut slots = BTreeSet::new();
         for (id, t) in &self.tasks {

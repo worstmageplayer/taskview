@@ -6397,14 +6397,6 @@ fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
         })
         .unwrap();
 
-    // Set an explicit current balance anchor and render Finance at both wide and standard sizes
-    store
-        .set_balance(FinanceBalance {
-            cents: 300_000,
-            as_of: today,
-        })
-        .unwrap();
-
     let worker = Worker::start_sample(store, today, ctx.clone());
     let mut app = CalendarApp::with_worker(&ctx, today, worker);
     for _ in 0..5 {
@@ -6457,8 +6449,8 @@ fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
         collect_texts(&clipped.shape, &mut texts);
     }
     assert!(texts.contains(&"Finance"));
-    assert!(texts.contains(&"$3,000"));
-    assert!(texts.contains(&"Update Balance"));
+    assert!(!texts.contains(&"Set Balance"));
+    assert!(!texts.contains(&"Update Balance"));
     assert!(texts.contains(&"1W"));
     assert!(texts.contains(&"1M"));
     assert!(texts.contains(&"3M"));
@@ -6473,38 +6465,6 @@ fn finance_screen_renders_chart_categories_and_opens_expanded_editor() {
     assert!(texts.iter().any(|t| t.contains("-$1,800")));
     assert!(texts.iter().any(|t| t.contains("+$2,500")));
     assert!(texts.iter().any(|t| t.contains("Housing")));
-
-    // Update balance through Worker command and verify it persists in snapshot
-    app.send(Command::SetBalance(FinanceBalance {
-        cents: 500_000,
-        as_of: today,
-    }));
-    for _ in 0..5 {
-        let mut step = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
-                ..Default::default()
-            },
-            |ui| app.show(ui),
-        );
-        step.textures_delta.clear();
-        if app
-            .snapshot
-            .as_ref()
-            .and_then(|s| s.store.balance)
-            .is_some_and(|b| b.cents == 500_000)
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert_eq!(
-        app.snapshot
-            .as_ref()
-            .and_then(|s| s.store.balance)
-            .map(|b| b.cents),
-        Some(500_000)
-    );
 
     // New Task from Finance opens editor with category section expanded
     app.act(Action::New(None));

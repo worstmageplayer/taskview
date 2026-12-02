@@ -199,8 +199,15 @@ pub(crate) fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32)
     );
 }
 
-fn paint_pencil(painter: &Painter, center: Pos2, body: Color32, tip: Color32) {
-    super::icons::paint_pencil_duocolor(painter, center, body, tip);
+fn paint_pencil(painter: &Painter, center: Pos2, color: Color32) {
+    super::icons::paint_scaled(
+        painter,
+        super::Icon::EditPencil,
+        center,
+        1.45,
+        super::IconWeight::Regular,
+        color,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -345,8 +352,9 @@ pub(in crate::ui) fn draw_task(
                 .interact(edit_rect, response.id.with("edit"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             edit.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), "Edit Task"));
-            let tip = motion::icon_colour(ui.ctx(), edit.id, edit.hovered() || edit.has_focus());
-            paint_pencil(ui.painter(), edit_rect.center(), INK, tip);
+            let icon_color =
+                motion::icon_colour(ui.ctx(), edit.id, edit.hovered() || edit.has_focus());
+            paint_pencil(ui.painter(), edit_rect.center(), icon_color);
             edit.on_hover_text("Edit Task · F2")
         })
         .clicked()
@@ -578,7 +586,7 @@ pub(in crate::ui) fn draw_flying_task(
 
     let edit_center = pos2(rect.right() - EDIT_INSET - EDIT_SIZE / 2.0, edit_y);
     let pencil_color = INK.gamma_multiply(surface_opacity);
-    paint_pencil(&card_painter, edit_center, pencil_color, pencil_color);
+    paint_pencil(&card_painter, edit_center, pencil_color);
     if active_layout.has_repeat {
         let meta_pos = pos2(
             rect.min.x + active_layout.inset,

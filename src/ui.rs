@@ -2009,9 +2009,6 @@ impl CalendarApp {
                     self.send(Command::Ensure(target, self.today));
                 }
                 FinanceAction::ToggleMaterialized(id) => actions.push(Action::Toggle(id)),
-                FinanceAction::SetBalance(balance) => {
-                    self.send(Command::SetBalance(balance));
-                }
             }
         }
         for action in actions {

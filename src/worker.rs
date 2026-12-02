@@ -28,7 +28,6 @@ pub enum Command {
     ForgetMove(u64),
     Toggle(Id),
     Ensure(Date, Date),
-    SetBalance(FinanceBalance),
 }
 pub struct Reply {
     pub snapshot: std::result::Result<Arc<Snapshot>, String>,
@@ -475,7 +474,6 @@ impl Worker {
                     Command::ForgetMove(_) => Ok(()),
                     Command::Toggle(id) => candidate.toggle(id),
                     Command::Ensure(..) => candidate.ensure(next_through).map(|_| ()),
-                    Command::SetBalance(balance) => candidate.set_balance(balance),
                 }
                 .and_then(|_| {
                     // Completing a one-off cannot consume a series' upcoming occurrence.
