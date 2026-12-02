@@ -289,7 +289,7 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().text_edit_bg_color = Some(Color32::TRANSPARENT);
         ui.visuals_mut().selection.bg_fill = text_selection();
-        ui.visuals_mut().selection.stroke = Stroke::NONE;
+        ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
         let widgets = &mut ui.visuals_mut().widgets;
         for widget in [
             &mut widgets.noninteractive,
@@ -511,6 +511,7 @@ fn integer_input(value: DragValue<'_>) -> impl Widget + '_ {
     move |ui: &mut Ui| {
         ui.scope(|ui| {
             ui.visuals_mut().selection.bg_fill = text_selection();
+            ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
             digits_only(ui, ui.next_auto_id());
             value
                 .custom_parser(|text| decimal_digits(text).then_some(text)?.parse().ok())
@@ -1059,7 +1060,7 @@ fn inline_text_input_inner(
         ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
         ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
         ui.visuals_mut().selection.bg_fill = text_selection();
-        ui.visuals_mut().selection.stroke = Stroke::NONE;
+        ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
         let prefix_galley = prefix.map(|prefix| {
             ui.painter()
                 .layout_no_wrap(prefix.to_owned(), strong_font(14.0), MUTED)
@@ -1922,5 +1923,27 @@ mod animation_tests {
             selection_fill = Some(highlight);
         }
         assert_eq!(selection_fill, Some(highlight));
+        let mut selected_glyphs_visible = false;
+        fn check_selected_glyphs(shape: &Shape) -> bool {
+            match shape {
+                Shape::Text(text) => text.galley.rows.iter().any(|row| {
+                    let range = row.visuals.glyph_vertex_range.clone();
+                    !range.is_empty()
+                        && row.visuals.mesh.vertices[range]
+                            .iter()
+                            .all(|vertex| vertex.color == INK)
+                }),
+                Shape::Vec(children) => children.iter().any(check_selected_glyphs),
+                _ => false,
+            }
+        }
+        if output
+            .shapes
+            .iter()
+            .any(|clipped| check_selected_glyphs(&clipped.shape))
+        {
+            selected_glyphs_visible = true;
+        }
+        assert!(selected_glyphs_visible);
     }
 }

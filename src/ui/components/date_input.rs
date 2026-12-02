@@ -449,7 +449,7 @@ fn segment(
     let mut output = ui
         .scope(|ui| {
             ui.visuals_mut().selection.bg_fill = text_selection();
-            ui.visuals_mut().selection.stroke = Stroke::NONE;
+            ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
             TextEdit::singleline(value)
                 .id(widget_id)
                 .frame(Frame::NONE)
