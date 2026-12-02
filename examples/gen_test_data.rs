@@ -57,11 +57,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
 
     let materialize_through = shift_days(today, 45);
 
-    // -------------------------------------------------------------------------
-    // 1. Recurring Priced Series
-    // -------------------------------------------------------------------------
-
-    // Monthly Rent starting 4 months ago on the 5th
     let rent_start = shift_month(today.with_day(5).unwrap_or(today), -4).unwrap_or(today);
     let rent_series = store.add(&draft(
         "Rent",
@@ -76,7 +71,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         expense(185_000, Some("Housing")),
     ))?;
 
-    // Bi-weekly Salary starting 12 weeks + 6 days ago (payday lands 6 days ago and in 8 days)
     let salary_start = shift_days(today, -90);
     let salary_dow = salary_start.weekday().num_days_from_monday();
     let salary_series = store.add(&draft(
@@ -94,7 +88,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         income(285_000, Some("Salary")),
     ))?;
 
-    // Monthly Streaming Bundle ($14.99 — exercises decimal cents)
     let streaming_start = shift_days(today, -95);
     let streaming_series = store.add(&draft(
         "Streaming Bundle",
@@ -109,7 +102,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         expense(1_499, Some("Subscriptions")),
     ))?;
 
-    // Weekly Groceries ($135.50) starting ~8 weeks ago
     let grocery_start = shift_days(today, -58);
     let grocery_dow = grocery_start.weekday().num_days_from_monday();
     let grocery_series = store.add(&draft(
@@ -127,7 +119,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         expense(13_550, Some("Groceries")),
     ))?;
 
-    // Count-limited Gym Membership (12 months)
     let gym_start = shift_days(today, -65);
     let _gym_series = store.add(&draft(
         "Gym Membership",
@@ -142,11 +133,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         expense(5_500, Some("Health")),
     ))?;
 
-    // -------------------------------------------------------------------------
-    // 2. Recurring Non-Priced Series (covering Daily, Weekdays, Weekends, Until, Monthly)
-    // -------------------------------------------------------------------------
-
-    // Daily vitamins starting 5 days ago
     let _vitamins = store.add(&draft(
         "Take Vitamins",
         "Vitamin D + Magnesium after breakfast.",
@@ -160,7 +146,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    // Weekday standup (Mon-Fri) starting on nearest weekday <= today - 7d
     let mut standup_start = shift_days(today, -7);
     while standup_start.weekday().num_days_from_monday() >= 5 {
         standup_start = shift_days(standup_start, -1);
@@ -180,7 +165,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    // Weekend meal prep (Sat & Sun, limited to 12 weeks)
     let mut weekend_start = shift_days(today, -14);
     while weekend_start.weekday().num_days_from_monday() < 5 {
         weekend_start = shift_days(weekend_start, 1);
@@ -200,7 +184,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    // Every 3 days with Until end date
     let _plants = store.add(&draft(
         "Water Plants",
         "Check monstera and balcony herbs.",
@@ -214,7 +197,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    // Monthly laptop backup
     let _backup = store.add(&draft(
         "Back Up Laptop",
         "Verify encrypted external drive snapshot.",
@@ -228,10 +210,8 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    // Materialize recurring occurrences through +45 days so past & near-future items exist as Tasks
     store.ensure(materialize_through)?;
 
-    // Mark past recurring occurrences before today as completed (so only intentional overdue bills stay Pending)
     let past_recurring_ids: Vec<u64> = store
         .tasks
         .values()
@@ -242,7 +222,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         store.toggle(id)?;
     }
 
-    // Customize one materialized Rent occurrence (e.g. index 2) to test modified recurring slots
     if let Some(mod_rent_id) = store
         .tasks
         .values()
@@ -261,7 +240,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         }
     }
 
-    // Exclude one past Weekly Groceries occurrence (index 3) to test excluded recurring slots
     if let Some(skip_grocery_id) = store
         .tasks
         .values()
@@ -277,11 +255,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
 
     let _ = (salary_series, streaming_series);
 
-    // -------------------------------------------------------------------------
-    // 3. Past Regular Tasks (Completed & Overdue Unpaid Bills)
-    // -------------------------------------------------------------------------
-
-    // Large past expense 18 days ago -> drives balance negative before the payday 12 days ago!
     let car_repair = store.add(&draft(
         "Car Brake & Service Repair",
         "Front brake pads, rotors, and fluid flush at workshop.",
@@ -312,7 +285,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     ))?;
     store.toggle(internet)?;
 
-    // Uncategorized priced task (exercises Uncategorized filter chip)
     let coffee = store.add(&draft(
         "Coffee & Pastries Catch-up",
         "Quick catch-up with Alex downtown.",
@@ -323,7 +295,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     ))?;
     store.toggle(coffee)?;
 
-    // Two unpaid overdue bills (done: false, due < today -> Unpaid Due + Pending pills)
     store.add(&draft(
         "Electricity Bill",
         "Quarterly power statement — pay via BPAY before late fee.",
@@ -341,7 +312,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         expense(6_420, Some("Utilities")),
     ))?;
 
-    // Past non-priced tasks (completed & overdue)
     let past_done = store.add(&draft(
         "Submit Expense Report",
         "Uploaded receipts for Q3 travel.",
@@ -360,10 +330,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
         None,
     ))?;
-
-    // -------------------------------------------------------------------------
-    // 4. Today (Dense Day: mix of priorities, priced/unpriced, done/open)
-    // -------------------------------------------------------------------------
 
     store.add(&draft(
         "Review Monthly Budget",
@@ -398,10 +364,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
         expense(2_240, Some("Health")),
     ))?;
-
-    // -------------------------------------------------------------------------
-    // 5. Future Regular Tasks (Near-Term & Long-Term)
-    // -------------------------------------------------------------------------
 
     store.add(&draft(
         "Dentist Checkup",
@@ -467,10 +429,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
         None,
     ))?;
-
-    // -------------------------------------------------------------------------
-    // 6. Undated Tasks (Priced & Non-Priced, Open & Completed)
-    // -------------------------------------------------------------------------
 
     store.add(&draft(
         "Mechanical Keyboard",

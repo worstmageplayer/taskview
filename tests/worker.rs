@@ -196,7 +196,7 @@ fn failed_worker_save_keeps_snapshot_and_allows_retry() {
     let worker = Worker::start(path.clone(), today(), Default::default());
     let original = receive(&worker).snapshot.unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    // Make the destination unavailable without relying on Unix permissions or root status.
+
     std::fs::rename(&active, &moved).unwrap();
     worker.send.send(Command::Toggle(id)).unwrap();
     assert!(receive(&worker).snapshot.is_err());

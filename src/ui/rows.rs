@@ -1,4 +1,3 @@
-//! Indexed task-list rows shared by Day and the Calendar sidebar.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -89,7 +88,6 @@ impl Rows {
             && ui.input(|input| input.pointer.primary_down())
             && (state.unclamped_offset().y - offset).abs() > 0.5
         {
-            // A drag of the scrollbar or scroll area took control of the offset.
             self.reveal = None;
         }
     }

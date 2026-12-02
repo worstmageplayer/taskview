@@ -172,11 +172,25 @@ fn rounded_rect_points(center: Pos2, w: f32, h: f32, r: f32, scale: f32) -> Vec<
     let hh = h * 0.5;
     let r = r.min(hw).min(hh);
     let mut pts = Vec::with_capacity(20);
-    // Top-left -> Top-right -> Bottom-right -> Bottom-left
-    push_arc_points(&mut pts, pt(-hw + r, -hh + r), r * scale, -std::f32::consts::PI, -FRAC_PI_2, 4);
+
+    push_arc_points(
+        &mut pts,
+        pt(-hw + r, -hh + r),
+        r * scale,
+        -std::f32::consts::PI,
+        -FRAC_PI_2,
+        4,
+    );
     push_arc_points(&mut pts, pt(hw - r, -hh + r), r * scale, -FRAC_PI_2, 0.0, 4);
     push_arc_points(&mut pts, pt(hw - r, hh - r), r * scale, 0.0, FRAC_PI_2, 4);
-    push_arc_points(&mut pts, pt(-hw + r, hh - r), r * scale, FRAC_PI_2, std::f32::consts::PI, 4);
+    push_arc_points(
+        &mut pts,
+        pt(-hw + r, hh - r),
+        r * scale,
+        FRAC_PI_2,
+        std::f32::consts::PI,
+        4,
+    );
     pts
 }
 
@@ -193,7 +207,6 @@ fn collect_shapes(
 
     match icon {
         Icon::Repeat => {
-            // Top loop: (-4.8, -0.6) -> rounded arc (-3.0, -3.6) -> (3.8, -3.6)
             let mut top = vec![pt(-4.8, -0.6)];
             push_arc_points(
                 &mut top,
@@ -211,16 +224,8 @@ fn collect_shapes(
                 stroke,
             );
 
-            // Bottom loop: (4.8, 0.6) -> rounded arc (3.0, 3.6) -> (-3.8, 3.6)
             let mut bot = vec![pt(4.8, 0.6)];
-            push_arc_points(
-                &mut bot,
-                pt(3.0, 1.8),
-                1.8 * scale,
-                0.0,
-                FRAC_PI_2,
-                4,
-            );
+            push_arc_points(&mut bot, pt(3.0, 1.8), 1.8 * scale, 0.0, FRAC_PI_2, 4);
             bot.push(pt(-3.8, 3.6));
             push_round_polyline(out, bot, stroke);
             push_round_polyline(
@@ -230,7 +235,6 @@ fn collect_shapes(
             );
         }
         Icon::EditPencil => {
-            // Single clean rounded-butt pencil outline + eraser collar
             out.push(Shape::closed_line(
                 vec![
                     pt(-4.6, 4.6),
@@ -248,7 +252,6 @@ fn collect_shapes(
             out.push(Shape::line_segment([pt(0.6, -2.8), pt(2.8, -0.6)], stroke));
         }
         Icon::Calendar => {
-            // Closed rounded frame first so tests inspecting `PathShape::closed` locate it reliably.
             out.push(Shape::closed_line(
                 rounded_rect_points(center, 10.8, 9.4, 2.0, scale),
                 stroke,

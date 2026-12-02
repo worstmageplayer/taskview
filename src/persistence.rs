@@ -5,8 +5,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Errors mean replacement did not happen. A warning means the new file is
-/// committed, but its directory entry could not be confirmed durable.
 #[derive(Debug)]
 pub struct SaveOutcome {
     pub warning: Option<String>,
@@ -95,8 +93,7 @@ impl TaskFile {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        // Acquire the directory handle before committing, so a permissions or
-        // open failure cannot be mistaken for a failure after replacement.
+
         let directory = File::open(parent).map_err(|e| e.to_string())?;
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
         {
@@ -109,8 +106,7 @@ impl TaskFile {
         }
         temp.as_file().sync_all().map_err(|e| e.to_string())?;
         temp.persist(&self.path).map_err(|e| e.to_string())?;
-        // Replacement is the commit point. Returning an ordinary error from
-        // here would make callers retain a snapshot older than the file.
+
         let warning = sync_directory(&directory).err().map(|error| {
             format!("Changes are saved, but storage durability could not be confirmed: {error}")
         });
@@ -187,8 +183,7 @@ mod tests {
             })
             .unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
-        // Root can bypass directory permissions; only assert this condition when
-        // the filesystem actually denies opening the directory for reading.
+
         let denied = File::open(dir.path()).is_err();
         let result = if denied {
             Some(file.save(&store))

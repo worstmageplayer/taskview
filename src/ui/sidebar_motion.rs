@@ -1,4 +1,3 @@
-//! Sidebar rows use their final layout for scrolling and move within its viewport.
 use super::{
     Row, Rows, TaskCompletions, components::draw_flying_task, motion, s_starts_overdue,
     transition::paint_index,
@@ -352,7 +351,7 @@ impl SidebarMotion {
             for entry in &row.shapes {
                 let mut entry = entry.clone();
                 entry.shape.translate(offset);
-                // A saved shape can already be clipped by its row or viewport.
+
                 entry.clip_rect = entry.clip_rect.translate(offset).intersect(clip);
                 if entry.clip_rect.is_positive() {
                     ui.painter()
@@ -375,8 +374,6 @@ fn section_offset(section: Section, rect: Rect, viewport: Rect) -> Vec2 {
     )
 }
 
-// Only visible blocks need text layout. Block starts index the scroll extent;
-// inside an unseen block 38 points is a lower bound on each sidebar row.
 const BLOCK_ROWS: usize = 32;
 const ESTIMATED_ROW: f32 = 38.0;
 
@@ -512,7 +509,7 @@ pub(super) fn render(
     let height = |ui: &Ui, i: usize| {
         rows.values[i].height(ui, snapshot, width, today, false, super::TaskView::Sidebar)
     };
-    // Resolve the target block before computing the destination of a keyboard jump.
+
     let anchor_row = anchor.and_then(|(id, inset)| {
         rows.values
             .iter()
@@ -559,8 +556,6 @@ pub(super) fn render(
         .map(|(offset, _)| offset)
         .or_else(|| anchor_row.map(|(i, inset)| heights.top(i) + inset))
     {
-        // A jump can expand the measured extent beyond last frame's bounds.
-        // Let the reveal own the offset without starting a rubber-band rebound.
         let kinetic = &mut ui.spacing_mut().scroll.kinetic;
         kinetic.rubber_band = false;
         kinetic.decay_time = 0.0;
@@ -618,11 +613,9 @@ pub(super) fn render(
             reveal.is_some() || manual_scroll || super::motion::reduced(ui.ctx()),
             &rows.suppress_leaving,
         );
-        // Keep the old scroll extent until exits finish so near-bottom rows
-        // can slide out before the scrollbar clamps to the shorter list.
+
         ui.set_min_height(motion.content_height());
-        // Outgoing rows carry their old paint only. All interaction is on the
-        // new row geometry, including while it is moving.
+
         motion.paint_leaving(ui);
         for (position, index) in indices.into_iter().enumerate() {
             let target = motion.targets()[position];

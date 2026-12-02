@@ -1,10 +1,8 @@
-//! Continuous scrolling Year overview and compact month cards.
 use super::*;
 
 pub(super) const YEAR_GAP: f32 = 16.0;
 const YEAR_HEADING: f32 = PERIOD_HEADING;
 
-/// The scroll extent and painted cards share the same geometry. No guessed year height.
 pub(super) struct YearLayout {
     pub(super) cards: Vec<Rect>,
     pub(super) left: f32,

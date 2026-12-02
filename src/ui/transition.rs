@@ -3,8 +3,6 @@ use super::*;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-// Semantic identities are assigned by the view that owns the element. Repeated
-// titles, date numbers, and colors never participate in matching.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ElementId {
     MonthSurface(Date),
@@ -55,8 +53,7 @@ pub(super) fn begin_capture(ctx: &Context, selected: Date, required: BTreeSet<Da
         )
     });
 }
-// Keep complete date geometry for each intersecting month, without painting
-// offscreen task cards or registering offscreen input targets.
+
 pub(super) fn month_section(ui: &Ui, date: Date, rect: Rect) {
     if rect.intersects(ui.clip_rect()) {
         ui.ctx().data_mut(|d| {
@@ -66,9 +63,7 @@ pub(super) fn month_section(ui: &Ui, date: Date, rect: Rect) {
         });
     }
 }
-// Every intersecting month refers to the one pinned weekday row. During
-// animation these shared origins separate into their respective Year cards;
-// no duplicate weekday labels are painted in the resting Month view.
+
 pub(super) fn month_weekday_geometry(ui: &Ui, header: Rect) {
     let months = ui.ctx().data_mut(|d| {
         d.get_temp_mut_or_default::<Capture>(capture_id())
@@ -260,8 +255,7 @@ pub(super) struct CalendarPaint {
     pub(super) month_sections: BTreeSet<Date>,
     year_cards: BTreeMap<Date, Rect>,
 }
-// Invisible endpoints still carry layout geometry (e.g. today's colored
-// marker becomes transparent beside the date in the Day heading).
+
 fn element_bounds(shape: &Shape) -> Rect {
     match shape {
         Shape::Rect(rect) => rect.rect,
@@ -347,8 +341,6 @@ impl CalendarPaint {
 }
 
 impl CalendarPaint {
-    // Complete destination cards even across a year boundary. Layout metadata
-    // covers the existing bounded year window; only requested months get shapes.
     pub fn complete_year_months(
         &mut self,
         ui: &Ui,
@@ -532,8 +524,6 @@ impl StageZoom {
     }
 }
 
-// Put all layouts into one nested world. A single camera moves through that
-// world; matching velocity at Month does not depend on restarting a leg timer.
 pub(super) struct CameraPath {
     pub embedding: Vec<emath::TSTransform>,
     pub distance: Vec<f32>,
@@ -672,9 +662,6 @@ fn render_leg(
                 continue;
             }
             if year_month && element_month(key, a, b).is_some_and(|date| date != focused_month) {
-                // Neighbor layouts stay on their respective camera planes. They
-                // never travel diagonally from a timeline section to a grid slot.
-                // The focus zoom hides the change of surrounding arrangement.
                 if let Some(old) = a.elements.get(key) {
                     shapes.extend(transformed(
                         &old.shapes,
@@ -759,8 +746,6 @@ fn element_month(key: &ElementId, a: &CalendarPaint, b: &CalendarPaint) -> Optio
             .or_else(|| a.task_dates.get(id))
             .map(|date| month(*date))
             .or_else(|| {
-                // Completed cards have no badge membership, but still belong to
-                // their month for camera routing.
                 [b, a].into_iter().find_map(|scene| {
                     let card = scene.elements.get(&ElementId::TaskSurface(*id))?;
                     scene.elements.iter().find_map(|(key, cell)| {
@@ -777,8 +762,7 @@ fn element_month(key: &ElementId, a: &CalendarPaint, b: &CalendarPaint) -> Optio
         ElementId::Year(_) => None,
     }
 }
-// Each date's one Year badge opens into a bounded group of visible unfinished
-// Month cards. Completed tasks are excluded because Year counts exclude them.
+
 #[allow(clippy::too_many_arguments)]
 fn badge_tasks(
     a: &CalendarPaint,
@@ -946,8 +930,7 @@ pub(super) fn interpolate_element(
             _ => {}
         }
     }
-    // Whole visual groups reposition together. Layout changes are local blends,
-    // never per-letter mesh edits or a dissolve between complete view images.
+
     let bounds = blend_rect(old.bounds, new.bounds, t);
     let fit = |from: Rect| {
         let scale = (bounds.width() / from.width()).min(bounds.height() / from.height());
@@ -1084,8 +1067,7 @@ mod tests {
                     );
                 }
             }
-            // Unfinished tasks of another month must not start a badge-to-card
-            // morph across the focused month either.
+
             let badge = Rect::from_min_size(pos2(420.0, 140.0), vec2(18.0, 14.0));
             let shape = Shape::rect_filled(badge, CARD_RADIUS, TASK_FILL);
             year.elements.insert(
@@ -1130,7 +1112,7 @@ mod tests {
                 .insert(ElementId::TaskSurface(id), visual(rect));
             month.task_dates.insert(id, date);
         }
-        // A completed card has no entry in task_dates, matching capture policy.
+
         month.elements.insert(
             ElementId::TaskSurface(3),
             visual(Rect::from_min_size(pos2(100.0, 310.0), vec2(150.0, 55.0))),
@@ -1161,8 +1143,7 @@ mod tests {
             assert_eq!(rect.fill, TASK_FILL);
             assert_eq!(shape.clip_rect, clip);
         }
-        // Both directions evaluate this same path; reducing progress gathers
-        // the card group at the exact original badge rather than fading it away.
+
         let mut last = first.union(second).width();
         for progress in [0.8, 0.6, 0.4, 0.2, 0.0] {
             let (shapes, _) = badge_tasks(&year, &month, identity, identity, progress, clip, None);
@@ -1215,7 +1196,7 @@ mod tests {
             (incoming - outgoing).length() / incoming.length() < 0.02,
             "velocity must be continuous: {incoming:?} vs {outgoing:?}"
         );
-        // A single global easing curve has nonzero slope at the internal stage.
+
         let u = join / path.distance();
         assert!((ease_out(u + 0.0001) - ease_out(u - 0.0001)) / 0.0002 > 0.1);
         let end = path.camera(path.distance(), view.center()) * path.embedding[2];

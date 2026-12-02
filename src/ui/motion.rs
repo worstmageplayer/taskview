@@ -1,4 +1,3 @@
-//! Short UI transitions shared by the app and component gallery.
 use eframe::egui::*;
 
 pub(super) const FEEDBACK: f32 = 0.09;
@@ -7,7 +6,6 @@ const HOVER_IN: f32 = 0.030;
 const HOVER_OUT: f32 = 0.240;
 const SCROLL_DURATION: f32 = 0.30;
 
-/// Resolve the Linux desktop setting once at startup. Other desktops can use the launch override.
 pub(super) fn reduced_preference() -> bool {
     if let Ok(setting) = std::env::var("TASKVIEW_REDUCED_MOTION") {
         return setting == "1";
@@ -47,7 +45,6 @@ pub(super) enum Scroll {
 }
 
 impl Scroll {
-    /// Returns the offset and whether the scroll has reached its destination.
     pub(super) fn offset(
         &mut self,
         ui: &Ui,
@@ -60,7 +57,6 @@ impl Scroll {
         let target = target.clamp(0.0, max);
         let (started, from, to) = match *self {
             Self::Requested { approach } => {
-                // Start near distant destinations to keep the visible scroll short.
                 let distance = approach.map_or_else(
                     || (current - target).clamp(-2.0 * viewport, 2.0 * viewport),
                     |direction| -direction * 0.75 * viewport,
@@ -98,7 +94,6 @@ pub(super) fn wheel_moved(ctx: &Context) -> bool {
     })
 }
 
-/// Starts again after the surface has been absent for a frame.
 pub(super) fn appearance(ctx: &Context, id: Id) -> f32 {
     let frame = ctx.cumulative_frame_nr();
     let now = ctx.input(|input| input.time);
@@ -139,7 +134,6 @@ impl<T> Default for Recent<T> {
     }
 }
 
-/// Retain state only for controls drawn in this frame or the preceding frame.
 fn animate<T: Copy + PartialEq + Send + Sync + 'static>(
     ctx: &Context,
     id: Id,
@@ -185,7 +179,6 @@ pub(super) fn colour(ui: &Ui, id: Id, target: Color32) -> Color32 {
     animate(ui.ctx(), id, target, FEEDBACK, super::theme::tint)
 }
 
-/// Hover is quick to register, then decays on the surface the pointer left.
 pub(super) fn background(
     ui: &Ui,
     response: &Response,

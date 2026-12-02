@@ -1,4 +1,3 @@
-//! Calendar shapes shared by the live views and transition preparation.
 use super::{
     DAY_PADDING, Stage, WEEKDAYS, aligned_galley,
     theme::*,

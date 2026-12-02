@@ -17,6 +17,7 @@ Linux desktop calendar in Rust (`egui`/`eframe`).
 
 ## Implementation
 
+- Strictly no comments in code (no `//`, `///`, `//!`, or `/* */` comments).
 - Keep changes small and focused; avoid speculative features, unnecessary abstractions, or unapproved stack/dependency changes.
 - Follow `docs/DESIGN.md`: honour the single-signal rule, make shared UI changes in the owning component family (passing view variations as inputs), and verify all affected views.
 - Do not invent colors (no new RGB/hex/HSL values, `tint()`, or alpha variants, including in gallery/fallback UI); reuse existing color tokens and roles in `src/ui/theme.rs` (only existing transition interpolations between them are allowed). If no existing token fits, propose the color value and role for explicit user approval first, then define approved colors in `src/ui/theme.rs` and document them in `docs/DESIGN.md`.

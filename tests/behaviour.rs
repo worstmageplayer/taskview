@@ -324,7 +324,6 @@ fn exhausted_or_zero_next_id_is_rejected_without_mutation() {
 
 #[test]
 fn weekly_validation_requires_start_weekday_and_valid_week_endings() {
-    // 2026-11-18 is Wednesday (dow 2).
     let wed = date("2026-11-18");
     let missing_start = Rule {
         frequency: Frequency::Weeks {
@@ -361,7 +360,6 @@ fn weekly_validation_requires_start_weekday_and_valid_week_endings() {
 
 #[test]
 fn weekly_ending_in_weeks_uses_monday_sunday_blocks() {
-    // 2026-11-26 is Thursday (dow 3); Mon=0, Thu=3.
     let thu = date("2026-11-26");
     let every_week = Rule {
         frequency: Frequency::Weeks {
@@ -371,14 +369,13 @@ fn weekly_ending_in_weeks_uses_monday_sunday_blocks() {
         ending: Ending::Weeks(2),
     };
     every_week.validate(thu).unwrap();
-    // Week 1 (partial): Thu Nov 26. Week 2: Mon Nov 30, Thu Dec 3.
+
     assert_eq!(
         every_week.preview(thu),
         ["2026-11-26", "2026-11-30", "2026-12-03"].map(date)
     );
     assert_eq!(every_week.at(thu, 3), None);
 
-    // Every 2 weeks for 2 scheduled week blocks: Week 0 (Thu Nov 26), Week 2 (Mon Dec 7, Thu Dec 10).
     let biweekly = Rule {
         interval: 2,
         ..every_week
@@ -410,6 +407,11 @@ fn test_run_fixture_loads_and_covers_finance_and_recurrence_scenarios() {
     assert!(report.points.iter().any(|p| p.balance_cents != 0));
     assert!(report.unpaid_due_count >= 2);
     assert!(!report.undated_ids.is_empty());
-    assert!(report.categories.iter().any(|c| c.filter == CategoryFilter::Uncategorized));
+    assert!(
+        report
+            .categories
+            .iter()
+            .any(|c| c.filter == CategoryFilter::Uncategorized)
+    );
     assert!(store.series.len() >= 10);
 }

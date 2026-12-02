@@ -1,4 +1,3 @@
-//! Redesigned chronological List screen, Undated sidebar, and completion flight motion.
 use super::theme::*;
 use super::{
     Action, CalendarApp, DateMarker, ListView, MIN_CALENDAR_SIDEBAR_WIDTH, MIN_MONTH_DAY_WIDTH,

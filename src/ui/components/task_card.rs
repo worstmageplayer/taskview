@@ -1,5 +1,3 @@
-//! Task-card measurement and painting, shared with the gallery. Animation anchors
-//! remain around the same surfaces and controls used by calendar transitions.
 use super::super::motion;
 use super::super::theme::*;
 use super::super::{
@@ -127,8 +125,6 @@ fn card_date_text(ctx: &Context, due: Date, today: Date, view: TaskView, width: 
 }
 
 fn text_height(ctx: &Context, text: String, size: f32, width: f32) -> f32 {
-    // Balanced wrapping preserves the height. Measuring all rows needs only
-    // the natural layout, and visible cards choose balanced breaks when painted.
     ctx.fonts_mut(|fonts| {
         fonts
             .layout(
@@ -440,7 +436,6 @@ pub(in crate::ui) fn draw_task(
     });
 }
 
-/// Paint a non-interactive morphing card transitioning between Sidebar and Day.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ui) fn draw_flying_task(
     ui: &Ui,

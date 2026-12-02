@@ -1,4 +1,3 @@
-//! Bottom-anchored notices with an optional action, error styling, and visible-time timeout.
 use super::{ButtonKind, CONTAINER_PADDING, action, balanced_text};
 use crate::ui::theme::{ACCENT, ERROR_FILL, INK, PANEL_RADIUS, RED, SELECTION, continuous_corners};
 use eframe::egui::{emath::Rot2, *};
@@ -7,7 +6,7 @@ use std::time::Duration;
 const HEIGHT: f32 = 66.0;
 const MAX_WIDTH: f32 = 500.0;
 const GRAVITY: f32 = 1900.0;
-// Kinetic energy per unit mass, matching a straight throw at 420 points per second.
+
 const FLING_ENERGY_PER_MASS: f32 = 0.5 * 420.0 * 420.0;
 const HELD_PHYSICS_STEP: f32 = 1.0 / 240.0;
 const MAX_POINTER_INTERVAL: f32 = 0.1;
@@ -109,7 +108,6 @@ impl Motion {
 }
 
 fn center_inertia_per_mass(size: Vec2) -> f32 {
-    // Moment of inertia per unit mass of a uniform rectangle about its centre.
     size.length_sq() / 12.0
 }
 
@@ -126,7 +124,7 @@ impl Pose {
     fn intersects(self, size: Vec2, screen: Rect) -> bool {
         let rotation = Rot2::from_angle(self.angle);
         let axes = [Vec2::X, Vec2::Y, rotation * Vec2::X, rotation * Vec2::Y];
-        // Along each edge normal, the projected intervals must overlap.
+
         axes.into_iter().all(|axis| {
             let separation = (screen.center() - self.center).dot(axis).abs();
             let window_extent = screen.size().dot(axis.abs()) * 0.5;
@@ -177,8 +175,6 @@ impl PointerHistory {
             return secant;
         }
 
-        // Differentiate the quadratic through the three most recent points.
-        // Fall back to the sample slope when extrapolation would be too large.
         let correction = (secant - previous_secant) * (dt / (previous_dt + dt));
         if correction.length_sq() > secant.length_sq() {
             return secant;
@@ -223,7 +219,6 @@ impl AngularStep {
     }
 
     fn advance(&self, angle: &mut f32, spin: &mut f32, offset: Vec2, acceleration: Vec2) {
-        // Exact drag-only update for dω/dt = -aω - b|ω|ω.
         let half_drag =
             |spin: f32| spin * self.half_decay / (1.0 + spin.abs() * self.half_quadratic_loss);
         let torque_per_inertia = |angle| cross(Rot2::from_angle(angle) * -offset, acceleration);
@@ -248,7 +243,7 @@ impl Grab {
         let mut grab = Self::new(pointer, motion.pose.center, now);
         let arm = motion.pose.center - pointer;
         let center_inertia = center_inertia_per_mass(size);
-        // The impulse at the grab point keeps angular momentum about that point.
+
         grab.spin = (center_inertia * motion.spin + cross(arm, motion.velocity - velocity))
             / (center_inertia + arm.length_sq());
         grab.offset = motion.pose.local(pointer);
@@ -264,8 +259,7 @@ impl Grab {
             let interrupted = elapsed > MAX_POINTER_INTERVAL;
             let velocity = self.pointer_history.velocity_at(pointer, now);
             let secant = (pointer - last.pos) / elapsed;
-            // A cubic matches both sampled positions and endpoint velocities.
-            // After a long input gap, reattach to the pointer without inferring a throw.
+
             let (start_delta, end_delta) = if interrupted {
                 (Vec2::ZERO, Vec2::ZERO)
             } else {
@@ -321,7 +315,7 @@ impl Spring {
 
     fn pose(&self, rest: Pos2, now: f64) -> Option<Pose> {
         let elapsed = (now - self.started).max(0.0) as f32;
-        // Closed-form critically damped springs preserve the release velocities.
+
         let (x, vx) = spring_axis(self.displacement.x, self.velocity.x, 18.0, elapsed);
         let (y, vy) = spring_axis(self.displacement.y, self.velocity.y, 18.0, elapsed);
         let (angle, spin) = spring_axis(self.angle, self.spin, 21.0, elapsed);
@@ -409,7 +403,7 @@ impl ExitStart {
                 let t = elapsed.min(PIN_TIME);
                 let initial_arm = Rot2::from_angle(pose.angle) * -offset;
                 let pin = pose.center - initial_arm;
-                // Approximate the short swing with its initial angular acceleration.
+
                 let acceleration = cross(initial_arm, gravity)
                     / (center_inertia_per_mass(size) + offset.length_sq());
                 let spin = acceleration * t;
@@ -442,7 +436,7 @@ struct BannerExit {
 #[derive(Clone, Copy)]
 struct MovingControls {
     pose: Pose,
-    // Button rectangles in banner-local coordinates, centred on the rotation pivot.
+
     action: Option<Rect>,
     dismiss: Rect,
 }
@@ -508,8 +502,6 @@ impl NotificationBanner {
         }
     }
 
-    /// Call before drawing the host controls. A caught banner owns the press
-    /// through release, including if it was caught over another control.
     pub(in crate::ui) fn catch_flight(&mut self, ctx: &Context, eligible: bool) -> bool {
         if !eligible {
             return false;
@@ -530,7 +522,6 @@ impl NotificationBanner {
             (press, self.moving_controls, self.moving_notice())
             && let Some(event) = controls.hit(point, id)
         {
-            // Hold the painted pose until release so a moving target can be clicked.
             self.pressed_control = Some(event);
             self.flight = None;
             self.spring = None;
@@ -541,7 +532,6 @@ impl NotificationBanner {
             return false;
         };
         if let Some(point) = press {
-            // Hit-test the pose the user could actually see when they clicked.
             let motion = flight.motion(flight.painted_at);
             let size = flight.rest.size();
             if motion.pose.contains(size, point) {
@@ -559,8 +549,6 @@ impl NotificationBanner {
         false
     }
 
-    /// `bottom_edge` is the screen coordinate of the host window's bottom edge.
-    /// Pass no notice while the caller's modal owns interaction.
     pub(in crate::ui) fn show(
         &mut self,
         ctx: &Context,
@@ -971,7 +959,7 @@ fn take_shapes(ctx: &Context, layer: LayerId, start: usize, end: usize) -> Vec<S
         }
         shapes
     });
-    // Flight retains this geometry, so resolve the corners before applying any pose.
+
     for shape in &mut shapes {
         continuous_corners(shape);
     }

@@ -1,4 +1,3 @@
-//! Continuous scrolling Month view and cached month row layout.
 use super::*;
 
 #[derive(Clone)]
@@ -43,7 +42,6 @@ impl CalendarApp {
             let removed = self.month_heights[..2].iter().sum::<f32>();
             let current = self.calendar_offset.unwrap_or(self.month_scroll_top);
             if current >= removed {
-                // Make room after the destination without moving the visible rows.
                 self.month_start = start;
                 self.calendar_offset = Some(current - removed);
                 shifted = true;
