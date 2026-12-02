@@ -567,6 +567,7 @@ impl Gallery {
                             .copied()
                             .unwrap_or_default()
                     },
+                    &|date| snapshot.index.event_colors_on(&snapshot.store, date),
                     date,
                     today,
                     None,

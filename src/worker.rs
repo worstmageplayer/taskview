@@ -23,6 +23,11 @@ pub enum Command {
     Add(Draft),
     Edit(Id, Draft, bool),
     Remove(Id, bool),
+    AddEvent(EventDraft),
+    EditEvent(Id, EventDraft, bool),
+    RemoveEvent(Id, bool),
+    ConvertTaskToEvent(Id, EventDraft, bool),
+    ConvertEventToTask(Id, Draft, bool),
     AddTransaction(TransactionDraft),
     EditTransaction(Id, TransactionDraft, bool),
     RemoveTransaction(Id, bool),
@@ -57,6 +62,8 @@ pub enum SavedChange {
 struct Deletion {
     tasks: Vec<Task>,
     schedule: Option<(Id, Option<u32>)>,
+    events: Vec<Event>,
+    event_schedule: Option<(Id, Option<u32>)>,
     transactions: Vec<Transaction>,
     transaction_schedule: Option<(Id, Option<u32>)>,
 }
@@ -262,6 +269,37 @@ impl Deletion {
         Self {
             tasks,
             schedule,
+            events: Vec::new(),
+            event_schedule: None,
+            transactions: Vec::new(),
+            transaction_schedule: None,
+        }
+    }
+
+    fn between_event(before: &Store, after: &Store, id: Id, future: bool) -> Self {
+        let event_schedule = if future {
+            before.events[&id].occurrence.as_ref().map(|o| {
+                let series = &before.event_series[&o.series];
+                (series.id, series.stopped_before)
+            })
+        } else {
+            None
+        };
+        let events = if event_schedule.is_some() {
+            before
+                .events
+                .iter()
+                .filter(|(eid, _)| !after.events.contains_key(eid))
+                .map(|(_, ev)| ev.clone())
+                .collect()
+        } else {
+            vec![before.events[&id].clone()]
+        };
+        Self {
+            tasks: Vec::new(),
+            schedule: None,
+            events,
+            event_schedule,
             transactions: Vec::new(),
             transaction_schedule: None,
         }
@@ -289,6 +327,8 @@ impl Deletion {
         Self {
             tasks: Vec::new(),
             schedule: None,
+            events: Vec::new(),
+            event_schedule: None,
             transactions,
             transaction_schedule,
         }
@@ -303,6 +343,14 @@ impl Deletion {
         store
             .tasks
             .extend(self.tasks.iter().map(|task| (task.id, task.clone())));
+        if let Some((id, stopped_before)) = self.event_schedule
+            && let Some(series) = store.event_series.get_mut(&id)
+        {
+            series.stopped_before = stopped_before;
+        }
+        store
+            .events
+            .extend(self.events.iter().map(|ev| (ev.id, ev.clone())));
         if let Some((id, stopped_before)) = self.transaction_schedule
             && let Some(series) = store.transaction_series.get_mut(&id)
         {
@@ -326,6 +374,21 @@ impl Deletion {
                         || deleted.series != occurrence.series
                         || deleted.index < occurrence.index
                 })
+        });
+    }
+
+    fn preserve_later_event_edit(&mut self, occurrence: &Occurrence) {
+        if let Some((id, stop)) = &mut self.event_schedule
+            && *id == occurrence.series
+        {
+            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+        }
+        self.events.retain(|ev| {
+            ev.occurrence.as_ref().is_none_or(|deleted| {
+                deleted.modified
+                    || deleted.series != occurrence.series
+                    || deleted.index < occurrence.index
+            })
         });
     }
 
@@ -473,6 +536,7 @@ impl Worker {
                 let mut candidate = current.store.clone();
                 let mut removed = None;
                 let mut later_edit = None;
+                let mut later_event_edit = None;
                 let mut later_tx_edit = None;
                 let mut added = None;
                 let mut moved = None;
@@ -518,6 +582,58 @@ impl Worker {
                     Command::Remove(id, future) => candidate.remove(id, future).map(|()| {
                         removed = Some(Deletion::between(&current.store, &candidate, id, future));
                     }),
+                    Command::AddEvent(d) => candidate.add_event(&d).and_then(|id| {
+                        if d.rule.is_some() {
+                            candidate.generate_new_event_series(id, through)?;
+                        }
+                        Ok(())
+                    }),
+                    Command::EditEvent(id, d, future) => {
+                        if future {
+                            later_event_edit = current
+                                .store
+                                .events
+                                .get(&id)
+                                .and_then(|ev| ev.occurrence.clone());
+                        }
+                        candidate
+                            .edit_event_with_replacement(id, &d, future, through)
+                            .map(|_| ())
+                    }
+                    Command::RemoveEvent(id, future) => {
+                        candidate.remove_event(id, future).map(|()| {
+                            removed = Some(Deletion::between_event(
+                                &current.store,
+                                &candidate,
+                                id,
+                                future,
+                            ));
+                        })
+                    }
+                    Command::ConvertTaskToEvent(id, d, future) => {
+                        if future {
+                            later_edit = current
+                                .store
+                                .tasks
+                                .get(&id)
+                                .and_then(|task| task.occurrence.clone());
+                        }
+                        candidate
+                            .convert_task_to_event(id, &d, future, through)
+                            .map(|_| ())
+                    }
+                    Command::ConvertEventToTask(id, d, future) => {
+                        if future {
+                            later_event_edit = current
+                                .store
+                                .events
+                                .get(&id)
+                                .and_then(|ev| ev.occurrence.clone());
+                        }
+                        candidate
+                            .convert_event_to_task(id, &d, future, through)
+                            .map(|_| ())
+                    }
                     Command::AddTransaction(d) => candidate.add_transaction(&d).and_then(|id| {
                         if d.rule.is_some() {
                             candidate.generate_new_transaction_series(id, through)?;
@@ -637,6 +753,10 @@ impl Worker {
                             deletion_before_edit = Some(deleted.clone());
                         }
                         Arc::make_mut(deleted).preserve_later_edit(&occurrence);
+                    } else if let (Some(deleted), Some(occurrence)) =
+                        (&mut deletion, later_event_edit)
+                    {
+                        Arc::make_mut(deleted).preserve_later_event_edit(&occurrence);
                     } else if let (Some(deleted), Some(occurrence)) = (&mut deletion, later_tx_edit)
                     {
                         Arc::make_mut(deleted).preserve_later_transaction_edit(&occurrence);
@@ -1084,5 +1204,189 @@ mod tests {
         assert!(after_convert.store.transactions.is_empty());
         assert_eq!(after_convert.store.tasks.len(), 1);
         assert_eq!(after_convert.index.unfinished, 1);
+    }
+
+    #[test]
+    fn yearly_recurrence_clamps_leap_days_and_multi_day_events_index_and_persist() {
+        let leap: Date = "2024-02-29".parse().unwrap();
+        let rule = Rule {
+            frequency: Frequency::Years,
+            interval: 1,
+            ending: Ending::Count(5),
+        };
+        let dates: Vec<Date> = (0..6).filter_map(|i| rule.at(leap, i)).collect();
+        assert_eq!(
+            dates,
+            vec![
+                "2024-02-29".parse::<Date>().unwrap(),
+                "2025-02-28".parse::<Date>().unwrap(),
+                "2026-02-28".parse::<Date>().unwrap(),
+                "2027-02-28".parse::<Date>().unwrap(),
+                "2028-02-29".parse::<Date>().unwrap(),
+            ]
+        );
+
+        let today: Date = "2026-12-03".parse().unwrap();
+        let mut store = Store::default();
+        let cny_start: Date = "2027-02-06".parse().unwrap();
+        let cny_end: Date = "2027-02-10".parse().unwrap();
+        let cny_id = store
+            .add_event(&EventDraft {
+                title: "Chinese New Year".into(),
+                notes: "Family celebrations".into(),
+                start: cny_start,
+                end: Some(cny_end),
+                color: EventColor::Coral,
+                rule: None,
+            })
+            .unwrap();
+        let xmas_start: Date = "2026-12-25".parse().unwrap();
+        let xmas_series = store
+            .add_event(&EventDraft {
+                title: "Christmas".into(),
+                notes: String::new(),
+                start: xmas_start,
+                end: None,
+                color: EventColor::Sage,
+                rule: Some(Rule {
+                    frequency: Frequency::Years,
+                    interval: 1,
+                    ending: Ending::Never,
+                }),
+            })
+            .unwrap();
+        store.ensure("2028-12-31".parse().unwrap()).unwrap();
+        assert_eq!(store.events.len(), 4);
+        assert!(store.event_series.contains_key(&xmas_series));
+        assert_eq!(store.events[&cny_id].color, EventColor::Coral);
+        assert!(
+            store
+                .events
+                .values()
+                .filter(|e| e.title == "Christmas")
+                .all(|e| e.color == EventColor::Sage)
+        );
+
+        let invalid_order = EventDraft {
+            title: "Bad".into(),
+            notes: String::new(),
+            start: cny_end,
+            end: Some(cny_start),
+            color: EventColor::default(),
+            rule: None,
+        };
+        assert!(invalid_order.validate().is_err());
+
+        let index = Index::new(&store, today);
+        assert_eq!(index.unfinished, 0);
+        assert!(index.overdue.is_empty());
+        assert!(index.counts.is_empty());
+        assert_eq!(index.events_on(cny_start), &[cny_id]);
+        assert_eq!(index.events_on("2027-02-08".parse().unwrap()), &[cny_id]);
+        assert_eq!(index.events_on(cny_end), &[cny_id]);
+        assert_eq!(index.event_colors_on(&store, cny_start), vec![EventColor::Coral]);
+        assert_eq!(
+            store.events[&cny_id].day_index("2027-02-08".parse().unwrap()),
+            Some((3, 5))
+        );
+        let later = index.later_events(&store, today);
+        assert_eq!(later.len(), 2);
+        assert_eq!(store.events[&later[0]].title, "Christmas");
+        assert_eq!(store.events[&later[0]].start, xmas_start);
+        assert_eq!(later[1], cny_id);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let (file, _) = TaskFile::open(&path).unwrap();
+        file.save(&store).unwrap();
+        drop(file);
+        let (_, loaded) = TaskFile::open(&path).unwrap();
+        assert_eq!(loaded, store);
+    }
+
+    #[test]
+    fn worker_handles_event_lifecycle_undo_and_conversion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tasks.json");
+        let today: Date = "2026-12-03".parse().unwrap();
+        let worker = Worker::start(path, today, Default::default());
+        let initial = receive(&worker).snapshot.unwrap();
+        assert!(initial.store.events.is_empty());
+
+        worker
+            .send
+            .send(Command::AddEvent(EventDraft {
+                title: "Christmas".into(),
+                notes: String::new(),
+                start: "2026-12-25".parse().unwrap(),
+                end: Some("2026-12-26".parse().unwrap()),
+                color: EventColor::Amber,
+                rule: Some(Rule {
+                    frequency: Frequency::Years,
+                    interval: 1,
+                    ending: Ending::Count(3),
+                }),
+            }))
+            .unwrap();
+        let after_add = receive(&worker).snapshot.unwrap();
+        assert_eq!(after_add.store.events.len(), 2);
+        assert!(after_add.store.tasks.is_empty());
+        assert_eq!(after_add.index.unfinished, 0);
+        let first_id = *after_add.store.events.keys().next().unwrap();
+        assert_eq!(after_add.store.events[&first_id].span_days(), 2);
+        assert_eq!(after_add.store.events[&first_id].color, EventColor::Amber);
+
+        worker
+            .send
+            .send(Command::RemoveEvent(first_id, true))
+            .unwrap();
+        let after_remove = receive(&worker);
+        assert!(after_remove.can_undo);
+        assert!(after_remove.snapshot.unwrap().store.events.is_empty());
+
+        worker.send.send(Command::UndoRemove).unwrap();
+        let after_undo = receive(&worker).snapshot.unwrap();
+        assert_eq!(after_undo.store.events.len(), 2);
+
+        worker
+            .send
+            .send(Command::ConvertEventToTask(
+                first_id,
+                Draft {
+                    title: "Buy Christmas Gifts".into(),
+                    notes: String::new(),
+                    due: Some("2026-12-25".parse().unwrap()),
+                    priority: 2,
+                    rule: None,
+                    finance: None,
+                },
+                false,
+            ))
+            .unwrap();
+        let after_convert = receive(&worker).snapshot.unwrap();
+        assert_eq!(after_convert.store.events.len(), 1);
+        assert_eq!(after_convert.store.tasks.len(), 1);
+        assert_eq!(after_convert.index.unfinished, 1);
+        let task_id = *after_convert.store.tasks.keys().next().unwrap();
+
+        worker
+            .send
+            .send(Command::ConvertTaskToEvent(
+                task_id,
+                EventDraft {
+                    title: "Boxing Day".into(),
+                    notes: String::new(),
+                    start: "2026-12-26".parse().unwrap(),
+                    end: None,
+                    color: EventColor::Sky,
+                    rule: None,
+                },
+                false,
+            ))
+            .unwrap();
+        let back_to_event = receive(&worker).snapshot.unwrap();
+        assert!(back_to_event.store.tasks.is_empty());
+        assert_eq!(back_to_event.store.events.len(), 2);
+        assert_eq!(back_to_event.index.unfinished, 0);
     }
 }

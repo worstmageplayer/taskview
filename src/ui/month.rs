@@ -256,10 +256,23 @@ pub(super) fn month_layout(
         let day = month + Duration::days(i64::from(n));
         let col = ((offset + n) % 7) as usize;
         let card_width = month_card_width(col_edges, col);
+        let day_events = snapshot.index.events_on(day);
         let day_tasks = snapshot.index.on(day);
-        let mut offsets = Vec::with_capacity(day_tasks.len() + 1);
+        let mut offsets = Vec::with_capacity(day_events.len() + day_tasks.len() + 1);
         let mut total = 0.0;
         offsets.push(total);
+        for id in day_events {
+            total += event_height(
+                ui,
+                &snapshot.store.events[id],
+                card_width,
+                today,
+                false,
+                false,
+                TaskView::Month,
+            ) + TASK_GAP;
+            offsets.push(total);
+        }
         for id in day_tasks {
             total += task_height(
                 ui,
@@ -429,35 +442,54 @@ fn draw_month(
             let task_y = rect.min.y + MONTH_TASK_TOP;
             let mut child_hit = date_response.hovered();
             let offsets = &layout.days[&day];
+            let day_events = snapshot.index.events_on(day);
+            let day_tasks = snapshot.index.on(day);
+            let total_items = day_events.len() + day_tasks.len();
             let first = offsets
                 .partition_point(|y| *y + task_y < ui.clip_rect().min.y)
                 .saturating_sub(1);
-            for (n, id) in snapshot.index.on(day).iter().enumerate().skip(first) {
+            for n in first..total_items {
                 if task_y + offsets[n] > ui.clip_rect().max.y {
                     break;
                 }
-                let t = &snapshot.store.tasks[id];
                 let h = offsets[n + 1] - offsets[n] - TASK_GAP;
-                let task_rect = Rect::from_min_size(
+                let item_rect = Rect::from_min_size(
                     pos2(rect.min.x + DAY_PADDING, task_y + offsets[n]),
                     vec2(rect.width() - 2.0 * DAY_PADDING, h),
                 );
                 child_hit |= ui.input(|i| {
                     i.pointer
                         .interact_pos()
-                        .is_some_and(|p| task_rect.contains(p))
+                        .is_some_and(|p| item_rect.contains(p))
                 });
-                draw_task(
-                    ui,
-                    t,
-                    task_rect,
-                    today,
-                    false,
-                    false,
-                    TaskView::Month,
-                    completions.state(*id),
-                    actions,
-                );
+                if n < day_events.len() {
+                    let e = &snapshot.store.events[&day_events[n]];
+                    draw_event(
+                        ui,
+                        e,
+                        item_rect,
+                        day,
+                        today,
+                        false,
+                        false,
+                        TaskView::Month,
+                        actions,
+                    );
+                } else {
+                    let id = day_tasks[n - day_events.len()];
+                    let t = &snapshot.store.tasks[&id];
+                    draw_task(
+                        ui,
+                        t,
+                        item_rect,
+                        today,
+                        false,
+                        false,
+                        TaskView::Month,
+                        completions.state(id),
+                        actions,
+                    );
+                }
             }
             if response.clicked() && !child_hit
                 || response.has_focus()

@@ -24,6 +24,15 @@ pub fn shift_month(date: Date, amount: i32) -> Option<Date> {
         .rev()
         .find_map(|d| Date::from_ymd_opt(year, mon, d))
 }
+pub fn shift_year(date: Date, amount: i32) -> Option<Date> {
+    let year = date.year().checked_add(amount)?;
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
+    (1..=date.day())
+        .rev()
+        .find_map(|d| Date::from_ymd_opt(year, date.month(), d))
+}
 pub fn relative_label(date: Date, today: Date) -> String {
     relative_label_with_overdue(date, today, true)
 }
@@ -85,6 +94,7 @@ pub enum Frequency {
     Days,
     Weeks { weekdays: BTreeSet<u32> },
     Months,
+    Years,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Ending {
@@ -162,7 +172,11 @@ impl Rule {
             )?)?,
             Frequency::Months => shift_month(
                 start,
-                i32::try_from(u64::from(index) * u64::from(self.interval)).ok()?,
+                i32::try_from(u64::from(index).checked_mul(u64::from(self.interval))?).ok()?,
+            )?,
+            Frequency::Years => shift_year(
+                start,
+                i32::try_from(u64::from(index).checked_mul(u64::from(self.interval))?).ok()?,
             )?,
             Frequency::Weeks { weekdays } => {
                 let mut days = [0u32; 7];
@@ -430,12 +444,112 @@ pub struct TransactionSeries {
     pub excluded: BTreeSet<u32>,
     pub finance: FinanceEntry,
 }
+pub const MAX_EVENT_SPAN_DAYS: u32 = 366;
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum EventColor {
+    #[default]
+    Lavender,
+    Sky,
+    Sage,
+    Amber,
+    Coral,
+    Plum,
+}
+
+impl EventColor {
+    pub const ALL: [Self; 6] = [
+        Self::Lavender,
+        Self::Sky,
+        Self::Sage,
+        Self::Amber,
+        Self::Coral,
+        Self::Plum,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Lavender => "Lavender",
+            Self::Sky => "Sky",
+            Self::Sage => "Sage",
+            Self::Amber => "Amber",
+            Self::Coral => "Coral",
+            Self::Plum => "Plum",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Event {
+    pub id: Id,
+    pub title: String,
+    pub notes: String,
+    pub start: Date,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Date>,
+    #[serde(default, skip_serializing_if = "EventColor::is_default")]
+    pub color: EventColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<Occurrence>,
+}
+
+impl Event {
+    pub fn end_date(&self) -> Date {
+        self.end.unwrap_or(self.start)
+    }
+
+    pub fn span_days(&self) -> u32 {
+        ((self.end_date() - self.start).num_days().max(0) + 1) as u32
+    }
+
+    pub fn is_multi_day(&self) -> bool {
+        self.end_date() > self.start
+    }
+
+    pub fn day_index(&self, date: Date) -> Option<(u32, u32)> {
+        let end = self.end_date();
+        if date >= self.start && date <= end {
+            Some((((date - self.start).num_days() + 1) as u32, self.span_days()))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EventSeries {
+    pub id: Id,
+    pub title: String,
+    pub notes: String,
+    pub start: Date,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub span_days_extra: u32,
+    #[serde(default, skip_serializing_if = "EventColor::is_default")]
+    pub color: EventColor,
+    pub rule: Rule,
+    pub next_index: u32,
+    pub stopped_before: Option<u32>,
+    pub excluded: BTreeSet<u32>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Store {
     pub version: u32,
     pub next_id: Id,
     pub tasks: BTreeMap<Id, Task>,
     pub series: BTreeMap<Id, Series>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<Id, Event>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub event_series: BTreeMap<Id, EventSeries>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub transactions: BTreeMap<Id, Transaction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -448,8 +562,79 @@ impl Default for Store {
             next_id: 1,
             tasks: BTreeMap::new(),
             series: BTreeMap::new(),
+            events: BTreeMap::new(),
+            event_series: BTreeMap::new(),
             transactions: BTreeMap::new(),
             transaction_series: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventDraft {
+    pub title: String,
+    pub notes: String,
+    pub start: Date,
+    pub end: Option<Date>,
+    pub color: EventColor,
+    pub rule: Option<Rule>,
+}
+
+impl EventDraft {
+    pub fn normalized_end(&self) -> Option<Date> {
+        self.end.filter(|&end| end != self.start)
+    }
+
+    pub fn span_days_extra(&self) -> u32 {
+        self.normalized_end()
+            .map_or(0, |end| (end - self.start).num_days().max(0) as u32)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_event_fields(&self.title, self.start, self.end, self.rule.as_ref())
+    }
+}
+
+fn validate_event_fields(
+    title: &str,
+    start: Date,
+    end: Option<Date>,
+    rule: Option<&Rule>,
+) -> Result<()> {
+    if title.trim().is_empty() {
+        return Err("Enter an event title.".into());
+    }
+    if !(1..=9999).contains(&start.year()) {
+        return Err("Choose a date between years 1 and 9999.".into());
+    }
+    if let Some(end) = end {
+        if !(1..=9999).contains(&end.year()) {
+            return Err("Choose a date between years 1 and 9999.".into());
+        }
+        if end < start {
+            return Err("The end date must be on or after the start date.".into());
+        }
+        if (end - start).num_days() >= i64::from(MAX_EVENT_SPAN_DAYS) {
+            return Err(format!(
+                "Events can span at most {MAX_EVENT_SPAN_DAYS} days."
+            ));
+        }
+    }
+    if let Some(rule) = rule {
+        rule.validate(start)?;
+    }
+    Ok(())
+}
+
+impl From<&Event> for EventDraft {
+    fn from(e: &Event) -> Self {
+        Self {
+            title: e.title.clone(),
+            notes: e.notes.clone(),
+            start: e.start,
+            end: e.end,
+            color: e.color,
+            rule: None,
         }
     }
 }
@@ -592,6 +777,51 @@ impl Series {
     }
 }
 
+impl EventSeries {
+    fn next_event(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Event>> {
+        while self
+            .stopped_before
+            .is_none_or(|stop| self.next_index < stop)
+        {
+            let index = self.next_index;
+            let Some(date) = self.rule.at(self.start, index) else {
+                return Ok(None);
+            };
+            if date > through {
+                break;
+            }
+            if !self.excluded.contains(&index) {
+                let end = if self.span_days_extra > 0 {
+                    date.checked_add_signed(Duration::days(i64::from(self.span_days_extra)))
+                        .filter(|d| (1..=9999).contains(&d.year()))
+                } else {
+                    None
+                };
+                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
+                let id = *next_id;
+                *next_id = next;
+                self.next_index += 1;
+                return Ok(Some(Event {
+                    id,
+                    title: self.title.clone(),
+                    notes: self.notes.clone(),
+                    start: date,
+                    end,
+                    color: self.color,
+                    occurrence: Some(Occurrence {
+                        series: self.id,
+                        index,
+                        original: date,
+                        modified: false,
+                    }),
+                }));
+            }
+            self.next_index += 1;
+        }
+        Ok(None)
+    }
+}
+
 impl TransactionSeries {
     fn next_transaction(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Transaction>> {
         while self
@@ -670,12 +900,50 @@ impl Store {
                 s.finance.as_ref(),
             )?;
         }
+        let mut event_slots = BTreeSet::new();
+        for (id, e) in &self.events {
+            if *id != e.id
+                || *id >= self.next_id
+                || self.tasks.contains_key(id)
+                || self.series.contains_key(id)
+            {
+                return Err("Invalid event ID.".into());
+            }
+            validate_event_fields(&e.title, e.start, e.end, None)?;
+            if let Some(o) = &e.occurrence
+                && (!self.event_series.contains_key(&o.series)
+                    || !event_slots.insert((o.series, o.index)))
+            {
+                return Err("Invalid or duplicate recurring event occurrence.".into());
+            }
+        }
+        for (id, s) in &self.event_series {
+            if *id != s.id
+                || *id >= self.next_id
+                || self.tasks.contains_key(id)
+                || self.series.contains_key(id)
+                || self.events.contains_key(id)
+            {
+                return Err("Invalid event series ID.".into());
+            }
+            let end = (s.span_days_extra > 0)
+                .then(|| s.start.checked_add_signed(Duration::days(i64::from(s.span_days_extra))))
+                .flatten();
+            if s.span_days_extra >= MAX_EVENT_SPAN_DAYS {
+                return Err(format!(
+                    "Events can span at most {MAX_EVENT_SPAN_DAYS} days."
+                ));
+            }
+            validate_event_fields(&s.title, s.start, end, Some(&s.rule))?;
+        }
         let mut tx_slots = BTreeSet::new();
         for (id, t) in &self.transactions {
             if *id != t.id
                 || *id >= self.next_id
                 || self.tasks.contains_key(id)
                 || self.series.contains_key(id)
+                || self.events.contains_key(id)
+                || self.event_series.contains_key(id)
             {
                 return Err("Invalid transaction ID.".into());
             }
@@ -692,6 +960,8 @@ impl Store {
                 || *id >= self.next_id
                 || self.tasks.contains_key(id)
                 || self.series.contains_key(id)
+                || self.events.contains_key(id)
+                || self.event_series.contains_key(id)
                 || self.transactions.contains_key(id)
             {
                 return Err("Invalid transaction series ID.".into());
@@ -745,6 +1015,11 @@ impl Store {
                 && s.rule
                     .at(s.start, s.next_index)
                     .is_some_and(|d| d <= through)
+        }) || self.event_series.values().any(|s| {
+            !s.stopped_before.is_some_and(|n| s.next_index >= n)
+                && s.rule
+                    .at(s.start, s.next_index)
+                    .is_some_and(|d| d <= through)
         }) || self.transaction_series.values().any(|s| {
             !s.stopped_before.is_some_and(|n| s.next_index >= n)
                 && s.rule
@@ -758,6 +1033,13 @@ impl Store {
             let cursor = series.next_index;
             while let Some(task) = series.next_task(through, &mut self.next_id)? {
                 self.tasks.insert(task.id, task);
+            }
+            changed |= cursor != series.next_index;
+        }
+        for series in self.event_series.values_mut() {
+            let cursor = series.next_index;
+            while let Some(event) = series.next_event(through, &mut self.next_id)? {
+                self.events.insert(event.id, event);
             }
             changed |= cursor != series.next_index;
         }
@@ -792,30 +1074,52 @@ impl Store {
     }
 
     pub fn ensure_next(&mut self, today: Date) -> Result<bool> {
-        if self.series.is_empty() {
-            return Ok(false);
-        }
-        let available: BTreeSet<_> = self
-            .tasks
-            .values()
-            .filter(|t| !t.done && t.due.is_some_and(|d| d >= today))
-            .filter_map(|t| t.occurrence.as_ref().map(|o| o.series))
-            .collect();
         let mut changed = false;
-        for series in self
-            .series
-            .values_mut()
-            .filter(|s| !available.contains(&s.id))
-        {
-            let cursor = series.next_index;
-            while let Some(task) = series.next_task(Date::MAX, &mut self.next_id)? {
-                let upcoming = task.due.is_some_and(|date| date >= today);
-                self.tasks.insert(task.id, task);
-                if upcoming {
-                    break;
+        if !self.series.is_empty() {
+            let available: BTreeSet<_> = self
+                .tasks
+                .values()
+                .filter(|t| !t.done && t.due.is_some_and(|d| d >= today))
+                .filter_map(|t| t.occurrence.as_ref().map(|o| o.series))
+                .collect();
+            for series in self
+                .series
+                .values_mut()
+                .filter(|s| !available.contains(&s.id))
+            {
+                let cursor = series.next_index;
+                while let Some(task) = series.next_task(Date::MAX, &mut self.next_id)? {
+                    let upcoming = task.due.is_some_and(|date| date >= today);
+                    self.tasks.insert(task.id, task);
+                    if upcoming {
+                        break;
+                    }
                 }
+                changed |= cursor != series.next_index;
             }
-            changed |= cursor != series.next_index;
+        }
+        if !self.event_series.is_empty() {
+            let available: BTreeSet<_> = self
+                .events
+                .values()
+                .filter(|e| e.end_date() >= today)
+                .filter_map(|e| e.occurrence.as_ref().map(|o| o.series))
+                .collect();
+            for series in self
+                .event_series
+                .values_mut()
+                .filter(|s| !available.contains(&s.id))
+            {
+                let cursor = series.next_index;
+                while let Some(event) = series.next_event(Date::MAX, &mut self.next_id)? {
+                    let upcoming = event.end_date() >= today;
+                    self.events.insert(event.id, event);
+                    if upcoming {
+                        break;
+                    }
+                }
+                changed |= cursor != series.next_index;
+            }
         }
         Ok(changed)
     }
@@ -1118,6 +1422,204 @@ impl Store {
         }
         Ok(new_id)
     }
+
+    pub fn add_event(&mut self, draft: &EventDraft) -> Result<Id> {
+        draft.validate()?;
+        let id = self.id()?;
+        let end = draft.normalized_end();
+        if let Some(rule) = &draft.rule {
+            self.event_series.insert(
+                id,
+                EventSeries {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    start: draft.start,
+                    span_days_extra: draft.span_days_extra(),
+                    color: draft.color,
+                    rule: rule.clone(),
+                    next_index: 0,
+                    stopped_before: None,
+                    excluded: BTreeSet::new(),
+                },
+            );
+        } else {
+            self.events.insert(
+                id,
+                Event {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    start: draft.start,
+                    end,
+                    color: draft.color,
+                    occurrence: None,
+                },
+            );
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn generate_new_event_series(&mut self, id: Id, through: Date) -> Result<()> {
+        let Some(series) = self.event_series.get_mut(&id) else {
+            return Ok(());
+        };
+        let through = series
+            .rule
+            .at(series.start, 0)
+            .map_or(through, |first| through.max(first));
+        while let Some(event) = series.next_event(through, &mut self.next_id)? {
+            self.events.insert(event.id, event);
+        }
+        Ok(())
+    }
+
+    pub fn edit_event(
+        &mut self,
+        id: Id,
+        draft: &EventDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<()> {
+        self.edit_event_with_replacement(id, draft, future, through)
+            .map(|_| ())
+    }
+
+    pub(crate) fn edit_event_with_replacement(
+        &mut self,
+        id: Id,
+        draft: &EventDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<Option<Id>> {
+        draft.validate()?;
+        let end = draft.normalized_end();
+        let occurrence = {
+            let e = self
+                .events
+                .get_mut(&id)
+                .ok_or("Event no longer exists.")?;
+            match (&mut e.occurrence, future, &draft.rule) {
+                (Some(o), false, _) => {
+                    e.title = draft.title.trim().into();
+                    e.notes = draft.notes.clone();
+                    e.start = draft.start;
+                    e.end = end;
+                    e.color = draft.color;
+                    o.modified = true;
+                    return Ok(None);
+                }
+                (None, _, None) => {
+                    e.title = draft.title.trim().into();
+                    e.notes = draft.notes.clone();
+                    e.start = draft.start;
+                    e.end = end;
+                    e.color = draft.color;
+                    return Ok(None);
+                }
+                (occ, _, _) => occ.clone(),
+            }
+        };
+        if let Some(o) = occurrence {
+            let protected: Vec<_> = self
+                .events
+                .values()
+                .filter(|e| {
+                    e.occurrence
+                        .as_ref()
+                        .is_some_and(|x| x.series == o.series && x.index > o.index && x.modified)
+                })
+                .map(|e| e.id)
+                .collect();
+            self.remove_event(id, true)?;
+            let replacement = self.add_event(draft)?;
+            if draft.rule.is_some() {
+                for eid in protected {
+                    if let Some(e) = self.events.get_mut(&eid)
+                        && let Some(previous) = e.occurrence.as_mut()
+                    {
+                        previous.series = replacement;
+                        previous.index -= o.index;
+                        previous.modified = true;
+                        if let Some(series) = self.event_series.get_mut(&replacement) {
+                            series.excluded.insert(previous.index);
+                        }
+                    }
+                }
+                self.generate_new_event_series(replacement, through)?;
+            }
+            return Ok(Some(replacement));
+        }
+        self.events.remove(&id);
+        let series = self.add_event(draft)?;
+        self.generate_new_event_series(series, through)?;
+        Ok(Some(series))
+    }
+
+    pub fn remove_event(&mut self, id: Id, future: bool) -> Result<()> {
+        let occurrence = self
+            .events
+            .get(&id)
+            .ok_or("Event no longer exists.")?
+            .occurrence
+            .clone();
+        if future && let Some(o) = occurrence {
+            let s = self
+                .event_series
+                .get_mut(&o.series)
+                .ok_or("Missing recurring schedule.")?;
+            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
+            self.events.retain(|eid, e| {
+                *eid != id
+                    && (!e
+                        .occurrence
+                        .as_ref()
+                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
+                        || e.occurrence.as_ref().is_some_and(|x| x.modified))
+            });
+        } else {
+            self.events.remove(&id);
+        }
+        Ok(())
+    }
+
+    pub fn convert_task_to_event(
+        &mut self,
+        id: Id,
+        draft: &EventDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<Id> {
+        draft.validate()?;
+        if !self.tasks.contains_key(&id) {
+            return Err("Task no longer exists.".into());
+        }
+        self.remove(id, future)?;
+        let new_id = self.add_event(draft)?;
+        if draft.rule.is_some() {
+            self.generate_new_event_series(new_id, through)?;
+        }
+        Ok(new_id)
+    }
+
+    pub fn convert_event_to_task(
+        &mut self,
+        id: Id,
+        draft: &Draft,
+        future: bool,
+        through: Date,
+    ) -> Result<Id> {
+        draft.validate()?;
+        if !self.events.contains_key(&id) {
+            return Err("Event no longer exists.".into());
+        }
+        self.remove_event(id, future)?;
+        let new_id = self.add(draft)?;
+        if draft.rule.is_some() {
+            self.generate_new_series(new_id, through, false)?;
+        }
+        Ok(new_id)
+    }
 }
 
 pub(crate) fn overdue_position(
@@ -1139,6 +1641,7 @@ pub(crate) fn overdue_position(
 #[derive(Clone, Debug, Default)]
 pub struct Index {
     pub dates: BTreeMap<Date, Vec<Id>>,
+    pub event_dates: BTreeMap<Date, Vec<Id>>,
     pub counts: BTreeMap<Date, usize>,
     pub undated: Vec<Id>,
     pub unfinished_undated: usize,
@@ -1220,10 +1723,77 @@ impl Index {
                 out.unfinished_undated += usize::from(!t.done);
             }
         }
+        let mut sorted_events: Vec<_> = store
+            .events
+            .values()
+            .map(|e| (e, e.title.to_lowercase()))
+            .collect();
+        sorted_events.sort_by(|(a, at), (b, bt)| {
+            (a.start, a.end_date(), at, a.id).cmp(&(b.start, b.end_date(), bt, b.id))
+        });
+        for (e, _) in sorted_events {
+            let mut d = e.start;
+            let end = e.end_date();
+            while d <= end {
+                out.event_dates.entry(d).or_default().push(e.id);
+                let Some(next) = d.succ_opt() else {
+                    break;
+                };
+                d = next;
+            }
+        }
         out
     }
     pub fn on(&self, date: Date) -> &[Id] {
         self.dates.get(&date).map(Vec::as_slice).unwrap_or_default()
+    }
+    pub fn events_on(&self, date: Date) -> &[Id] {
+        self.event_dates
+            .get(&date)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+    pub fn has_events_on(&self, date: Date) -> bool {
+        !self.events_on(date).is_empty()
+    }
+    pub fn event_colors_on(&self, store: &Store, date: Date) -> Vec<EventColor> {
+        let mut colors = Vec::new();
+        for id in self.events_on(date) {
+            if let Some(event) = store.events.get(id)
+                && !colors.contains(&event.color)
+            {
+                colors.push(event.color);
+                if colors.len() == 3 {
+                    break;
+                }
+            }
+        }
+        colors
+    }
+    pub fn later_events(&self, store: &Store, today: Date) -> Vec<Id> {
+        let mut seen_series = BTreeSet::new();
+        for id in self.events_on(today) {
+            if let Some(o) = &store.events[id].occurrence {
+                seen_series.insert(o.series);
+            }
+        }
+        let mut seen_events = BTreeSet::new();
+        self.event_dates
+            .range(today.succ_opt().unwrap_or(Date::MAX)..)
+            .flat_map(|(&date, ids)| ids.iter().map(move |&id| (date, id)))
+            .filter_map(|(date, id)| {
+                let e = &store.events[&id];
+                if e.start != date || !seen_events.insert(id) {
+                    return None;
+                }
+                if let Some(o) = &e.occurrence
+                    && !seen_series.insert(o.series)
+                {
+                    return None;
+                }
+                Some(id)
+            })
+            .collect()
     }
     pub fn later(&self, store: &Store, today: Date) -> Vec<Id> {
         self.later_with(store, today, |task| task.done)

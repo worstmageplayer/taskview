@@ -49,6 +49,7 @@ impl CalendarApp {
         &mut self,
         ui: &mut Ui,
         count_on: &impl Fn(Date) -> usize,
+        event_colors_on: &impl Fn(Date) -> Vec<EventColor>,
         actions: &mut Vec<Action>,
     ) {
         let width = ui.available_width();
@@ -133,6 +134,7 @@ impl CalendarApp {
                     draw_year(
                         ui,
                         count_on,
+                        event_colors_on,
                         year,
                         self.today,
                         self.selected,
@@ -213,6 +215,7 @@ fn remap_year_offset(offset: f32, old: &[f32], new: &[f32]) -> f32 {
 fn draw_year(
     ui: &mut Ui,
     count_on: &impl Fn(Date) -> usize,
+    event_colors_on: &impl Fn(Date) -> Vec<EventColor>,
     year: i32,
     today: Date,
     selected: Date,
@@ -236,14 +239,25 @@ fn draw_year(
         if ui.is_rect_visible(rect)
             && let Some(date) = Date::from_ymd_opt(year, n as u32 + 1, 1)
         {
-            mini_month(ui, count_on, date, today, Some(selected), rect, actions);
+            mini_month(
+                ui,
+                count_on,
+                event_colors_on,
+                date,
+                today,
+                Some(selected),
+                rect,
+                actions,
+            );
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn mini_month(
     ui: &mut Ui,
     count_on: &impl Fn(Date) -> usize,
+    event_colors_on: &impl Fn(Date) -> Vec<EventColor>,
     date: Date,
     today: Date,
     selected: Option<Date>,
@@ -286,7 +300,31 @@ pub(super) fn mini_month(
     for (d, marker) in year_date_markers(rect, date) {
         date_geometry(ui, d, marker, None, today);
         let count = count_on(d);
+        let event_colors = event_colors_on(d);
         DateMarker::YEAR.paint(ui, d, marker, d == today, selected == Some(d));
+        if !event_colors.is_empty() {
+            if count > 0 {
+                let dot_radius = 2.0;
+                let pitch = 4.8;
+                for (i, &color) in event_colors.iter().take(3).enumerate() {
+                    let dot_center =
+                        pos2(marker.right() + 1.0, marker.top() + 3.0 + i as f32 * pitch);
+                    ui.painter()
+                        .circle_filled(dot_center, dot_radius, theme::event_color(color));
+                }
+            } else {
+                let dot_radius = if event_colors.len() == 1 { 2.6 } else { 2.2 };
+                let pitch = 6.0;
+                let n = event_colors.len().min(3);
+                let start_x = marker.center().x - (n.saturating_sub(1) as f32) * pitch * 0.5;
+                let y = marker.center().y + 14.0;
+                for (i, &color) in event_colors.iter().take(3).enumerate() {
+                    let dot_center = pos2(start_x + i as f32 * pitch, y);
+                    ui.painter()
+                        .circle_filled(dot_center, dot_radius, theme::event_color(color));
+                }
+            }
+        }
         if count > 0 {
             let overdue = d < today;
             let (badge, fill, text) = year_task_badge(ui, marker, count, overdue);

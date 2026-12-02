@@ -9,8 +9,8 @@ pub(super) use date_input::DateInput;
 pub(super) use icons::{Icon, IconWeight};
 pub(super) use notification::{Notification, NotificationBanner, NotificationEvent};
 pub(super) use task_card::{
-    TaskCompletion, TaskView, draw_flying_task, draw_task, paint_repeat_icon, task_height,
-    task_height_in_ctx,
+    TaskCompletion, TaskView, draw_event, draw_flying_task, draw_task, event_height,
+    event_height_in_ctx, paint_repeat_icon, task_height, task_height_in_ctx,
 };
 
 pub(super) const CONTAINER_PADDING: i8 = 24;

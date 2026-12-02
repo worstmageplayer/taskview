@@ -5,12 +5,13 @@ use crate::{
 };
 use chrono::{Datelike, Duration, Local};
 use eframe::egui::{self, *};
+use eframe::egui::Event;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 mod components;
 use components::{
-    Notification, NotificationBanner, NotificationEvent, TaskCompletion, TaskView, draw_task,
-    task_height,
+    Notification, NotificationBanner, NotificationEvent, TaskCompletion, TaskView, draw_event,
+    draw_task, event_height, task_height,
 };
 mod calendar_style;
 use calendar_style::{
@@ -103,6 +104,7 @@ use transition::*;
 enum Action {
     New(Option<Date>),
     Edit(Id),
+    EditEvent(Id),
     EditTransaction(Id),
     Toggle(Id),
     Day(Date),
@@ -449,7 +451,9 @@ impl CalendarApp {
             return false;
         }
         let deletion_message = match &command {
-            Command::Remove(_, true) | Command::RemoveTransaction(_, true) => {
+            Command::Remove(_, true)
+            | Command::RemoveEvent(_, true)
+            | Command::RemoveTransaction(_, true) => {
                 Some("This and Future Occurrences Deleted".to_owned())
             }
             Command::Remove(id, false) => Some(
@@ -459,6 +463,15 @@ impl CalendarApp {
                     .map_or_else(
                         || "Task Deleted".to_owned(),
                         |task| format!("Deleted “{}”", notice_title(&task.title)),
+                    ),
+            ),
+            Command::RemoveEvent(id, false) => Some(
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.store.events.get(id))
+                    .map_or_else(
+                        || "Event Deleted".to_owned(),
+                        |ev| format!("Deleted “{}”", notice_title(&ev.title)),
                     ),
             ),
             Command::RemoveTransaction(id, false) => Some(
@@ -1113,18 +1126,33 @@ impl CalendarApp {
         let next_sidebar = if sidebar {
             self.sidebar_overdue.clone_from(&s.index.overdue);
             let mut rows = self.overdue_rows(&s);
+            let today_events = s.index.events_on(self.today);
             let today_tasks = s.index.on(self.today);
-            if self.sidebar_excluded_date() != Some(self.today) && !today_tasks.is_empty() {
+            if self.sidebar_excluded_date() != Some(self.today)
+                && (!today_events.is_empty() || !today_tasks.is_empty())
+            {
                 rows.push(Row::Today);
+                rows.extend(
+                    today_events
+                        .iter()
+                        .copied()
+                        .map(|id| Row::Event(id, self.today)),
+                );
                 rows.extend(today_tasks.iter().copied().map(Row::Task));
             }
             if !s.index.undated.is_empty() {
                 rows.push(Row::Undated);
                 rows.extend(s.index.undated.iter().copied().map(Row::Task));
             }
+            let later_events = self.later_sidebar_event_ids(&s);
             let ids = self.later_sidebar_ids(&s);
-            if !ids.is_empty() {
+            if !later_events.is_empty() || !ids.is_empty() {
                 rows.push(Row::Later);
+                rows.extend(
+                    later_events
+                        .into_iter()
+                        .map(|id| Row::Event(id, s.store.events[&id].start)),
+                );
                 rows.extend(ids.into_iter().map(Row::Task));
             }
             Some(rows)
@@ -1133,9 +1161,10 @@ impl CalendarApp {
         };
         let mut next_day: Vec<Row> = s
             .index
-            .on(self.selected)
+            .events_on(self.selected)
             .iter()
-            .map(|id| Row::Task(*id))
+            .map(|id| Row::Event(*id, self.selected))
+            .chain(s.index.on(self.selected).iter().map(|id| Row::Task(*id)))
             .collect();
         if next_day.is_empty() {
             next_day.push(Row::Empty(
@@ -1169,6 +1198,17 @@ impl CalendarApp {
 
     fn sidebar_excluded_date(&self) -> Option<Date> {
         (self.is_calendar() && self.stage == Stage::Day).then_some(self.selected)
+    }
+
+    fn later_sidebar_event_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
+        let mut ids = snapshot.index.later_events(&snapshot.store, self.today);
+        if let Some(day) = self
+            .sidebar_excluded_date()
+            .filter(|date| *date > self.today)
+        {
+            ids.retain(|id| snapshot.store.events[id].start != day);
+        }
+        ids
     }
 
     fn later_sidebar_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
@@ -1456,6 +1496,17 @@ impl CalendarApp {
                         .is_none_or(|old| old.store.tasks.contains_key(&id))
                 {
                     self.editor = Some(Editor::edit(id, &s.store, self.today));
+                }
+            }
+            Action::EditEvent(id) => {
+                if let Some(s) = &self.snapshot
+                    && s.store.events.contains_key(&id)
+                    && self
+                        .rollback_snapshot
+                        .as_ref()
+                        .is_none_or(|old| old.store.events.contains_key(&id))
+                {
+                    self.editor = Some(Editor::edit_event(id, &s.store, self.today));
                 }
             }
             Action::EditTransaction(id) => {
@@ -1962,7 +2013,12 @@ impl CalendarApp {
                             } else {
                                 match self.stage {
                                     Stage::Month => self.months(ui, &snapshot, &mut actions),
-                                    Stage::Year => self.years(ui, &count_on, &mut actions),
+                                    Stage::Year => self.years(
+                                        ui,
+                                        &count_on,
+                                        &|date| snapshot.index.event_colors_on(&snapshot.store, date),
+                                        &mut actions,
+                                    ),
                                     Stage::Day => {}
                                 }
                             }

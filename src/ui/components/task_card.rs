@@ -5,7 +5,7 @@ use super::super::{
     transition::{ElementId, element, task_date},
 };
 use super::focus_radius;
-use crate::model::{Date, FlowKind, Task, compact_date_parts, label};
+use crate::model::{Date, Event, FlowKind, Task, compact_date_parts, label};
 use eframe::egui::*;
 
 const CONTENT_INSET: f32 = 10.0;
@@ -21,6 +21,8 @@ const FOOTER_GAP: f32 = 4.0;
 const TITLE_MIN_HEIGHT: f32 = 20.0;
 const DATE_GAP: f32 = 4.0;
 const NOTES_GAP: f32 = 6.0;
+const EVENT_ACCENT_WIDTH: f32 = 3.0;
+const EVENT_ACCENT_GAP: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::ui) enum TaskView {
@@ -183,6 +185,283 @@ pub(in crate::ui) fn task_height_in_ctx(
         h += text_height(ctx, t.notes.clone(), 13.0, width) + NOTES_GAP;
     }
     h + layout.bottom_inset()
+}
+
+struct EventCardLayout {
+    left_inset: f32,
+    text_width: f32,
+    inset: f32,
+    footer_height: f32,
+    has_repeat: bool,
+    has_span: bool,
+}
+
+impl EventCardLayout {
+    fn new(width: f32, event: &Event, view: TaskView) -> Self {
+        let inset = if view == TaskView::Month {
+            MONTH_INSET
+        } else {
+            CONTENT_INSET
+        };
+        let left_inset = inset + EVENT_ACCENT_WIDTH + EVENT_ACCENT_GAP;
+        let has_repeat = event.occurrence.is_some();
+        let has_span = event.is_multi_day();
+        let footer_height = if has_repeat || has_span {
+            if view == TaskView::Month {
+                MONTH_FOOTER_HEIGHT
+            } else {
+                FOOTER_HEIGHT
+            }
+        } else {
+            0.0
+        };
+        Self {
+            left_inset,
+            text_width: (width - left_inset - inset).max(15.0),
+            inset,
+            footer_height,
+            has_repeat,
+            has_span,
+        }
+    }
+
+    fn bottom_inset(&self) -> f32 {
+        if self.footer_height > 0.0 {
+            FOOTER_GAP + self.footer_height + FOOTER_INSET
+        } else {
+            self.inset
+        }
+    }
+}
+
+fn event_date_text(ctx: &Context, event: &Event, today: Date, view: TaskView, width: f32) -> String {
+    if view == TaskView::Sidebar {
+        let (date_part, relative_part) = compact_date_parts(event.start, today);
+        let inline = format!("{date_part} · {relative_part}");
+        let fits_one_line = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout(
+                    inline.clone(),
+                    FontId::proportional(11.0),
+                    Color32::PLACEHOLDER,
+                    width.max(15.0),
+                )
+                .rows
+                .len()
+                <= 1
+        });
+        if fits_one_line {
+            inline
+        } else {
+            format!("{date_part}\n{relative_part}")
+        }
+    } else {
+        label(event.start, today)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn event_height(
+    ui: &Ui,
+    event: &Event,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    event_height_in_ctx(ui.ctx(), event, width, today, date, details, view)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn event_height_in_ctx(
+    ctx: &Context,
+    event: &Event,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    let layout = EventCardLayout::new(width, event, view);
+    let text_width = layout.text_width;
+    let title_size = if view == TaskView::Month { 13.0 } else { 14.0 };
+    let mut h = layout.inset
+        + text_height(ctx, event.title.clone(), title_size, text_width).max(TITLE_MIN_HEIGHT);
+    if date {
+        h += text_height(
+            ctx,
+            event_date_text(ctx, event, today, view, text_width),
+            11.0,
+            text_width,
+        ) + DATE_GAP;
+    }
+    if details && !event.notes.is_empty() {
+        h += text_height(ctx, event.notes.clone(), 13.0, text_width) + NOTES_GAP;
+    }
+    h + layout.bottom_inset()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn draw_event(
+    ui: &mut Ui,
+    event: &Event,
+    rect: Rect,
+    display_date: Date,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+    actions: &mut Vec<Action>,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with((view.salt(), "event", event.id, display_date)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let card_radius = if view == TaskView::Month {
+        MONTH_CARD_RADIUS
+    } else {
+        CARD_RADIUS
+    };
+    if response.has_focus() {
+        focus_radius(ui.ctx(), response.id, card_radius);
+    }
+    let span_label = if event.is_multi_day() {
+        if let Some((day_n, total)) = event.day_index(display_date)
+            && !date
+        {
+            Some(format!("Day {day_n} of {total}"))
+        } else {
+            Some(format!("{} days", event.span_days()))
+        }
+    } else {
+        None
+    };
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            ui.is_enabled(),
+            format!(
+                "{}; Event{}{}",
+                event.title,
+                span_label
+                    .as_deref()
+                    .map_or_else(String::new, |s| format!("; {s}")),
+                if event.occurrence.is_some() {
+                    "; Repeating"
+                } else {
+                    ""
+                }
+            ),
+        )
+    });
+    let accent = event_color(event.color);
+    let hover = tint(BASE, accent, 0.10);
+    let pressed = tint(BASE, accent, 0.18);
+    let fill = motion::background(ui, &response, BASE, hover, pressed);
+    let border_color = if response.hovered() || response.has_focus() {
+        accent
+    } else {
+        LINE
+    };
+    ui.painter().rect_filled(rect, card_radius, fill);
+    ui.painter().rect_stroke(
+        rect,
+        card_radius,
+        Stroke::new(1.0, border_color),
+        StrokeKind::Inside,
+    );
+    let accent_inset = if view == TaskView::Month { 4.0 } else { 5.0 };
+    let strip = Rect::from_min_max(
+        pos2(rect.left() + accent_inset, rect.top() + accent_inset),
+        pos2(
+            rect.left() + accent_inset + EVENT_ACCENT_WIDTH,
+            rect.bottom() - accent_inset,
+        ),
+    );
+    if strip.is_positive() {
+        ui.painter().rect_filled(strip, 2.0, accent);
+    }
+    let layout = EventCardLayout::new(rect.width(), event, view);
+    let text_width = layout.text_width;
+    let title_size = if view == TaskView::Month { 13.0 } else { 14.0 };
+    let title = galley(
+        ui,
+        event.title.clone(),
+        title_size,
+        Color32::PLACEHOLDER,
+        text_width,
+    );
+    let pos = pos2(rect.min.x + layout.left_inset, rect.min.y + layout.inset);
+    ui.painter().galley(pos, title.clone(), INK);
+    let footer_top = rect.bottom() - FOOTER_INSET - layout.footer_height;
+    let content_bottom = rect.bottom() - layout.bottom_inset();
+    let mut y = pos.y + title.size().y.max(TITLE_MIN_HEIGHT);
+    if date {
+        y += DATE_GAP;
+        let text = event_date_text(ui.ctx(), event, today, view, text_width);
+        let g = galley(ui, text, 11.0, Color32::PLACEHOLDER, text_width);
+        ui.painter().galley(pos2(pos.x, y), g.clone(), MUTED);
+        y += g.size().y;
+    }
+    if details && !event.notes.is_empty() {
+        y += NOTES_GAP;
+        let notes = galley(
+            ui,
+            event.notes.clone(),
+            13.0,
+            Color32::PLACEHOLDER,
+            text_width,
+        );
+        let bottom = (y + notes.size().y).min(content_bottom);
+        let clip = Rect::from_min_max(pos2(pos.x, y), pos2(pos.x + text_width, bottom));
+        if clip.is_positive() {
+            ui.painter()
+                .with_clip_rect(clip)
+                .galley(pos2(pos.x, y), notes, MUTED);
+        }
+    }
+    if layout.has_repeat || layout.has_span {
+        let meta_y = footer_top + layout.footer_height / 2.0;
+        let mut meta_x = rect.min.x + layout.left_inset;
+        let meta_right = rect.right() - layout.inset;
+        if layout.has_repeat {
+            paint_repeat_icon(ui.painter(), pos2(meta_x + 5.0, meta_y), MUTED);
+            meta_x += 16.0;
+        }
+        if let Some(span_text) = &span_label {
+            let font_size = if view == TaskView::Month { 11.0 } else { 11.5 };
+            let g = ui
+                .painter()
+                .layout_no_wrap(span_text.clone(), FontId::proportional(font_size), MUTED);
+            let clip = Rect::from_min_max(
+                pos2(meta_x, footer_top),
+                pos2(meta_right.max(meta_x), footer_top + layout.footer_height),
+            );
+            ui.painter()
+                .with_clip_rect(clip)
+                .galley(pos2(meta_x, meta_y - g.size().y * 0.5), g, MUTED);
+        }
+    }
+    if response.clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::F2))) {
+        actions.push(Action::EditEvent(event.id));
+    }
+    let feedback = "Click to edit event";
+    let response = response.on_hover_text(feedback);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        let date_desc = if let Some(end) = event.end {
+            format!("{} to {}", label(event.start, today), label(end, today))
+        } else {
+            label(event.start, today)
+        };
+        node.set_description(format!("{date_desc}. {feedback}"));
+    });
 }
 
 pub(crate) fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32) {

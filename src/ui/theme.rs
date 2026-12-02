@@ -51,7 +51,24 @@ pub(super) const ERROR_PRESSED: Color32 = Color32::from_rgb(241, 207, 213);
 pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(100, 82, 155);
 pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(23, 110, 106);
 pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(65, 94, 156);
+pub(super) const EVENT_LAVENDER: Color32 = Color32::from_rgb(122, 102, 178);
+pub(super) const EVENT_SKY: Color32 = Color32::from_rgb(78, 121, 178);
+pub(super) const EVENT_SAGE: Color32 = Color32::from_rgb(76, 134, 106);
+pub(super) const EVENT_AMBER: Color32 = Color32::from_rgb(184, 128, 48);
+pub(super) const EVENT_CORAL: Color32 = Color32::from_rgb(191, 100, 86);
+pub(super) const EVENT_PLUM: Color32 = Color32::from_rgb(148, 86, 128);
 pub(super) const MODAL_BACKDROP: Color32 = Color32::from_black_alpha(100);
+
+pub(super) fn event_color(color: EventColor) -> Color32 {
+    match color {
+        EventColor::Lavender => EVENT_LAVENDER,
+        EventColor::Sky => EVENT_SKY,
+        EventColor::Sage => EVENT_SAGE,
+        EventColor::Amber => EVENT_AMBER,
+        EventColor::Coral => EVENT_CORAL,
+        EventColor::Plum => EVENT_PLUM,
+    }
+}
 
 pub(super) fn modal_backdrop(opacity: f32) -> Color32 {
     Color32::from_black_alpha((f32::from(MODAL_BACKDROP.a()) * opacity.clamp(0.0, 1.0)) as u8)

@@ -1,11 +1,12 @@
 use super::*;
 use std::collections::BTreeSet;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Row {
     Heading(String),
     Today,
     Later,
+    Event(Id, Date),
     Task(Id),
     Empty(String),
     Undated,
@@ -22,6 +23,19 @@ impl Row {
         view: TaskView,
     ) -> f32 {
         match self {
+            Self::Event(id, display_date) => {
+                snapshot.store.events.get(id).map_or(0.0, |e| {
+                    components::event_height_in_ctx(
+                        ctx,
+                        e,
+                        width,
+                        today,
+                        view == TaskView::Sidebar && *display_date != today,
+                        details,
+                        view,
+                    )
+                }) + TASK_GAP
+            }
             Self::Task(id) => {
                 snapshot.store.tasks.get(id).map_or(0.0, |t| {
                     components::task_height_in_ctx(
@@ -316,6 +330,21 @@ pub(super) fn draw_row(
     actions: &mut Vec<Action>,
 ) {
     match row {
+        Row::Event(id, display_date) => {
+            if let Some(e) = snapshot.store.events.get(id) {
+                draw_event(
+                    ui,
+                    e,
+                    rect,
+                    *display_date,
+                    today,
+                    show_dates && *display_date != today,
+                    details,
+                    view,
+                    actions,
+                );
+            }
+        }
         Row::Task(id) => {
             if let Some(t) = snapshot.store.tasks.get(id) {
                 if focus == Some(*id) && ui.is_rect_visible(rect) {

@@ -3,6 +3,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EditorKind {
     Task,
+    Event,
     Transaction,
 }
 
@@ -43,13 +44,15 @@ pub(super) enum RepeatUnit {
     Days,
     Weeks,
     Months,
+    Years,
 }
 
 impl RepeatUnit {
-    pub(super) const OPTIONS: [(&'static str, Self); 3] = [
+    pub(super) const OPTIONS: [(&'static str, Self); 4] = [
         ("Days", Self::Days),
         ("Weeks", Self::Weeks),
         ("Months", Self::Months),
+        ("Years", Self::Years),
     ];
 
     fn summary(self, interval: u32) -> String {
@@ -57,6 +60,7 @@ impl RepeatUnit {
             Self::Days => "Day",
             Self::Weeks => "Week",
             Self::Months => "Month",
+            Self::Years => "Year",
         };
         if interval == 1 {
             format!("Every {unit}")
@@ -89,6 +93,9 @@ pub(super) struct Form {
     pub(super) title: String,
     pub(super) notes: String,
     pub(super) due: String,
+    pub(super) multi_day: bool,
+    pub(super) event_end: String,
+    pub(super) event_color: EventColor,
     pub(super) priority: u32,
     pub(super) repeat: bool,
     pub(super) unit: RepeatUnit,
@@ -116,6 +123,9 @@ impl Form {
             title: String::new(),
             notes: String::new(),
             due: due.map(|d| d.to_string()).unwrap_or_default(),
+            multi_day: false,
+            event_end: due.unwrap_or(today).to_string(),
+            event_color: EventColor::default(),
             priority: 5,
             repeat: false,
             unit: RepeatUnit::Days,
@@ -234,6 +244,15 @@ impl Form {
                 if matches!(rule.frequency, Frequency::Months) && start.day() > 28 {
                     ui.label(
                         RichText::new("Short months use their last day.")
+                            .size(12.0)
+                            .color(MUTED),
+                    );
+                } else if matches!(rule.frequency, Frequency::Years)
+                    && start.month() == 2
+                    && start.day() == 29
+                {
+                    ui.label(
+                        RichText::new("Non-leap years use 28 Feb.")
                             .size(12.0)
                             .color(MUTED),
                     );
@@ -367,6 +386,7 @@ impl Form {
                 RepeatUnit::Weeks
             }
             Frequency::Months => RepeatUnit::Months,
+            Frequency::Years => RepeatUnit::Years,
         };
         match rule.ending {
             Ending::Never => self.ending = EndChoice::Never,
@@ -406,6 +426,7 @@ impl Form {
                         .collect(),
                 },
                 RepeatUnit::Months => Frequency::Months,
+                RepeatUnit::Years => Frequency::Years,
             },
             interval: self.interval,
             ending: match self.ending {
@@ -479,6 +500,28 @@ impl Form {
         draft.validate()?;
         Ok(draft)
     }
+
+    pub(super) fn event_draft(&self, allow_rule: bool) -> Result<EventDraft> {
+        let start = self.due_date()?.ok_or("Events require a start date.")?;
+        let end = if self.multi_day {
+            Some(parse_date(&self.event_end)?)
+        } else {
+            None
+        };
+        let rule = (self.repeat && allow_rule)
+            .then(|| self.repeat_rule())
+            .transpose()?;
+        let draft = EventDraft {
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            start,
+            end,
+            color: self.event_color,
+            rule,
+        };
+        draft.validate()?;
+        Ok(draft)
+    }
 }
 
 pub(super) fn parse_date(text: &str) -> Result<Date> {
@@ -500,6 +543,7 @@ pub(super) struct Editor {
     pub(super) delete_future: bool,
     pub(super) error: Option<String>,
     pub(super) due_input: components::DateInput,
+    pub(super) event_end_input: components::DateInput,
     pub(super) until_input: components::DateInput,
     pub(super) repeat_panel_open: bool,
     pub(super) schedule_draft: Option<Form>,
@@ -517,6 +561,7 @@ impl Editor {
             form.choose_date(DateChoice::Today, today);
         }
         let due_input = components::DateInput::from_text(&form.due, today);
+        let event_end_input = components::DateInput::from_text(&form.event_end, today);
         let until_input = components::DateInput::from_text(&form.until, today);
         Self {
             id: None,
@@ -530,6 +575,7 @@ impl Editor {
             delete_future: false,
             error: None,
             due_input,
+            event_end_input,
             until_input,
             repeat_panel_open: false,
             schedule_draft: None,
@@ -544,6 +590,7 @@ impl Editor {
             form.choose_date(DateChoice::Today, today);
         }
         let due_input = components::DateInput::from_text(&form.due, today);
+        let event_end_input = components::DateInput::from_text(&form.event_end, today);
         let until_input = components::DateInput::from_text(&form.until, today);
         Self {
             id: None,
@@ -557,6 +604,7 @@ impl Editor {
             delete_future: false,
             error: None,
             due_input,
+            event_end_input,
             until_input,
             repeat_panel_open: false,
             schedule_draft: None,
@@ -611,6 +659,30 @@ impl Editor {
         e
     }
 
+    pub(super) fn edit_event(id: Id, store: &Store, today: Date) -> Self {
+        let ev = &store.events[&id];
+        let mut e = Self::new(Some(ev.start), today);
+        e.form = Form::new(Some(ev.start), today);
+        e.form.kind = EditorKind::Event;
+        e.id = Some(id);
+        e.original_kind = EditorKind::Event;
+        e.form.title = ev.title.clone();
+        e.form.notes = ev.notes.clone();
+        e.form.multi_day = ev.end.is_some();
+        e.form.event_end = ev.end.unwrap_or(ev.start).to_string();
+        e.form.event_color = ev.color;
+        if let Some(o) = &ev.occurrence {
+            let series = &store.event_series[&o.series];
+            let mut rule = series.rule.clone();
+            rule.ending = rule.remaining_ending(series.start, o.index);
+            e.series_rule = Some(rule);
+        }
+        e.due_input = components::DateInput::from_text(&e.form.due, today);
+        e.event_end_input = components::DateInput::from_text(&e.form.event_end, today);
+        e.original = e.form.clone();
+        e
+    }
+
     pub(super) fn changed(&self) -> bool {
         let mut baseline = self.original.clone();
         if self.future
@@ -621,6 +693,16 @@ impl Editor {
         let allow_rule = self.series_rule.is_none() || self.future;
         let has_amount = !self.form.finance_amount.trim().is_empty();
         let baseline_has_amount = !baseline.finance_amount.trim().is_empty();
+        let finance_same = self.form.kind == EditorKind::Event
+            || (has_amount == baseline_has_amount
+                && (!has_amount
+                    || (self.form.finance_kind == baseline.finance_kind
+                        && self.form.finance_amount == baseline.finance_amount
+                        && self.form.finance_category == baseline.finance_category)));
+        let event_end_same = self.form.kind != EditorKind::Event
+            || (self.form.multi_day == baseline.multi_day
+                && (!self.form.multi_day || self.form.event_end == baseline.event_end)
+                && self.form.event_color == baseline.event_color);
         let common_same = self.form.kind == baseline.kind
             && self.form.date_choice == baseline.date_choice
             && (self.form.date_choice != DateChoice::Offset
@@ -628,13 +710,9 @@ impl Editor {
             && self.form.title == baseline.title
             && self.form.notes == baseline.notes
             && self.form.due == baseline.due
-            && (self.form.kind == EditorKind::Transaction
-                || self.form.priority == baseline.priority)
-            && has_amount == baseline_has_amount
-            && (!has_amount
-                || (self.form.finance_kind == baseline.finance_kind
-                    && self.form.finance_amount == baseline.finance_amount
-                    && self.form.finance_category == baseline.finance_category));
+            && (self.form.kind != EditorKind::Task || self.form.priority == baseline.priority)
+            && finance_same
+            && event_end_same;
         if !common_same {
             return true;
         }
@@ -660,17 +738,21 @@ impl Editor {
 
     pub(super) fn date_controls(&mut self, ui: &mut Ui, today: Date, allow_rule: bool) {
         let is_tx = self.form.kind == EditorKind::Transaction;
+        let is_event = self.form.kind == EditorKind::Event;
+        let dated_only = is_tx || is_event;
         components::field_label(
             ui,
             if self.form.repeat && allow_rule {
                 "Starts On"
+            } else if is_event {
+                "Start Date"
             } else if is_tx {
                 "Date"
             } else {
                 "Due Date"
             },
         );
-        let choice = if is_tx {
+        let choice = if dated_only {
             let mut index = DateChoice::DATED_ONLY
                 .iter()
                 .position(|c| *c == self.form.date_choice)
@@ -704,7 +786,7 @@ impl Editor {
                     self.due_input = components::DateInput::from_text(&self.form.due, today);
                 }
                 self.due_input
-                    .show_with_overdue(ui, "due_date", today, !is_tx);
+                    .show_with_overdue(ui, "due_date", today, !dated_only);
                 self.form.due = self.due_input.storage_text();
                 self.form.sync_weekdays();
             }
@@ -724,26 +806,75 @@ impl Editor {
                 ui,
                 date,
                 (choice == DateChoice::Offset).then_some(today),
-                !is_tx,
+                !dated_only,
             );
+        }
+        if is_event {
+            components::field_label(ui, "Duration");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if components::selectable(ui, !self.form.multi_day, "Single Day").clicked() {
+                    self.form.multi_day = false;
+                }
+                if components::selectable(ui, self.form.multi_day, "Multi-day").clicked() {
+                    self.form.multi_day = true;
+                    if let Ok(start) = parse_date(&self.form.due) {
+                        let needs_default = parse_date(&self.form.event_end)
+                            .map_or(true, |end| end <= start);
+                        if needs_default {
+                            let next = start.succ_opt().unwrap_or(start);
+                            self.form.event_end = next.to_string();
+                            self.event_end_input =
+                                components::DateInput::from_text(&self.form.event_end, today);
+                        }
+                    }
+                }
+            });
+            if self.form.multi_day {
+                components::field_label(ui, "End Date");
+                if self.event_end_input.storage_text() != self.form.event_end {
+                    self.event_end_input =
+                        components::DateInput::from_text(&self.form.event_end, today);
+                }
+                self.event_end_input
+                    .show_with_overdue(ui, "event_end_date", today, false);
+                self.form.event_end = self.event_end_input.storage_text();
+                if let (Ok(start), Ok(end)) =
+                    (parse_date(&self.form.due), parse_date(&self.form.event_end))
+                    && end >= start
+                {
+                    let days = (end - start).num_days() + 1;
+                    ui.label(
+                        RichText::new(if days == 1 {
+                            "1 day".to_owned()
+                        } else {
+                            format!("{days} days")
+                        })
+                        .size(12.0)
+                        .color(MUTED),
+                    );
+                }
+            }
         }
     }
 
     fn show_delete_scope(&mut self, ui: &mut Ui, pending: bool, command: &mut Option<Command>) {
         use components::{ButtonKind, action};
-        let is_tx = self.original_kind == EditorKind::Transaction;
-        ui.heading(if is_tx {
-            "Delete Recurring Transaction"
-        } else {
-            "Delete Recurring Task"
+        ui.heading(match self.original_kind {
+            EditorKind::Transaction => "Delete Recurring Transaction",
+            EditorKind::Event => "Delete Recurring Event",
+            EditorKind::Task => "Delete Recurring Task",
         });
         let (_, footer) = components::scroll_dialog_body(ui, "confirmation", |ui| {
             components::balanced_label(
                 ui,
-                if is_tx {
-                    "Choose which occurrences to delete. Future deletion preserves individually edited later occurrences."
-                } else {
-                    "Choose which occurrences to delete. Future deletion preserves completed and individually edited later occurrences."
+                match self.original_kind {
+                    EditorKind::Transaction | EditorKind::Event => {
+                        "Choose which occurrences to delete. Future deletion preserves individually edited later occurrences."
+                    }
+                    EditorKind::Task => {
+                        "Choose which occurrences to delete. Future deletion preserves completed and individually edited later occurrences."
+                    }
                 },
             );
             occurrence_scope(ui, &mut self.delete_future);
@@ -757,10 +888,12 @@ impl Editor {
                         .inner
                         .clicked()
                 {
-                    *command = Some(if is_tx {
-                        Command::RemoveTransaction(id, self.delete_future)
-                    } else {
-                        Command::Remove(id, self.delete_future)
+                    *command = Some(match self.original_kind {
+                        EditorKind::Transaction => {
+                            Command::RemoveTransaction(id, self.delete_future)
+                        }
+                        EditorKind::Event => Command::RemoveEvent(id, self.delete_future),
+                        EditorKind::Task => Command::Remove(id, self.delete_future),
                     });
                     return;
                 }
@@ -796,6 +929,47 @@ impl Editor {
                 None => {}
             }
         }
+    }
+
+    fn event_color_controls(&mut self, ui: &mut Ui) {
+        let _ = components::field_label(ui, "Color");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for color in EventColor::ALL {
+                let selected = self.form.event_color == color;
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                let response = response
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(color.label());
+                if response.has_focus() {
+                    components::focus_radius(ui.ctx(), response.id, 13);
+                }
+                response.widget_info(|| {
+                    WidgetInfo::selected(
+                        Role::RadioButton,
+                        ui.is_enabled(),
+                        selected,
+                        color.label(),
+                    )
+                });
+                let fill = theme::event_color(color);
+                let center = rect.center();
+                if selected {
+                    ui.painter().circle_stroke(center, 12.0, Stroke::new(2.0, fill));
+                    ui.painter().circle_filled(center, 9.0, fill);
+                } else {
+                    if response.hovered() {
+                        ui.painter()
+                            .circle_stroke(center, 11.5, Stroke::new(1.5, LINE));
+                    }
+                    ui.painter().circle_filled(center, 9.5, fill);
+                }
+                if response.clicked() {
+                    self.form.event_color = color;
+                }
+            }
+        });
     }
 
     fn finance_controls(&mut self, ui: &mut Ui, categories: &[String]) {
@@ -896,34 +1070,6 @@ impl Editor {
                 }
             }
         }
-        let show_kind_toggle = self.form.kind == EditorKind::Transaction
-            || self.finance_expanded
-            || !self.form.finance_amount.trim().is_empty();
-        if show_kind_toggle {
-            components::field_label(ui, "Entry Type");
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if components::selectable(
-                    ui,
-                    self.form.kind == EditorKind::Transaction,
-                    "Transaction",
-                )
-                .clicked()
-                    && self.form.kind != EditorKind::Transaction
-                {
-                    self.form.kind = EditorKind::Transaction;
-                    if self.form.date_choice == DateChoice::None {
-                        self.form.choose_date(DateChoice::Today, today);
-                        self.due_input = components::DateInput::from_text(&self.form.due, today);
-                    }
-                }
-                if components::selectable(ui, self.form.kind == EditorKind::Task, "Task").clicked()
-                    && self.form.kind != EditorKind::Task
-                {
-                    self.form.kind = EditorKind::Task;
-                }
-            });
-        }
         let title = components::text_field(
             ui,
             "Title",
@@ -937,7 +1083,7 @@ impl Editor {
         let missing_title = self.form.title.trim().is_empty()
             && matches!(
                 self.error.as_deref(),
-                Some("Enter a task title." | "Enter a transaction title.")
+                Some("Enter a task title." | "Enter an event title." | "Enter a transaction title.")
             );
         if missing_title {
             ui.colored_label(RED, "A title is required to save.");
@@ -953,7 +1099,12 @@ impl Editor {
             let overdue = parse_date(&self.form.due).is_ok_and(|date| date < today);
             components::priority_field(ui, &mut self.form.priority, overdue);
         }
-        self.finance_controls(ui, categories);
+        if self.form.kind == EditorKind::Event {
+            self.event_color_controls(ui);
+        }
+        if self.form.kind != EditorKind::Event {
+            self.finance_controls(ui, categories);
+        }
         components::text_field(
             ui,
             "Notes",
@@ -963,12 +1114,15 @@ impl Editor {
         if let Some(error) = &self.error {
             let invalid_date = (self.form.date_choice == DateChoice::Date
                 && self.due_input.value().is_none())
+                || (self.form.kind == EditorKind::Event
+                    && self.form.multi_day
+                    && self.event_end_input.value().is_none())
                 || (self.form.repeat
                     && self.form.ending == EndChoice::Date
                     && self.until_input.value().is_none());
             if !matches!(
                 error.as_str(),
-                "Enter a task title." | "Enter a transaction title."
+                "Enter a task title." | "Enter an event title." | "Enter a transaction title."
             ) && !(invalid_date
                 && error == "Enter a valid day, month and year, or choose a date.")
             {
@@ -996,11 +1150,65 @@ impl Editor {
                 self.show_delete_scope(ui, pending, command);
                 return;
             }
-            ui.heading(match (self.id.is_some(), self.form.kind) {
-                (true, EditorKind::Transaction) => "Edit Transaction",
-                (false, EditorKind::Transaction) => "New Transaction",
-                (true, EditorKind::Task) => "Edit Task",
-                (false, EditorKind::Task) => "New Task",
+            ui.horizontal(|ui| {
+                ui.heading(match (self.id.is_some(), self.form.kind) {
+                    (true, EditorKind::Transaction) => "Edit Transaction",
+                    (false, EditorKind::Transaction) => "New Transaction",
+                    (true, EditorKind::Event) => "Edit Event",
+                    (false, EditorKind::Event) => "New Event",
+                    (true, EditorKind::Task) => "Edit Task",
+                    (false, EditorKind::Task) => "New Task",
+                });
+                let finance_mode = self.original_kind == EditorKind::Transaction
+                    || self.form.kind == EditorKind::Transaction
+                    || self.finance_expanded;
+                let show_tx_option = finance_mode
+                    || (self.original_kind == EditorKind::Task
+                        && !self.form.finance_amount.trim().is_empty());
+                let show_event_option =
+                    self.original_kind != EditorKind::Transaction && !self.finance_expanded;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if show_event_option
+                        && components::selectable(ui, self.form.kind == EditorKind::Event, "Event")
+                            .clicked()
+                        && self.form.kind != EditorKind::Event
+                    {
+                        self.form.kind = EditorKind::Event;
+                        if self.form.date_choice == DateChoice::None {
+                            self.form.choose_date(DateChoice::Today, today);
+                            self.due_input =
+                                components::DateInput::from_text(&self.form.due, today);
+                        }
+                        if self.form.event_end.is_empty() {
+                            self.form.event_end = self.form.due.clone();
+                            self.event_end_input =
+                                components::DateInput::from_text(&self.form.event_end, today);
+                        }
+                    }
+                    if components::selectable(ui, self.form.kind == EditorKind::Task, "Task")
+                        .clicked()
+                        && self.form.kind != EditorKind::Task
+                    {
+                        self.form.kind = EditorKind::Task;
+                    }
+                    if show_tx_option
+                        && components::selectable(
+                            ui,
+                            self.form.kind == EditorKind::Transaction,
+                            "Transaction",
+                        )
+                        .clicked()
+                        && self.form.kind != EditorKind::Transaction
+                    {
+                        self.form.kind = EditorKind::Transaction;
+                        if self.form.date_choice == DateChoice::None {
+                            self.form.choose_date(DateChoice::Today, today);
+                            self.due_input =
+                                components::DateInput::from_text(&self.form.due, today);
+                        }
+                    }
+                });
             });
             let mut title_enter = false;
             let (_, footer) = components::scroll_dialog_body(ui, "editor_fields", |ui| {
@@ -1018,6 +1226,7 @@ impl Editor {
                     let label = match (self.id.is_some(), self.form.kind) {
                         (true, _) => "Save Changes",
                         (false, EditorKind::Transaction) => "Add Transaction",
+                        (false, EditorKind::Event) => "Add Event",
                         (false, EditorKind::Task) => "Add Task",
                     };
                     save |= ui
@@ -1041,6 +1250,7 @@ impl Editor {
                                         EditorKind::Transaction => {
                                             Command::RemoveTransaction(id, false)
                                         }
+                                        EditorKind::Event => Command::RemoveEvent(id, false),
                                         EditorKind::Task => Command::Remove(id, false),
                                     });
                                 }
@@ -1055,6 +1265,9 @@ impl Editor {
                 let allow_rule = self.series_rule.is_none() || self.future;
                 let result = match (self.id, self.original_kind, self.form.kind) {
                     (None, _, EditorKind::Task) => self.form.draft(allow_rule).map(Command::Add),
+                    (None, _, EditorKind::Event) => {
+                        self.form.event_draft(allow_rule).map(Command::AddEvent)
+                    }
                     (None, _, EditorKind::Transaction) => self
                         .form
                         .transaction_draft(allow_rule)
@@ -1063,10 +1276,22 @@ impl Editor {
                         .form
                         .draft(allow_rule)
                         .map(|d| Command::Edit(id, d, self.future)),
+                    (Some(id), EditorKind::Event, EditorKind::Event) => self
+                        .form
+                        .event_draft(allow_rule)
+                        .map(|d| Command::EditEvent(id, d, self.future)),
                     (Some(id), EditorKind::Transaction, EditorKind::Transaction) => self
                         .form
                         .transaction_draft(allow_rule)
                         .map(|d| Command::EditTransaction(id, d, self.future)),
+                    (Some(id), EditorKind::Task, EditorKind::Event) => self
+                        .form
+                        .event_draft(allow_rule)
+                        .map(|d| Command::ConvertTaskToEvent(id, d, self.future)),
+                    (Some(id), EditorKind::Event, EditorKind::Task) => self
+                        .form
+                        .draft(allow_rule)
+                        .map(|d| Command::ConvertEventToTask(id, d, self.future)),
                     (Some(id), EditorKind::Task, EditorKind::Transaction) => self
                         .form
                         .transaction_draft(allow_rule)
@@ -1075,6 +1300,10 @@ impl Editor {
                         .form
                         .draft(allow_rule)
                         .map(|d| Command::ConvertTransactionToTask(id, d, self.future)),
+                    (Some(_), EditorKind::Event, EditorKind::Transaction)
+                    | (Some(_), EditorKind::Transaction, EditorKind::Event) => {
+                        Err("Convert to Task first to change between Event and Transaction.".into())
+                    }
                 };
                 match result {
                     Ok(cmd) => {
@@ -1111,7 +1340,7 @@ impl CalendarApp {
         if let Some(command) = command {
             let recover = !matches!(
                 command,
-                Command::Remove(..) | Command::RemoveTransaction(..)
+                Command::Remove(..) | Command::RemoveEvent(..) | Command::RemoveTransaction(..)
             ) || editor.changed();
             if self.send(command) {
                 if recover {
@@ -1652,5 +1881,69 @@ mod tests {
         let _ = run_frame(&mut past_editor);
         let past_task_texts = run_frame(&mut past_editor);
         assert!(past_task_texts.iter().any(|t| t.contains("2 Days Overdue")));
+    }
+
+    #[test]
+    fn event_editor_supports_multi_day_yearly_repeat_and_hides_priority_and_finance() {
+        let today: Date = "2026-12-03".parse().unwrap();
+        let mut editor = Editor::new(Some(today), today);
+        editor.form.kind = EditorKind::Event;
+        editor.form.title = "Chinese New Year".into();
+        editor.form.multi_day = true;
+        editor.form.event_end = "2026-12-07".into();
+        editor.form.repeat = true;
+        editor.form.unit = RepeatUnit::Years;
+        editor.form.interval = 1;
+
+        let ev_draft = editor.form.event_draft(true).unwrap();
+        assert_eq!(ev_draft.title, "Chinese New Year");
+        assert_eq!(ev_draft.start, today);
+        assert_eq!(ev_draft.end, Some("2026-12-07".parse().unwrap()));
+        assert_eq!(
+            ev_draft.rule.as_ref().map(|r| &r.frequency),
+            Some(&Frequency::Years)
+        );
+        assert_eq!(editor.form.schedule_summary(), "Every Year");
+
+        let ctx = Context::default();
+        components::configure(&ctx);
+        let run_frame = |editor: &mut Editor| -> Vec<String> {
+            let mut close = false;
+            let mut command = None;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 760.0))),
+                    ..Default::default()
+                },
+                |_ui| editor.show(&ctx, today, &[], false, &mut close, &mut command),
+            );
+            out.textures_delta.clear();
+            let mut texts = Vec::new();
+            fn collect_texts(shape: &Shape, out: &mut Vec<String>) {
+                match shape {
+                    Shape::Text(text) => out.push(text.galley.job.text.clone()),
+                    Shape::Vec(shapes) => {
+                        for child in shapes {
+                            collect_texts(child, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for clipped in &out.shapes {
+                collect_texts(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+
+        let _ = run_frame(&mut editor);
+        let texts = run_frame(&mut editor);
+        assert!(texts.iter().any(|t| t == "New Event"));
+        assert!(texts.iter().any(|t| t == "Add Event"));
+        assert!(texts.iter().any(|t| t == "Multi-day"));
+        assert!(texts.iter().any(|t| t == "End Date"));
+        assert!(texts.iter().any(|t| t == "5 days"));
+        assert!(!texts.iter().any(|t| t == "Priority"));
+        assert!(!texts.iter().any(|t| t == "Amount"));
     }
 }

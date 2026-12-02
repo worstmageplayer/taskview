@@ -1405,6 +1405,7 @@ fn year_marker_badge_and_prepared_animation_share_exact_glyph_alignment() {
             mini_month(
                 ui,
                 &count_on,
+                &|date| snapshot.index.event_colors_on(&snapshot.store, date),
                 month(today),
                 today,
                 None,
@@ -6824,4 +6825,117 @@ fn amount_input_leading_sign_switches_expense_and_income() {
     );
     assert_eq!(task_editor.form.finance_kind, FlowKind::Income);
     assert_eq!(task_editor.form.finance_amount, "10.50");
+}
+
+#[test]
+fn events_pin_above_tasks_across_day_sidebar_and_list_and_open_editor_on_click() {
+    let today: Date = "2026-12-03".parse().unwrap();
+    let tomorrow: Date = "2026-12-04".parse().unwrap();
+    let day_after: Date = "2026-12-05".parse().unwrap();
+    let mut store = Store::default();
+    let task_id = store
+        .add(&Draft {
+            title: "Wrap Presents".into(),
+            notes: String::new(),
+            due: Some(today),
+            priority: 1,
+            rule: None,
+            finance: None,
+        })
+        .unwrap();
+    let festival_id = store
+        .add_event(&EventDraft {
+            title: "Winter Festival".into(),
+            notes: "3-day celebration".into(),
+            start: today,
+            end: Some(day_after),
+            color: EventColor::Amber,
+            rule: None,
+        })
+        .unwrap();
+    let holiday_id = store
+        .add_event(&EventDraft {
+            title: "Public Holiday".into(),
+            notes: String::new(),
+            start: tomorrow,
+            end: None,
+            color: EventColor::Sky,
+            rule: None,
+        })
+        .unwrap();
+
+    let ctx = Context::default();
+    components::configure(&ctx);
+    let mut app = CalendarApp::with_worker(&ctx, today, Worker::start_sample(store, today, ctx.clone()));
+    ready(&mut app, &ctx);
+
+    assert_eq!(
+        app.calendar_sidebar.values,
+        vec![
+            Row::Today,
+            Row::Event(festival_id, today),
+            Row::Task(task_id),
+            Row::Later,
+            Row::Event(holiday_id, tomorrow),
+        ]
+    );
+    assert_eq!(
+        app.day_rows.values,
+        vec![Row::Event(festival_id, today), Row::Task(task_id)]
+    );
+
+    let out = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let event_pos = label_center(&out, "Winter Festival");
+    let _ = frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::PointerMoved(event_pos),
+            Event::PointerButton {
+                pos: event_pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: event_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    let _ = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let editor = app.editor.as_ref().expect("clicking event card opens editor");
+    assert_eq!(editor.id, Some(festival_id));
+    assert_eq!(editor.original_kind, EditorKind::Event);
+    app.editor = None;
+
+    app.list = true;
+    app.rebuild_list();
+    assert_eq!(
+        app.list_state.groups,
+        vec![
+            DateGroup {
+                date: today,
+                events: vec![festival_id],
+                tasks: vec![task_id],
+            },
+            DateGroup {
+                date: tomorrow,
+                events: vec![festival_id, holiday_id],
+                tasks: Vec::new(),
+            },
+            DateGroup {
+                date: day_after,
+                events: vec![festival_id],
+                tasks: Vec::new(),
+            },
+        ]
+    );
+
+    app.list_view = ListView::Completed;
+    app.rebuild_list();
+    assert!(app.list_state.groups.is_empty());
 }
