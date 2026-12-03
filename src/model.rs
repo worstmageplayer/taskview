@@ -1,10 +1,75 @@
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Date = NaiveDate;
+pub type Time = NaiveTime;
 pub type Id = u64;
 pub type Result<T> = std::result::Result<T, String>;
+
+pub fn parse_time(raw: &str) -> Result<Time> {
+    let trimmed = raw.trim();
+    if let Ok(t) = NaiveTime::parse_from_str(trimmed, "%H:%M") {
+        return Ok(t);
+    }
+    if let Ok(t) = NaiveTime::parse_from_str(trimmed, "%H:%M:%S") {
+        return Ok(t);
+    }
+    Err("Enter a valid 24-hour time (for example 09:30 or 17:00).".into())
+}
+
+pub fn format_time(time: Time) -> String {
+    time.format("%H:%M").to_string()
+}
+
+pub fn validate_tzid(tzid: &str) -> Result<chrono_tz::Tz> {
+    tzid.trim()
+        .parse::<chrono_tz::Tz>()
+        .map_err(|_| format!("Unknown IANA timezone '{tzid}'."))
+}
+
+pub fn local_date_time(date: Date, time: Time, tzid: Option<&str>) -> (Date, Time) {
+    let Some(tz_str) = tzid.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (date, time);
+    };
+    let Ok(tz) = tz_str.parse::<chrono_tz::Tz>() else {
+        return (date, time);
+    };
+    let naive = date.and_time(time);
+    let Some(dt) = tz.from_local_datetime(&naive).earliest() else {
+        return (date, time);
+    };
+    let local = dt.with_timezone(&Local);
+    (local.date_naive(), local.time())
+}
+
+pub fn format_event_time_label(
+    start_time: Option<Time>,
+    end_time: Option<Time>,
+    tzid: Option<&str>,
+) -> Option<String> {
+    let st = start_time?;
+    let base = if let Some(et) = end_time {
+        format!("{}–{}", format_time(st), format_time(et))
+    } else {
+        format_time(st)
+    };
+    if let Some(tz) = tzid.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(format!("{base} ({tz})"))
+    } else {
+        Some(base)
+    }
+}
+
+pub fn format_task_time_label(due_time: Option<Time>, tzid: Option<&str>) -> Option<String> {
+    let st = due_time?;
+    let base = format_time(st);
+    if let Some(tz) = tzid.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(format!("{base} ({tz})"))
+    } else {
+        Some(base)
+    }
+}
 
 pub fn month(date: Date) -> Date {
     date.with_day(1).unwrap_or(date)
@@ -95,6 +160,11 @@ pub enum Frequency {
     Weeks { weekdays: BTreeSet<u32> },
     Months,
     Years,
+    RRule {
+        rrule: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exdates: Vec<Date>,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Ending {
@@ -113,6 +183,14 @@ impl Rule {
     pub fn validate(&self, start: Date) -> Result<()> {
         if self.interval == 0 {
             return Err("Repeat interval must be at least 1.".into());
+        }
+        if let Frequency::RRule { rrule, .. } = &self.frequency {
+            if rrule.trim().is_empty() {
+                return Err("RRULE cannot be empty.".into());
+            }
+            if rrule_occurrence_at(start, rrule, &[], 0).is_none() {
+                return Err("This RRULE schedule is invalid or has no occurrences.".into());
+            }
         }
         if let Frequency::Weeks { weekdays } = &self.frequency {
             if weekdays.is_empty() || weekdays.iter().any(|d| *d > 6) {
@@ -178,6 +256,9 @@ impl Rule {
                 start,
                 i32::try_from(u64::from(index).checked_mul(u64::from(self.interval))?).ok()?,
             )?,
+            Frequency::RRule { rrule, exdates } => {
+                rrule_occurrence_at(start, rrule, exdates, index)?
+            }
             Frequency::Weeks { weekdays } => {
                 let mut days = [0u32; 7];
                 let mut len = 0usize;
@@ -224,6 +305,26 @@ impl Rule {
     pub fn preview(&self, start: Date) -> Vec<Date> {
         (0..4).map_while(|i| self.at(start, i)).collect()
     }
+}
+
+pub fn rrule_occurrence_at(
+    start: Date,
+    rrule_str: &str,
+    exdates: &[Date],
+    index: u32,
+) -> Option<Date> {
+    let dtstart = start.format("%Y%m%dT000000Z");
+    let cleaned = rrule_str.trim().trim_start_matches("RRULE:");
+    let mut spec = format!("DTSTART:{dtstart}\nRRULE:{cleaned}");
+    for ex in exdates {
+        spec.push_str(&format!("\nEXDATE:{}", ex.format("%Y%m%dT000000Z")));
+    }
+    let set: rrule::RRuleSet = spec.parse().ok()?;
+    let limit = (index as usize).saturating_add(1).min(u16::MAX as usize) as u16;
+    let res = set.all(limit);
+    res.dates
+        .get(index as usize)
+        .map(|dt| dt.with_timezone(&Utc).date_naive())
 }
 
 pub const MAX_FINANCE_CENTS: u64 = 999_999_999_999;
@@ -402,6 +503,14 @@ pub struct Task {
     pub title: String,
     pub notes: String,
     pub due: Option<Date>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ics_uid: Option<String>,
     pub priority: u32,
     pub done: bool,
     pub occurrence: Option<Occurrence>,
@@ -415,6 +524,14 @@ pub struct Series {
     pub notes: String,
     pub priority: u32,
     pub start: Date,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ics_uid: Option<String>,
     pub rule: Rule,
     pub next_index: u32,
     pub stopped_before: Option<u32>,
@@ -495,6 +612,18 @@ pub struct Event {
     pub start: Date,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Date>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ics_uid: Option<String>,
     #[serde(default, skip_serializing_if = "EventColor::is_default")]
     pub color: EventColor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -532,6 +661,18 @@ pub struct EventSeries {
     pub start: Date,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub span_days_extra: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ics_uid: Option<String>,
     #[serde(default, skip_serializing_if = "EventColor::is_default")]
     pub color: EventColor,
     pub rule: Rule,
@@ -576,6 +717,12 @@ pub struct EventDraft {
     pub notes: String,
     pub start: Date,
     pub end: Option<Date>,
+    pub start_time: Option<Time>,
+    pub end_time: Option<Time>,
+    pub timezone: Option<String>,
+    pub location: Option<String>,
+    pub url: Option<String>,
+    pub ics_uid: Option<String>,
     pub color: EventColor,
     pub rule: Option<Rule>,
 }
@@ -633,6 +780,12 @@ impl From<&Event> for EventDraft {
             notes: e.notes.clone(),
             start: e.start,
             end: e.end,
+            start_time: e.start_time,
+            end_time: e.end_time,
+            timezone: e.timezone.clone(),
+            location: e.location.clone(),
+            url: e.url.clone(),
+            ics_uid: e.ics_uid.clone(),
             color: e.color,
             rule: None,
         }
@@ -685,6 +838,10 @@ pub struct Draft {
     pub title: String,
     pub notes: String,
     pub due: Option<Date>,
+    pub due_time: Option<Time>,
+    pub timezone: Option<String>,
+    pub url: Option<String>,
+    pub ics_uid: Option<String>,
     pub priority: u32,
     pub rule: Option<Rule>,
     pub finance: Option<FinanceEntry>,
@@ -731,6 +888,10 @@ impl From<&Task> for Draft {
             title: t.title.clone(),
             notes: t.notes.clone(),
             due: t.due,
+            due_time: t.due_time,
+            timezone: t.timezone.clone(),
+            url: t.url.clone(),
+            ics_uid: t.ics_uid.clone(),
             priority: t.priority,
             rule: None,
             finance: t.finance.clone(),
@@ -760,6 +921,10 @@ impl Series {
                     title: self.title.clone(),
                     notes: self.notes.clone(),
                     due: Some(date),
+                    due_time: self.due_time,
+                    timezone: self.timezone.clone(),
+                    url: self.url.clone(),
+                    ics_uid: self.ics_uid.clone(),
                     priority: self.priority,
                     done: false,
                     occurrence: Some(Occurrence {
@@ -807,6 +972,12 @@ impl EventSeries {
                     notes: self.notes.clone(),
                     start: date,
                     end,
+                    start_time: self.start_time,
+                    end_time: self.end_time,
+                    timezone: self.timezone.clone(),
+                    location: self.location.clone(),
+                    url: self.url.clone(),
+                    ics_uid: self.ics_uid.clone(),
                     color: self.color,
                     occurrence: Some(Occurrence {
                         series: self.id,
@@ -984,6 +1155,10 @@ impl Store {
                     notes: draft.notes.clone(),
                     priority: draft.priority,
                     start,
+                    due_time: draft.due_time,
+                    timezone: draft.timezone.clone(),
+                    url: draft.url.clone(),
+                    ics_uid: draft.ics_uid.clone(),
                     rule: rule.clone(),
                     next_index: 0,
                     stopped_before: None,
@@ -1000,6 +1175,10 @@ impl Store {
                     notes: draft.notes.clone(),
                     priority: draft.priority,
                     due: draft.due,
+                    due_time: draft.due_time,
+                    timezone: draft.timezone.clone(),
+                    url: draft.url.clone(),
+                    ics_uid: draft.ics_uid.clone(),
                     done: false,
                     occurrence: None,
                     finance,
@@ -1148,6 +1327,9 @@ impl Store {
                     t.title = draft.title.trim().into();
                     t.notes = draft.notes.clone();
                     t.due = draft.due;
+                    t.due_time = draft.due_time;
+                    t.timezone = draft.timezone.clone();
+                    t.url = draft.url.clone();
                     t.priority = draft.priority;
                     t.finance = finance;
                     o.modified = true;
@@ -1157,6 +1339,9 @@ impl Store {
                     t.title = draft.title.trim().into();
                     t.notes = draft.notes.clone();
                     t.due = draft.due;
+                    t.due_time = draft.due_time;
+                    t.timezone = draft.timezone.clone();
+                    t.url = draft.url.clone();
                     t.priority = draft.priority;
                     t.finance = finance;
                     return Ok(None);
@@ -1436,6 +1621,12 @@ impl Store {
                     notes: draft.notes.clone(),
                     start: draft.start,
                     span_days_extra: draft.span_days_extra(),
+                    start_time: draft.start_time,
+                    end_time: draft.end_time,
+                    timezone: draft.timezone.clone(),
+                    location: draft.location.clone(),
+                    url: draft.url.clone(),
+                    ics_uid: draft.ics_uid.clone(),
                     color: draft.color,
                     rule: rule.clone(),
                     next_index: 0,
@@ -1452,6 +1643,12 @@ impl Store {
                     notes: draft.notes.clone(),
                     start: draft.start,
                     end,
+                    start_time: draft.start_time,
+                    end_time: draft.end_time,
+                    timezone: draft.timezone.clone(),
+                    location: draft.location.clone(),
+                    url: draft.url.clone(),
+                    ics_uid: draft.ics_uid.clone(),
                     color: draft.color,
                     occurrence: None,
                 },
@@ -1505,6 +1702,11 @@ impl Store {
                     e.notes = draft.notes.clone();
                     e.start = draft.start;
                     e.end = end;
+                    e.start_time = draft.start_time;
+                    e.end_time = draft.end_time;
+                    e.timezone = draft.timezone.clone();
+                    e.location = draft.location.clone();
+                    e.url = draft.url.clone();
                     e.color = draft.color;
                     o.modified = true;
                     return Ok(None);
@@ -1514,6 +1716,11 @@ impl Store {
                     e.notes = draft.notes.clone();
                     e.start = draft.start;
                     e.end = end;
+                    e.start_time = draft.start_time;
+                    e.end_time = draft.end_time;
+                    e.timezone = draft.timezone.clone();
+                    e.location = draft.location.clone();
+                    e.url = draft.url.clone();
                     e.color = draft.color;
                     return Ok(None);
                 }

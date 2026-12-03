@@ -257,6 +257,12 @@ fn notice_title(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+struct IcsImportDialog {
+    preview: crate::ics::IcsPreview,
+    duplicate_mode: crate::ics::DuplicateMode,
+    event_color: EventColor,
+}
+
 pub struct CalendarApp {
     context: Context,
     return_focus: Option<egui::Id>,
@@ -297,6 +303,7 @@ pub struct CalendarApp {
     error: Option<String>,
     save_warning: Option<String>,
     editor: Option<Editor>,
+    ics_import: Option<IcsImportDialog>,
     calendar_sidebar: Rows,
     day_rows: Rows,
     day_flights: sidebar_motion::DaySidebarFlights,
@@ -373,6 +380,7 @@ impl CalendarApp {
             error: None,
             save_warning: None,
             editor: None,
+            ics_import: None,
             calendar_sidebar: Rows::default(),
             day_rows: Rows::default(),
             day_flights: sidebar_motion::DaySidebarFlights::default(),
@@ -1651,6 +1659,23 @@ impl CalendarApp {
         }
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
         let now = Local::now().date_naive();
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .filter(|p| {
+                    p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("ics"))
+                })
+                .collect()
+        });
+        if let Some(path) = dropped.first()
+            && self.snapshot.is_some()
+        {
+            self.open_ics_path(path);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             if let Some(editor) = self.editor.take_if(|editor| editor.changed()) {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -1828,6 +1853,18 @@ impl CalendarApp {
                                 {
                                     self.navigate(-1);
                                 }
+                            }
+                            if components::action(
+                                ui,
+                                "Import .ics",
+                                components::ButtonKind::Secondary,
+                            )
+                            .clicked()
+                                && let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("iCalendar", &["ics"])
+                                    .pick_file()
+                            {
+                                self.open_ics_path(&path);
                             }
                         });
                     });
@@ -2080,6 +2117,7 @@ impl CalendarApp {
         if self.list {
             self.list_state.paint_flights(&ctx, frame_time);
         }
+        self.show_ics_import_modal(&ctx);
         for action in finance_actions {
             match action {
                 FinanceAction::EditTask(id) => actions.push(Action::Edit(id)),
@@ -2446,6 +2484,181 @@ fn corner_push_pose(time: f64) -> (f32, f32) {
         (rest, 0.0)
     }
 }
+impl CalendarApp {
+    fn open_ics_path(&mut self, path: &std::path::Path) {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("calendar.ics")
+            .to_owned();
+        match std::fs::read_to_string(path) {
+            Ok(content) => match crate::ics::parse_ics(&content, name, EventColor::default()) {
+                Ok(preview) => {
+                    self.ics_import = Some(IcsImportDialog {
+                        preview,
+                        duplicate_mode: crate::ics::DuplicateMode::Skip,
+                        event_color: EventColor::default(),
+                    });
+                }
+                Err(err) => {
+                    self.error = Some(err);
+                }
+            },
+            Err(err) => {
+                self.error = Some(format!("Could not read .ics file: {err}"));
+            }
+        }
+    }
+
+    fn show_ics_import_modal(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.ics_import.take() else {
+            return;
+        };
+        let duplicates = self
+            .snapshot
+            .as_ref()
+            .map_or(0, |s| crate::ics::count_duplicates(&s.store, &dialog.preview));
+        let mut keep_open = true;
+        let mut confirmed = false;
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            keep_open = false;
+        }
+
+        let screen = ctx.content_rect();
+        #[allow(deprecated)]
+        egui::Area::new(egui::Id::new("ics_import_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(100));
+            });
+
+        #[allow(deprecated)]
+        egui::Area::new(egui::Id::new("ics_import_modal"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(BASE)
+                    .stroke(Stroke::new(1.0, LINE))
+                    .corner_radius(DIALOG_RADIUS)
+                    .inner_margin(Margin::same(24))
+                    .show(ui, |ui| {
+                        ui.set_width(440.0);
+                        ui.label(
+                            RichText::new("Import .ics Calendar")
+                                .size(18.0)
+                                .strong()
+                                .color(INK),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(&dialog.preview.file_name).color(MUTED));
+                        ui.add_space(12.0);
+
+                        let ev_count = dialog.preview.events.len();
+                        let task_count = dialog.preview.tasks.len();
+                        ui.label(
+                            RichText::new(format!(
+                                "Found {ev_count} events and {task_count} tasks."
+                            ))
+                            .color(INK),
+                        );
+                        if dialog.preview.cancelled_skipped > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Skipped {} cancelled items.",
+                                    dialog.preview.cancelled_skipped
+                                ))
+                                .color(MUTED),
+                            );
+                        }
+                        if duplicates > 0 {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "{duplicates} items match existing UIDs:"
+                                ))
+                                .color(INK),
+                            );
+                            ui.horizontal(|ui| {
+                                selectable_value(
+                                    ui,
+                                    &mut dialog.duplicate_mode,
+                                    crate::ics::DuplicateMode::Skip,
+                                    "Skip Existing",
+                                );
+                                selectable_value(
+                                    ui,
+                                    &mut dialog.duplicate_mode,
+                                    crate::ics::DuplicateMode::Update,
+                                    "Update Existing",
+                                );
+                            });
+                        }
+
+                        if ev_count > 0 {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("Event Color").color(MUTED));
+                            ui.horizontal_wrapped(|ui| {
+                                for color in EventColor::ALL {
+                                    selectable_value(
+                                        ui,
+                                        &mut dialog.event_color,
+                                        color,
+                                        color.label(),
+                                    );
+                                }
+                            });
+                        }
+
+                        if !dialog.preview.warnings.is_empty() {
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "Warnings ({}):",
+                                    dialog.preview.warnings.len()
+                                ))
+                                .color(RED),
+                            );
+                            egui::ScrollArea::vertical()
+                                .max_height(100.0)
+                                .show(ui, |ui| {
+                                    for w in &dialog.preview.warnings {
+                                        ui.label(RichText::new(w).size(12.0).color(MUTED));
+                                    }
+                                });
+                        }
+
+                        ui.add_space(16.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if primary(ui, "Import").clicked() {
+                                confirmed = true;
+                                keep_open = false;
+                            }
+                            if components::action(ui, "Cancel", components::ButtonKind::Secondary)
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
+            });
+
+        if confirmed {
+            self.send(Command::ImportIcs(
+                dialog.preview,
+                dialog.duplicate_mode,
+                dialog.event_color,
+            ));
+        } else if keep_open {
+            self.ics_import = Some(dialog);
+        }
+    }
+}
+
 impl eframe::App for CalendarApp {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.show(ui);

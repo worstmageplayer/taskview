@@ -93,11 +93,18 @@ pub(super) struct Form {
     pub(super) title: String,
     pub(super) notes: String,
     pub(super) due: String,
+    pub(super) start_time: String,
+    pub(super) end_time: String,
+    pub(super) timezone: String,
+    pub(super) location: String,
+    pub(super) url: String,
+    pub(super) ics_uid: Option<String>,
     pub(super) multi_day: bool,
     pub(super) event_end: String,
     pub(super) event_color: EventColor,
     pub(super) priority: u32,
     pub(super) repeat: bool,
+    pub(super) custom_rrule: Option<(String, Vec<Date>)>,
     pub(super) unit: RepeatUnit,
     pub(super) interval: u32,
     pub(super) weekdays: [bool; 7],
@@ -123,11 +130,18 @@ impl Form {
             title: String::new(),
             notes: String::new(),
             due: due.map(|d| d.to_string()).unwrap_or_default(),
+            start_time: String::new(),
+            end_time: String::new(),
+            timezone: String::new(),
+            location: String::new(),
+            url: String::new(),
+            ics_uid: None,
             multi_day: false,
             event_end: due.unwrap_or(today).to_string(),
             event_color: EventColor::default(),
             priority: 5,
             repeat: false,
+            custom_rrule: None,
             unit: RepeatUnit::Days,
             interval: 1,
             weekdays: std::array::from_fn(|n| {
@@ -379,6 +393,7 @@ impl Form {
         self.repeat = true;
         self.interval = rule.interval;
         self.after_weeks = false;
+        self.custom_rrule = None;
         self.unit = match &rule.frequency {
             Frequency::Days => RepeatUnit::Days,
             Frequency::Weeks { weekdays } => {
@@ -387,6 +402,10 @@ impl Form {
             }
             Frequency::Months => RepeatUnit::Months,
             Frequency::Years => RepeatUnit::Years,
+            Frequency::RRule { rrule, exdates } => {
+                self.custom_rrule = Some((rrule.clone(), exdates.clone()));
+                RepeatUnit::Days
+            }
         };
         match rule.ending {
             Ending::Never => self.ending = EndChoice::Never,
@@ -414,6 +433,16 @@ impl Form {
     }
 
     fn repeat_rule(&self) -> Result<Rule> {
+        if let Some((rrule, exdates)) = &self.custom_rrule {
+            return Ok(Rule {
+                frequency: Frequency::RRule {
+                    rrule: rrule.clone(),
+                    exdates: exdates.clone(),
+                },
+                interval: 1,
+                ending: Ending::Never,
+            });
+        }
         Ok(Rule {
             frequency: match self.unit {
                 RepeatUnit::Days => Frequency::Days,
@@ -453,6 +482,18 @@ impl Form {
 
     pub(super) fn draft(&self, allow_rule: bool) -> Result<Draft> {
         let due = self.due_date()?;
+        let due_time = if self.start_time.trim().is_empty() {
+            None
+        } else {
+            Some(parse_time(&self.start_time)?)
+        };
+        let timezone = if self.timezone.trim().is_empty() {
+            None
+        } else {
+            validate_tzid(&self.timezone)?;
+            Some(self.timezone.trim().to_owned())
+        };
+        let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
         let rule = (self.repeat && allow_rule)
             .then(|| self.repeat_rule())
             .transpose()?;
@@ -471,6 +512,10 @@ impl Form {
             title: self.title.clone(),
             notes: self.notes.clone(),
             due,
+            due_time,
+            timezone,
+            url,
+            ics_uid: self.ics_uid.clone(),
             priority: self.priority,
             rule,
             finance,
@@ -508,6 +553,24 @@ impl Form {
         } else {
             None
         };
+        let start_time = if self.start_time.trim().is_empty() {
+            None
+        } else {
+            Some(parse_time(&self.start_time)?)
+        };
+        let end_time = if self.end_time.trim().is_empty() {
+            None
+        } else {
+            Some(parse_time(&self.end_time)?)
+        };
+        let timezone = if self.timezone.trim().is_empty() {
+            None
+        } else {
+            validate_tzid(&self.timezone)?;
+            Some(self.timezone.trim().to_owned())
+        };
+        let location = (!self.location.trim().is_empty()).then(|| self.location.trim().to_owned());
+        let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
         let rule = (self.repeat && allow_rule)
             .then(|| self.repeat_rule())
             .transpose()?;
@@ -516,6 +579,12 @@ impl Form {
             notes: self.notes.clone(),
             start,
             end,
+            start_time,
+            end_time,
+            timezone,
+            location,
+            url,
+            ics_uid: self.ics_uid.clone(),
             color: self.event_color,
             rule,
         };
@@ -620,6 +689,10 @@ impl Editor {
         e.original_kind = EditorKind::Task;
         e.form.title = task.title.clone();
         e.form.notes = task.notes.clone();
+        e.form.start_time = task.due_time.map(format_time).unwrap_or_default();
+        e.form.timezone = task.timezone.clone().unwrap_or_default();
+        e.form.url = task.url.clone().unwrap_or_default();
+        e.form.ics_uid = task.ics_uid.clone();
         e.form.priority = task.priority;
         if let Some(finance) = &task.finance {
             e.form.finance_kind = finance.kind;
@@ -668,6 +741,12 @@ impl Editor {
         e.original_kind = EditorKind::Event;
         e.form.title = ev.title.clone();
         e.form.notes = ev.notes.clone();
+        e.form.start_time = ev.start_time.map(format_time).unwrap_or_default();
+        e.form.end_time = ev.end_time.map(format_time).unwrap_or_default();
+        e.form.timezone = ev.timezone.clone().unwrap_or_default();
+        e.form.location = ev.location.clone().unwrap_or_default();
+        e.form.url = ev.url.clone().unwrap_or_default();
+        e.form.ics_uid = ev.ics_uid.clone();
         e.form.multi_day = ev.end.is_some();
         e.form.event_end = ev.end.unwrap_or(ev.start).to_string();
         e.form.event_color = ev.color;
@@ -1111,6 +1190,90 @@ impl Editor {
             &mut self.form.notes,
             components::TextField::Multiline { rows: 2 },
         );
+        if self.form.kind != EditorKind::Transaction {
+            let has_details = !self.form.start_time.is_empty()
+                || !self.form.end_time.is_empty()
+                || !self.form.timezone.is_empty()
+                || !self.form.location.is_empty()
+                || !self.form.url.is_empty();
+            if has_details {
+                if self.form.kind == EditorKind::Event {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(140.0);
+                            components::text_field(
+                                ui,
+                                "Start Time",
+                                &mut self.form.start_time,
+                                components::TextField::SingleLine { hint: "HH:MM" },
+                            );
+                        });
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(140.0);
+                            components::text_field(
+                                ui,
+                                "End Time",
+                                &mut self.form.end_time,
+                                components::TextField::SingleLine { hint: "HH:MM" },
+                            );
+                        });
+                    });
+                    components::text_field(
+                        ui,
+                        "Timezone",
+                        &mut self.form.timezone,
+                        components::TextField::SingleLine {
+                            hint: "e.g. America/New_York",
+                        },
+                    );
+                    components::text_field(
+                        ui,
+                        "Location",
+                        &mut self.form.location,
+                        components::TextField::SingleLine {
+                            hint: "Address or meeting link",
+                        },
+                    );
+                    components::text_field(
+                        ui,
+                        "URL",
+                        &mut self.form.url,
+                        components::TextField::SingleLine { hint: "https://…" },
+                    );
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(140.0);
+                            components::text_field(
+                                ui,
+                                "Due Time",
+                                &mut self.form.start_time,
+                                components::TextField::SingleLine { hint: "HH:MM" },
+                            );
+                        });
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(210.0);
+                            components::text_field(
+                                ui,
+                                "Timezone",
+                                &mut self.form.timezone,
+                                components::TextField::SingleLine {
+                                    hint: "e.g. America/New_York",
+                                },
+                            );
+                        });
+                    });
+                    components::text_field(
+                        ui,
+                        "URL",
+                        &mut self.form.url,
+                        components::TextField::SingleLine { hint: "https://…" },
+                    );
+                }
+            }
+        }
         if let Some(error) = &self.error {
             let invalid_date = (self.form.date_choice == DateChoice::Date
                 && self.due_input.value().is_none())
@@ -1454,6 +1617,10 @@ mod tests {
                 title: "Standup".into(),
                 notes: "Team sync".into(),
                 due: Some(today),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
                 priority: 3,
                 rule: Some(Rule {
                     frequency: Frequency::Weeks {

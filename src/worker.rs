@@ -38,6 +38,11 @@ pub enum Command {
     ForgetMove(u64),
     Toggle(Id),
     Ensure(Date, Date),
+    ImportIcs(
+        crate::ics::IcsPreview,
+        crate::ics::DuplicateMode,
+        EventColor,
+    ),
 }
 pub struct Reply {
     pub snapshot: std::result::Result<Arc<Snapshot>, String>,
@@ -588,6 +593,10 @@ impl Worker {
                         }
                         Ok(())
                     }),
+                    Command::ImportIcs(preview, mode, color) => {
+                        crate::ics::apply_import(&mut candidate, &preview, mode, color, through)
+                            .map(|_| ())
+                    }
                     Command::EditEvent(id, d, future) => {
                         if future {
                             later_event_edit = current
@@ -821,6 +830,10 @@ mod tests {
             title: title.into(),
             notes: String::new(),
             due: None,
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
             priority: 5,
             rule: None,
             finance: None,
@@ -908,6 +921,10 @@ mod tests {
         };
         let original = Draft {
             due: Some(today),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
             rule: Some(rule.clone()),
             ..draft("Daily task")
         };
@@ -925,6 +942,10 @@ mod tests {
         let due = today + chrono::Duration::days(10);
         let moved_draft = Draft {
             due: Some(due),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
             rule: Some(Rule {
                 ending: Ending::Count(4),
                 ..rule
@@ -985,6 +1006,10 @@ mod tests {
         let series = store
             .add(&Draft {
                 due: Some(today),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
                 rule: Some(Rule {
                     frequency: Frequency::Days,
                     interval: 1,
@@ -1111,6 +1136,10 @@ mod tests {
         store
             .add(&Draft {
                 due: Some(today),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
                 rule: Some(Rule {
                     frequency: Frequency::Days,
                     interval: 1,
@@ -1189,6 +1218,10 @@ mod tests {
                     title: "Pay Groceries".into(),
                     notes: String::new(),
                     due: Some(today),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
                     priority: 5,
                     rule: None,
                     finance: Some(FinanceEntry {
@@ -1236,6 +1269,12 @@ mod tests {
                 notes: "Family celebrations".into(),
                 start: cny_start,
                 end: Some(cny_end),
+                start_time: None,
+                end_time: None,
+                timezone: None,
+                location: None,
+                url: None,
+                ics_uid: None,
                 color: EventColor::Coral,
                 rule: None,
             })
@@ -1247,6 +1286,12 @@ mod tests {
                 notes: String::new(),
                 start: xmas_start,
                 end: None,
+                start_time: None,
+                end_time: None,
+                timezone: None,
+                location: None,
+                url: None,
+                ics_uid: None,
                 color: EventColor::Sage,
                 rule: Some(Rule {
                     frequency: Frequency::Years,
@@ -1272,6 +1317,12 @@ mod tests {
             notes: String::new(),
             start: cny_end,
             end: Some(cny_start),
+                start_time: None,
+                end_time: None,
+                timezone: None,
+                location: None,
+                url: None,
+                ics_uid: None,
             color: EventColor::default(),
             rule: None,
         };
@@ -1320,6 +1371,12 @@ mod tests {
                 notes: String::new(),
                 start: "2026-12-25".parse().unwrap(),
                 end: Some("2026-12-26".parse().unwrap()),
+                start_time: None,
+                end_time: None,
+                timezone: None,
+                location: None,
+                url: None,
+                ics_uid: None,
                 color: EventColor::Amber,
                 rule: Some(Rule {
                     frequency: Frequency::Years,
@@ -1356,6 +1413,10 @@ mod tests {
                     title: "Buy Christmas Gifts".into(),
                     notes: String::new(),
                     due: Some("2026-12-25".parse().unwrap()),
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
                     priority: 2,
                     rule: None,
                     finance: None,
@@ -1378,6 +1439,12 @@ mod tests {
                     notes: String::new(),
                     start: "2026-12-26".parse().unwrap(),
                     end: None,
+                start_time: None,
+                end_time: None,
+                timezone: None,
+                location: None,
+                url: None,
+                ics_uid: None,
                     color: EventColor::Sky,
                     rule: None,
                 },

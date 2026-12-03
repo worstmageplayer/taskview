@@ -181,10 +181,52 @@ pub(in crate::ui) fn task_height_in_ctx(
             width,
         ) + DATE_GAP;
     }
-    if details && !t.notes.is_empty() {
-        h += text_height(ctx, t.notes.clone(), 13.0, width) + NOTES_GAP;
+    if details {
+        let extra = task_day_details(t);
+        if !extra.is_empty() {
+            h += text_height(ctx, extra, 13.0, width) + NOTES_GAP;
+        }
     }
     h + layout.bottom_inset()
+}
+
+fn task_day_details(t: &Task) -> String {
+    let mut lines = Vec::new();
+    if let Some(time) = crate::model::format_task_time_label(t.due_time, t.timezone.as_deref()) {
+        lines.push(time);
+    }
+    if let Some(url) = &t.url
+        && !url.trim().is_empty()
+    {
+        lines.push(url.trim().to_owned());
+    }
+    if !t.notes.is_empty() {
+        lines.push(t.notes.clone());
+    }
+    lines.join("\n")
+}
+
+fn event_day_details(e: &Event) -> String {
+    let mut lines = Vec::new();
+    if let Some(time) =
+        crate::model::format_event_time_label(e.start_time, e.end_time, e.timezone.as_deref())
+    {
+        lines.push(time);
+    }
+    if let Some(loc) = &e.location
+        && !loc.trim().is_empty()
+    {
+        lines.push(loc.trim().to_owned());
+    }
+    if let Some(url) = &e.url
+        && !url.trim().is_empty()
+    {
+        lines.push(url.trim().to_owned());
+    }
+    if !e.notes.is_empty() {
+        lines.push(e.notes.clone());
+    }
+    lines.join("\n")
 }
 
 struct EventCardLayout {
@@ -296,8 +338,11 @@ pub(in crate::ui) fn event_height_in_ctx(
             text_width,
         ) + DATE_GAP;
     }
-    if details && !event.notes.is_empty() {
-        h += text_height(ctx, event.notes.clone(), 13.0, text_width) + NOTES_GAP;
+    if details {
+        let extra = event_day_details(event);
+        if !extra.is_empty() {
+            h += text_height(ctx, extra, 13.0, text_width) + NOTES_GAP;
+        }
     }
     h + layout.bottom_inset()
 }
@@ -410,21 +455,18 @@ pub(in crate::ui) fn draw_event(
         ui.painter().galley(pos2(pos.x, y), g.clone(), MUTED);
         y += g.size().y;
     }
-    if details && !event.notes.is_empty() {
-        y += NOTES_GAP;
-        let notes = galley(
-            ui,
-            event.notes.clone(),
-            13.0,
-            Color32::PLACEHOLDER,
-            text_width,
-        );
-        let bottom = (y + notes.size().y).min(content_bottom);
-        let clip = Rect::from_min_max(pos2(pos.x, y), pos2(pos.x + text_width, bottom));
-        if clip.is_positive() {
-            ui.painter()
-                .with_clip_rect(clip)
-                .galley(pos2(pos.x, y), notes, MUTED);
+    if details {
+        let extra = event_day_details(event);
+        if !extra.is_empty() {
+            y += NOTES_GAP;
+            let notes = galley(ui, extra, 13.0, Color32::PLACEHOLDER, text_width);
+            let bottom = (y + notes.size().y).min(content_bottom);
+            let clip = Rect::from_min_max(pos2(pos.x, y), pos2(pos.x + text_width, bottom));
+            if clip.is_positive() {
+                ui.painter()
+                    .with_clip_rect(clip)
+                    .galley(pos2(pos.x, y), notes, MUTED);
+            }
         }
     }
     if layout.has_repeat || layout.has_span {
@@ -603,15 +645,18 @@ pub(in crate::ui) fn draw_task(
             ui.painter().galley(pos2(pos.x, y), g.clone(), date_color);
             y += g.size().y;
         }
-        if details && !t.notes.is_empty() {
-            y += NOTES_GAP;
-            let notes = galley(ui, t.notes.clone(), 13.0, Color32::PLACEHOLDER, width);
-            let bottom = (y + notes.size().y).min(content_bottom);
-            let clip = Rect::from_min_max(pos2(pos.x, y), pos2(pos.x + width, bottom));
-            if clip.is_positive() {
-                ui.painter()
-                    .with_clip_rect(clip)
-                    .galley(pos2(pos.x, y), notes, MUTED);
+        if details {
+            let extra = task_day_details(t);
+            if !extra.is_empty() {
+                y += NOTES_GAP;
+                let notes = galley(ui, extra, 13.0, Color32::PLACEHOLDER, width);
+                let bottom = (y + notes.size().y).min(content_bottom);
+                let clip = Rect::from_min_max(pos2(pos.x, y), pos2(pos.x + width, bottom));
+                if clip.is_positive() {
+                    ui.painter()
+                        .with_clip_rect(clip)
+                        .galley(pos2(pos.x, y), notes, MUTED);
+                }
             }
         }
     });
@@ -833,27 +878,30 @@ pub(in crate::ui) fn draw_flying_task(
             );
             let date_color = if overdue { RED } else { MUTED }.gamma_multiply(sub_alpha);
             card_painter.galley(pos2(pos.x, y), g, date_color);
-        } else if active_view == TaskView::Day && !t.notes.is_empty() {
-            y += NOTES_GAP;
-            let notes = galley(
-                ui,
-                t.notes.clone(),
-                13.0,
-                Color32::PLACEHOLDER,
-                active_layout.text_width,
-            );
-            let bottom = (y + notes.size().y).min(content_bottom);
-            let notes_clip = Rect::from_min_max(
-                pos2(pos.x, y),
-                pos2(pos.x + active_layout.text_width, bottom),
-            )
-            .intersect(card_clip);
-            if notes_clip.is_positive() {
-                painter.with_clip_rect(notes_clip).galley(
-                    pos2(pos.x, y),
-                    notes,
-                    MUTED.gamma_multiply(sub_alpha),
+        } else if active_view == TaskView::Day {
+            let extra = task_day_details(t);
+            if !extra.is_empty() {
+                y += NOTES_GAP;
+                let notes = galley(
+                    ui,
+                    extra,
+                    13.0,
+                    Color32::PLACEHOLDER,
+                    active_layout.text_width,
                 );
+                let bottom = (y + notes.size().y).min(content_bottom);
+                let notes_clip = Rect::from_min_max(
+                    pos2(pos.x, y),
+                    pos2(pos.x + active_layout.text_width, bottom),
+                )
+                .intersect(card_clip);
+                if notes_clip.is_positive() {
+                    painter.with_clip_rect(notes_clip).galley(
+                        pos2(pos.x, y),
+                        notes,
+                        MUTED.gamma_multiply(sub_alpha),
+                    );
+                }
             }
         }
     }
@@ -889,6 +937,10 @@ mod tests {
                 notes: String::new(),
                 priority: 5,
                 due: None,
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
                 done: false,
                 occurrence: None,
                 finance: None,

@@ -692,6 +692,10 @@ mod tests {
             title: title.into(),
             notes: String::new(),
             due,
+                due_time: None,
+                timezone: None,
+                url: None,
+                ics_uid: None,
             priority: 5,
             rule,
             finance: Some(FinanceEntry {

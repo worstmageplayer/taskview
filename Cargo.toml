@@ -9,8 +9,12 @@ readme = "README.md"
 
 [dependencies]
 chrono = { version = "0.4.45", features = ["serde"] }
+chrono-tz = "0.10"
 eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "clipboard", "glow", "wayland", "x11", "accesskit"] }
 fastrand = "2.5"
+icalendar = "0.17"
+rfd = "0.15"
+rrule = "0.14"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.154"
 tempfile = "3.27"

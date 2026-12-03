@@ -56,12 +56,12 @@ Implement product behaviour from [PLAN.md](PLAN.md); tune visual values in the s
 
 ### Window layout, views, and editor
 
-- **Toolbar & chrome**: switches **Calendar** / **List** / **Finance**; Calendar shows **Year / Month / Day** and **Previous / Today / Next**; Finance shows **Today** and `1W / 1M / 3M / 6M / 12M` timeframe presets (with the single active viewport date range in the Balance Chart header). No permanent footer bar; views extend to the window bottom.
+- **Toolbar & chrome**: switches **Calendar** / **List** / **Finance**; Calendar shows **Year / Month / Day** and **Previous / Today / Next**; Finance shows **Today** and `1W / 1M / 3M / 6M / 12M` timeframe presets (with the single active viewport date range in the Balance Chart header); **Import .ics** action opens a native file picker (drag-and-drop `.ics` files onto the window also opens the import confirmation modal). No permanent footer bar; views extend to the window bottom.
 - **Scrollbars**: hidden in Month/Year continuous timelines; visible in Day, List, sidebar, and overflowing modal forms.
 - **Floating New Task**: fixed bottom-right in Month and Day (Day panel extends `8 px` beyond it on right/bottom); fixed bottom-right row in List central pane.
 - **Month / Day / List**:
   - Month pins one Monday–Sunday row above scrolling months; date number has accessible name `"Open …"` and cell background `"Add task on …"`.
-  - Day expands the Month cell into a `16 px`-inset panel with fixed day number and relative date header above scrolling task cards (with notes and edit pencils).
+  - Day expands the Month cell into a `16 px`-inset panel with fixed day number and relative date header above scrolling Event and task cards (with notes, optional local time / original `TZID` badge, location, URL, and edit pencils).
   - List shows **Tasks** or **Completed** header with a fixed **Completed** toggle; rounded `Crisp Warm White` date panels with `1 px` `Warm Stone` borders; right-hand `Pastel Lavender Mist` sidebar (hidden when empty).
 - **Editor dialog**: `24 px` inset, `16 px` body/footer gap, capped at viewport or `680 px` height (body scrolls above fixed footer). Calendar/List editors show a **Task / Event** toggle at the top; Event mode shows **Start Date**, optional **End Date**, **Color** (6 circular swatches), **Notes**, and **Repeat** (omitting Priority and Finance). Integer fields (`Priority`, relative days, repeat interval, count) share one width and reject non-digits. **Amount** shows an optional `$`-prefixed input beside a fixed-width `38 px` Secondary toggle (`Muted Rose-Berry` `− Expense` / `Dusty Sage-Green` `+ Income`) on its right, revealing **Category** and suggestion chips once an amount is entered (or when creating from Finance). **Repeat** popup opens below/above the control with `Done` / `Turn Off` and a two-column date preview; `Due Date` label changes to `Starts On` when active.
 - **Calendar & List transitions**:
