@@ -415,7 +415,7 @@ pub(in crate::ui) fn draw_event(
     } else {
         LINE
     };
-    ui.painter().rect_filled(rect, card_radius, fill);
+    fill.paint(ui.painter(), rect, card_radius);
     ui.painter().rect_stroke(
         rect,
         card_radius,
@@ -598,7 +598,7 @@ pub(in crate::ui) fn draw_task(
     );
     let completed = motion::toggle(ui, response.id.with("strike"), done);
     element(ui, ElementId::TaskSurface(t.id), |ui| {
-        ui.painter().rect_filled(rect, card_radius, fill);
+        fill.paint(ui.painter(), rect, card_radius);
         if completion == TaskCompletion::Failed {
             ui.painter()
                 .rect_stroke(rect, card_radius, Stroke::new(1.5, RED), StrokeKind::Inside);

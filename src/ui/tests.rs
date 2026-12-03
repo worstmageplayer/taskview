@@ -104,12 +104,18 @@ fn month_hover_fades_across_days_and_respects_reduced_motion() {
     let second = first.succ_opt().unwrap();
     let a = app.visible_cards[&first].center();
     let b = app.visible_cards[&second].center();
-    let fill = |app: &CalendarApp, date| {
+    let fills = |app: &CalendarApp, date| -> Vec<Color32> {
         let element = &app.calendar_paint.as_ref().unwrap().elements[&ElementId::DaySurface(date)];
-        let Shape::Rect(rect) = &element.shapes[0].shape else {
-            panic!("missing cell fill")
-        };
-        rect.fill
+        element
+            .shapes
+            .iter()
+            .map(|clipped| {
+                let Shape::Rect(rect) = &clipped.shape else {
+                    panic!("missing cell fill")
+                };
+                rect.fill
+            })
+            .collect()
     };
     timed_frame(
         &mut app,
@@ -118,8 +124,7 @@ fn month_hover_fades_across_days_and_respects_reduced_motion() {
         vec![Event::PointerMoved(a)],
         Modifiers::NONE,
     );
-    timed_frame(&mut app, &ctx, 0.04, vec![], Modifiers::NONE);
-    assert_eq!(fill(&app, first), HOVER);
+    assert_eq!(fills(&app, first), vec![HOVER]);
     timed_frame(
         &mut app,
         &ctx,
@@ -127,12 +132,19 @@ fn month_hover_fades_across_days_and_respects_reduced_motion() {
         vec![Event::PointerMoved(b)],
         Modifiers::NONE,
     );
+    assert_eq!(fills(&app, second), vec![HOVER]);
     timed_frame(&mut app, &ctx, 0.06, vec![], Modifiers::NONE);
-    assert_ne!(fill(&app, first), HOVER);
-    assert_ne!(fill(&app, first), month_day_fill(first));
-    assert_eq!(fill(&app, second), HOVER);
+    let fading = fills(&app, first);
+    assert_eq!(fading.len(), 2);
+    assert_eq!(fading[0], month_day_fill(first));
+    assert!(fading[1].a() > 0 && fading[1].a() < 255);
+    assert_eq!(
+        fading[1],
+        Color32::from_rgba_unmultiplied(HOVER.r(), HOVER.g(), HOVER.b(), fading[1].a())
+    );
+    assert_eq!(fills(&app, second), vec![HOVER]);
     timed_frame(&mut app, &ctx, 0.19, vec![], Modifiers::NONE);
-    assert_eq!(fill(&app, first), month_day_fill(first));
+    assert_eq!(fills(&app, first), vec![month_day_fill(first)]);
     ctx.global_style_mut(|s| s.animation_time = 0.0);
     timed_frame(
         &mut app,
@@ -141,8 +153,8 @@ fn month_hover_fades_across_days_and_respects_reduced_motion() {
         vec![Event::PointerMoved(a)],
         Modifiers::NONE,
     );
-    assert_eq!(fill(&app, second), month_day_fill(second));
-    assert_eq!(fill(&app, first), HOVER);
+    assert_eq!(fills(&app, second), vec![month_day_fill(second)]);
+    assert_eq!(fills(&app, first), vec![HOVER]);
 }
 
 #[test]

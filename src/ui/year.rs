@@ -281,7 +281,7 @@ pub(super) fn mini_month(
     });
     element(ui, ElementId::MonthSurface(date), |ui| {
         let fill = motion::background(ui, &response, BASE, HOVER, PRESSED);
-        ui.painter().rect_filled(rect, PANEL_RADIUS, fill);
+        fill.paint(ui.painter(), rect, PANEL_RADIUS);
     });
     if response.has_focus() {
         components::focus_radius(ui.ctx(), response.id, PANEL_RADIUS);

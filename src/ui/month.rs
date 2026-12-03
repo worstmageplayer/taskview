@@ -406,7 +406,10 @@ fn draw_month(
             });
             let fill = motion::background(ui, &response, month_day_fill(day), HOVER, PRESSED);
             element(ui, ElementId::DaySurface(day), |ui| {
-                ui.painter().add(day_surface(rect, fill, Stage::Month))
+                ui.painter().add(day_surface(rect, fill.base, Stage::Month));
+                if let Some(overlay) = fill.overlay {
+                    ui.painter().add(day_surface(rect, overlay, Stage::Month));
+                }
             });
             let date_response = ui
                 .interact(
@@ -428,10 +431,7 @@ fn draw_month(
             if day != today && day != selected {
                 let marker_fill =
                     motion::background(ui, &date_response, Color32::TRANSPARENT, HOVER, PRESSED);
-                if marker_fill != Color32::TRANSPARENT {
-                    ui.painter()
-                        .rect_filled(date_rect, DATE_MARKER_RADIUS, marker_fill);
-                }
+                marker_fill.paint(ui.painter(), date_rect, DATE_MARKER_RADIUS);
             }
             DateMarker::MONTH.paint(ui, day, date_rect, day == today, day == selected);
             if date_response.clicked() {

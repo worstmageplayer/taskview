@@ -2,7 +2,6 @@ use eframe::egui::*;
 
 pub(super) const FEEDBACK: f32 = 0.09;
 pub(super) const MOVEMENT: f32 = 0.14;
-const HOVER_IN: f32 = 0.030;
 const HOVER_OUT: f32 = 0.240;
 const SCROLL_DURATION: f32 = 0.30;
 
@@ -159,8 +158,17 @@ fn animate<T: Copy + PartialEq + Send + Sync + 'static>(
             frame,
         });
         if state.to != target {
-            let elapsed = (now - state.started) as f32;
-            state.from = interpolate(state.from, state.to, ease_out(elapsed / state.seconds));
+            if seconds <= 0.0 {
+                state.from = target;
+            } else {
+                let elapsed = (now - state.started) as f32;
+                let prev = if state.seconds <= 0.0 {
+                    1.0
+                } else {
+                    ease_out(elapsed / state.seconds)
+                };
+                state.from = interpolate(state.from, state.to, prev);
+            }
             state.seconds = seconds;
             state.to = target;
             state.started = now;
@@ -168,11 +176,56 @@ fn animate<T: Copy + PartialEq + Send + Sync + 'static>(
         state.frame = frame;
         *state
     });
-    if state.from == state.to {
+    if state.from == state.to || state.seconds <= 0.0 {
         return state.to;
     }
     let progress = progress(ctx, state.started, state.seconds);
     interpolate(state.from, state.to, progress)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Background {
+    pub(super) base: Color32,
+    pub(super) overlay: Option<Color32>,
+}
+
+impl Background {
+    pub(super) fn paint(self, painter: &Painter, rect: Rect, radius: impl Into<CornerRadius>) {
+        let radius = radius.into();
+        if self.base != Color32::TRANSPARENT {
+            painter.rect_filled(rect, radius, self.base);
+        }
+        if let Some(overlay) = self.overlay {
+            painter.rect_filled(rect, radius, overlay);
+        }
+    }
+
+    pub(super) fn shape(self, rect: Rect, radius: impl Into<CornerRadius>) -> Shape {
+        let radius = radius.into();
+        match (self.base != Color32::TRANSPARENT, self.overlay) {
+            (true, Some(overlay)) => Shape::Vec(vec![
+                Shape::rect_filled(rect, radius, self.base),
+                Shape::rect_filled(rect, radius, overlay),
+            ]),
+            (true, None) => Shape::rect_filled(rect, radius, self.base),
+            (false, Some(overlay)) => Shape::rect_filled(rect, radius, overlay),
+            (false, None) => Shape::Noop,
+        }
+    }
+}
+
+fn fade_alpha(from: Color32, to: Color32, progress: f32) -> Color32 {
+    let t = progress.clamp(0.0, 1.0);
+    let a = (f32::from(from.a()) + (f32::from(to.a()) - f32::from(from.a())) * t)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    if a == 0 {
+        Color32::TRANSPARENT
+    } else if to.a() == 0 {
+        Color32::from_rgba_unmultiplied(from.r(), from.g(), from.b(), a)
+    } else {
+        Color32::from_rgba_unmultiplied(to.r(), to.g(), to.b(), a)
+    }
 }
 
 pub(super) fn colour(ui: &Ui, id: Id, target: Color32) -> Color32 {
@@ -185,20 +238,36 @@ pub(super) fn background(
     rest: Color32,
     hover: Color32,
     pressed: Color32,
-) -> Color32 {
+) -> Background {
     let (target, duration) = if response.is_pointer_button_down_on() {
-        (pressed, FEEDBACK)
+        (pressed, 0.0)
     } else if response.hovered() {
-        (hover, HOVER_IN)
+        (hover, 0.0)
     } else {
-        (rest, HOVER_OUT)
+        (Color32::TRANSPARENT, HOVER_OUT)
     };
-    animate(ui.ctx(), response.id, target, duration, super::theme::tint)
+    let overlay = animate(ui.ctx(), response.id, target, duration, fade_alpha);
+    if overlay.a() == 0 {
+        Background {
+            base: rest,
+            overlay: None,
+        }
+    } else if overlay.a() == 255 {
+        Background {
+            base: overlay,
+            overlay: None,
+        }
+    } else {
+        Background {
+            base: rest,
+            overlay: Some(overlay),
+        }
+    }
 }
 
 pub(super) fn icon_colour(ctx: &Context, id: Id, highlighted: bool) -> Color32 {
     let (target, seconds) = if highlighted {
-        (super::theme::ACCENT, HOVER_IN)
+        (super::theme::ACCENT, 0.0)
     } else {
         (super::theme::INK, HOVER_OUT)
     };

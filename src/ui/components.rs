@@ -378,8 +378,7 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
         }
         if ui.is_rect_visible(rect) {
             let fill = motion::background(ui, &input, rest, hover, pressed);
-            ui.painter()
-                .set(background, Shape::rect_filled(rect, CONTROL_RADIUS, fill));
+            ui.painter().set(background, fill.shape(rect, CONTROL_RADIUS));
             let divider_x = rect.right() - STEPPER_WIDTH;
             ui.painter().line_segment(
                 [
@@ -448,8 +447,7 @@ fn stepper_arrow(
                     se: r,
                 }
             };
-            ui.painter()
-                .set(background, Shape::rect_filled(rect, rounding, fill));
+            ui.painter().set(background, fill.shape(rect, rounding));
         }
         let center = rect.center();
         icons::paint_scaled(
@@ -827,7 +825,7 @@ fn button_surface_with_radius(
     if ui.is_rect_visible(response.rect) {
         let fill = motion::background(ui, &response, rest, hover, pressed);
         ui.painter()
-            .set(background, Shape::rect_filled(response.rect, radius, fill));
+            .set(background, fill.shape(response.rect, radius));
     }
     response
 }
