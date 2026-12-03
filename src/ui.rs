@@ -1772,6 +1772,21 @@ impl CalendarApp {
                                 self.switch_to_screen(Screen::from_index(index), frame_time);
                             }
                         }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if components::icon_action(
+                                ui,
+                                components::icons::Icon::Import,
+                                components::ButtonKind::Quiet,
+                                "Import .ics",
+                            )
+                            .clicked()
+                                && let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("iCalendar", &["ics"])
+                                    .pick_file()
+                            {
+                                self.open_ics_path(&path);
+                            }
+                        });
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -1853,18 +1868,6 @@ impl CalendarApp {
                                 {
                                     self.navigate(-1);
                                 }
-                            }
-                            if components::action(
-                                ui,
-                                "Import .ics",
-                                components::ButtonKind::Secondary,
-                            )
-                            .clicked()
-                                && let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("iCalendar", &["ics"])
-                                    .pick_file()
-                            {
-                                self.open_ics_path(&path);
                             }
                         });
                     });

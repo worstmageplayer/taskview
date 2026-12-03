@@ -946,39 +946,53 @@ pub(super) enum PeriodAction {
     Next,
 }
 
+pub(super) fn icon_action(
+    ui: &mut Ui,
+    icon: Icon,
+    kind: ButtonKind,
+    description: &str,
+) -> Response {
+    let icon_color = match kind {
+        ButtonKind::Primary => ON_ACCENT,
+        ButtonKind::Danger => RED,
+        ButtonKind::Secondary | ButtonKind::Quiet => INK,
+    };
+    let response = action_style(ui, kind, |ui| {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::splat(ACTION_HEIGHT), Sense::click());
+        icons::paint_scaled(
+            ui.painter(),
+            icon,
+            rect.center(),
+            1.15,
+            IconWeight::Semibold,
+            icon_color,
+        );
+        if ui.is_enabled() {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        }
+    });
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), description));
+    response.on_hover_text(description)
+}
+
 pub(super) fn period_action(
     ui: &mut Ui,
     period: PeriodAction,
     kind: ButtonKind,
     description: &str,
 ) -> Response {
-    let response = match period {
-        PeriodAction::Today => action(ui, "Today", kind),
-        PeriodAction::Previous | PeriodAction::Next => action_style(ui, kind, |ui| {
-            let (rect, response) =
-                ui.allocate_exact_size(Vec2::splat(ACTION_HEIGHT), Sense::click());
-            let icon = if matches!(period, PeriodAction::Next) {
-                Icon::ChevronRight
-            } else {
-                Icon::ChevronLeft
-            };
-            icons::paint_scaled(
-                ui.painter(),
-                icon,
-                rect.center(),
-                1.15,
-                IconWeight::Semibold,
-                INK,
-            );
-            if ui.is_enabled() {
-                response.on_hover_cursor(CursorIcon::PointingHand)
-            } else {
-                response
-            }
-        }),
-    };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), description));
-    response.on_hover_text(description)
+    match period {
+        PeriodAction::Today => {
+            let response = action(ui, "Today", kind);
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), description));
+            response.on_hover_text(description)
+        }
+        PeriodAction::Previous => icon_action(ui, Icon::ChevronLeft, kind, description),
+        PeriodAction::Next => icon_action(ui, Icon::ChevronRight, kind, description),
+    }
 }
 
 pub(super) fn selection_button<'a>(selected: bool, text: impl IntoAtoms<'a>) -> Button<'a> {
