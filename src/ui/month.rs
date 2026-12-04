@@ -518,6 +518,7 @@ mod tests {
             due: Some(today),
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
             done: false,

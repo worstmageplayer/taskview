@@ -5,6 +5,7 @@ mod date_input;
 pub(super) mod icons;
 mod notification;
 mod task_card;
+mod time_input;
 pub(super) use date_input::DateInput;
 pub(super) use icons::{Icon, IconWeight};
 pub(super) use notification::{Notification, NotificationBanner, NotificationEvent};
@@ -12,6 +13,7 @@ pub(super) use task_card::{
     TaskCompletion, TaskView, draw_event, draw_flying_task, draw_task, event_height,
     event_height_in_ctx, paint_repeat_icon, task_height, task_height_in_ctx,
 };
+pub(super) use time_input::TimeInput;
 
 pub(super) const CONTAINER_PADDING: i8 = 24;
 pub(super) const ACTION_HEIGHT: f32 = 38.0;
@@ -229,7 +231,7 @@ pub(super) fn scroll_dialog_body(
     fields: impl FnOnce(&mut Ui),
 ) -> (Rect, Rect) {
     let padding = f32::from(CONTAINER_PADDING);
-    let max_height = (ui.ctx().content_rect().height() - 2.0 * padding).min(680.0);
+    let max_height = (ui.ctx().content_rect().height() - 2.0 * padding).min(780.0);
     let heading_height = ui.next_widget_position().y - ui.min_rect().top();
     let body_limit =
         max_height - 2.0 * padding - heading_height - ACTION_HEIGHT - DIALOG_ACTION_GAP;

@@ -92,6 +92,7 @@ fn recurring_scope_switch_without_edits_does_not_mark_draft_changed() {
             due: Some(today),
             due_time: None,
             timezone: None,
+            location: None,
             url: None,
             ics_uid: None,
             priority: 3,
@@ -680,6 +681,7 @@ fn new_task_defaults_to_today_but_edits_preserve_no_date() {
             due: None,
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
             priority: 5,
@@ -934,7 +936,7 @@ fn editor_modal_sizes_to_visible_fields_with_compact_delete_scope() {
         let mut command = None;
         let mut out = ctx.run_ui(
             RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 800.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 900.0))),
                 ..Default::default()
             },
             |_ui| editor.show(&ctx, today, &[], false, &mut close, &mut command),
@@ -1810,4 +1812,107 @@ fn editor_category_suggestions_filter_as_user_types() {
     assert!(filtered.iter().any(|t| t == "Transport"));
     assert!(filtered.iter().any(|t| t == "Travel"));
     assert!(!filtered.iter().any(|t| t == "Auto"));
+}
+
+#[test]
+fn parse_time_accepts_24h_and_12h_formats() {
+    assert_eq!(parse_time("09:30").unwrap(), Time::from_hms_opt(9, 30, 0).unwrap());
+    assert_eq!(parse_time("9:30").unwrap(), Time::from_hms_opt(9, 30, 0).unwrap());
+    assert_eq!(parse_time("14:00").unwrap(), Time::from_hms_opt(14, 0, 0).unwrap());
+    assert_eq!(parse_time("2:30pm").unwrap(), Time::from_hms_opt(14, 30, 0).unwrap());
+    assert_eq!(parse_time("2:30 PM").unwrap(), Time::from_hms_opt(14, 30, 0).unwrap());
+    assert_eq!(parse_time("2pm").unwrap(), Time::from_hms_opt(14, 0, 0).unwrap());
+    assert_eq!(parse_time("12am").unwrap(), Time::from_hms_opt(0, 0, 0).unwrap());
+    assert_eq!(parse_time("12pm").unwrap(), Time::from_hms_opt(12, 0, 0).unwrap());
+    assert!(parse_time("25:00").is_err());
+    assert!(parse_time("13pm").is_err());
+    assert!(parse_time("0am").is_err());
+}
+
+#[test]
+fn task_editor_saves_time_location_timezone_and_omits_time_when_undated() {
+    let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+    let mut editor = Editor::new(Some(today), today);
+    editor.form.title = "Dentist".into();
+    editor.form.start_time = "2:30pm".into();
+    editor.form.timezone = "Australia/Sydney".into();
+    editor.form.location = "123 Main St".into();
+    editor.form.url = "https://example.com".into();
+    let draft = editor.form.draft(true).unwrap();
+    assert_eq!(draft.due_time, Some(Time::from_hms_opt(14, 30, 0).unwrap()));
+    assert_eq!(draft.timezone.as_deref(), Some("Australia/Sydney"));
+    assert_eq!(draft.location.as_deref(), Some("123 Main St"));
+    assert_eq!(draft.url.as_deref(), Some("https://example.com"));
+
+    editor.form.choose_date(DateChoice::None, today);
+    let undated = editor.form.draft(true).unwrap();
+    assert_eq!(undated.due, None);
+    assert_eq!(undated.due_time, None);
+}
+
+#[test]
+fn event_draft_validates_time_range_rules() {
+    let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+    let mut editor = Editor::new(Some(today), today);
+    editor.form.kind = EditorKind::Event;
+    editor.form.title = "Standup".into();
+    editor.form.end_time = "10:00".into();
+    assert!(editor.form.event_draft(true).is_err());
+
+    editor.form.start_time = "11:00".into();
+    assert!(editor.form.event_draft(true).is_err());
+
+    editor.form.end_time = "11:30".into();
+    let ok = editor.form.event_draft(true).unwrap();
+    assert_eq!(ok.start_time, Some(Time::from_hms_opt(11, 0, 0).unwrap()));
+    assert_eq!(ok.end_time, Some(Time::from_hms_opt(11, 30, 0).unwrap()));
+
+    editor.form.multi_day = true;
+    editor.form.event_end = (today + Duration::days(1)).to_string();
+    editor.form.start_time = "22:00".into();
+    editor.form.end_time = "06:00".into();
+    assert!(editor.form.event_draft(true).is_ok());
+}
+
+#[test]
+fn details_toggle_auto_expands_only_when_populated_and_filters_timezones() {
+    let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+    assert!(filtered_timezone_suggestions("").is_empty());
+    let sydney = filtered_timezone_suggestions("sydney");
+    assert!(sydney.contains(&"Australia/Sydney"));
+
+    let mut store = Store::default();
+    let plain_id = store
+        .add(&Draft {
+            title: "Plain".into(),
+            notes: String::new(),
+            due: Some(today),
+            due_time: None,
+            timezone: None,
+            location: None,
+            url: None,
+            ics_uid: None,
+            priority: 5,
+            rule: None,
+            finance: None,
+        })
+        .unwrap();
+    assert!(!Editor::edit(plain_id, &store, today).details_expanded);
+
+    let loc_id = store
+        .add(&Draft {
+            title: "With location".into(),
+            notes: String::new(),
+            due: Some(today),
+            due_time: None,
+            timezone: None,
+            location: Some("Room 4B".into()),
+            url: None,
+            ics_uid: None,
+            priority: 5,
+            rule: None,
+            finance: None,
+        })
+        .unwrap();
+    assert!(Editor::edit(loc_id, &store, today).details_expanded);
 }

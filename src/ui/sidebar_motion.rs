@@ -998,6 +998,7 @@ mod tests {
                 due: None,
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
                 priority: 1,

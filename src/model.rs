@@ -15,7 +15,42 @@ pub fn parse_time(raw: &str) -> Result<Time> {
     if let Ok(t) = NaiveTime::parse_from_str(trimmed, "%H:%M:%S") {
         return Ok(t);
     }
-    Err("Enter a valid 24-hour time (for example 09:30 or 17:00).".into())
+    let lower = trimmed.to_ascii_lowercase();
+    let (time_part, is_pm) = if let Some(rest) = lower.strip_suffix("am") {
+        (rest.trim(), false)
+    } else if let Some(rest) = lower.strip_suffix("pm") {
+        (rest.trim(), true)
+    } else {
+        return Err("Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into());
+    };
+    let (hour_str, minute_str) = match time_part.split_once(':') {
+        Some((h, m)) => (h.trim(), m.trim()),
+        None => (time_part, "00"),
+    };
+    if hour_str.is_empty()
+        || minute_str.len() != 2
+        || !hour_str.bytes().all(|b| b.is_ascii_digit())
+        || !minute_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into());
+    }
+    let hour12: u32 = hour_str
+        .parse()
+        .map_err(|_| "Enter a valid time (for example 09:30, 17:00, or 2:30pm).".to_owned())?;
+    let minute: u32 = minute_str
+        .parse()
+        .map_err(|_| "Enter a valid time (for example 09:30, 17:00, or 2:30pm).".to_owned())?;
+    if !(1..=12).contains(&hour12) || minute >= 60 {
+        return Err("Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into());
+    }
+    let hour24 = match (hour12, is_pm) {
+        (12, false) => 0,
+        (12, true) => 12,
+        (h, false) => h,
+        (h, true) => h + 12,
+    };
+    NaiveTime::from_hms_opt(hour24, minute, 0)
+        .ok_or_else(|| "Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into())
 }
 
 pub fn format_time(time: Time) -> String {
@@ -508,6 +543,8 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ics_uid: Option<String>,
@@ -528,6 +565,8 @@ pub struct Series {
     pub due_time: Option<Time>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -738,7 +777,17 @@ impl EventDraft {
     }
 
     pub fn validate(&self) -> Result<()> {
-        validate_event_fields(&self.title, self.start, self.end, self.rule.as_ref())
+        validate_event_fields(&self.title, self.start, self.end, self.rule.as_ref())?;
+        if self.end_time.is_some() && self.start_time.is_none() {
+            return Err("Enter a start time when an end time is set.".into());
+        }
+        if let (Some(start_time), Some(end_time)) = (self.start_time, self.end_time)
+            && self.normalized_end().is_none()
+            && end_time < start_time
+        {
+            return Err("The end time must be on or after the start time.".into());
+        }
+        Ok(())
     }
 }
 
@@ -840,6 +889,7 @@ pub struct Draft {
     pub due: Option<Date>,
     pub due_time: Option<Time>,
     pub timezone: Option<String>,
+    pub location: Option<String>,
     pub url: Option<String>,
     pub ics_uid: Option<String>,
     pub priority: u32,
@@ -890,6 +940,7 @@ impl From<&Task> for Draft {
             due: t.due,
             due_time: t.due_time,
             timezone: t.timezone.clone(),
+            location: t.location.clone(),
             url: t.url.clone(),
             ics_uid: t.ics_uid.clone(),
             priority: t.priority,
@@ -923,6 +974,7 @@ impl Series {
                     due: Some(date),
                     due_time: self.due_time,
                     timezone: self.timezone.clone(),
+                    location: self.location.clone(),
                     url: self.url.clone(),
                     ics_uid: self.ics_uid.clone(),
                     priority: self.priority,
@@ -1157,6 +1209,7 @@ impl Store {
                     start,
                     due_time: draft.due_time,
                     timezone: draft.timezone.clone(),
+                    location: draft.location.clone(),
                     url: draft.url.clone(),
                     ics_uid: draft.ics_uid.clone(),
                     rule: rule.clone(),
@@ -1177,6 +1230,7 @@ impl Store {
                     due: draft.due,
                     due_time: draft.due_time,
                     timezone: draft.timezone.clone(),
+                    location: draft.location.clone(),
                     url: draft.url.clone(),
                     ics_uid: draft.ics_uid.clone(),
                     done: false,
@@ -1329,6 +1383,7 @@ impl Store {
                     t.due = draft.due;
                     t.due_time = draft.due_time;
                     t.timezone = draft.timezone.clone();
+                    t.location = draft.location.clone();
                     t.url = draft.url.clone();
                     t.priority = draft.priority;
                     t.finance = finance;
@@ -1341,6 +1396,7 @@ impl Store {
                     t.due = draft.due;
                     t.due_time = draft.due_time;
                     t.timezone = draft.timezone.clone();
+                    t.location = draft.location.clone();
                     t.url = draft.url.clone();
                     t.priority = draft.priority;
                     t.finance = finance;

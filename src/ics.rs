@@ -271,6 +271,7 @@ pub fn parse_ics(content: &str, file_name: String, default_color: EventColor) ->
                     due,
                     due_time,
                     timezone,
+                    location: clean_opt(todo.get_location()),
                     url: clean_opt(todo.get_url()),
                     ics_uid: clean_opt(todo.get_uid()),
                     priority,

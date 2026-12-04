@@ -29,6 +29,7 @@ pub(crate) fn draft(title: &str, due: Option<Date>) -> Draft {
         due,
         due_time: None,
         timezone: None,
+        location: None,
         url: None,
         ics_uid: None,
         priority: 5,

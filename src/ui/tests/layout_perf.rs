@@ -14,6 +14,7 @@ fn offscreen_selection_and_dense_transition_keep_the_pipeline_bounded() {
             .add(&Draft {
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
                 title: format!("Dense task {n:05}"),
@@ -83,6 +84,7 @@ fn dense_days_only_paint_visible_content() {
             .add(&Draft {
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
                 title: format!("Task {n} with a long title that must remain fully readable"),
@@ -130,6 +132,7 @@ fn measure_layout_workloads() {
                     .add(&Draft {
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
                         title: format!(
@@ -216,6 +219,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
         due: Some(date),
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
         priority: 5,
@@ -228,6 +232,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
             due: Some(date - Duration::days(1)),
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
             ..draft.clone()

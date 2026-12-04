@@ -32,6 +32,7 @@ fn draft(
         due,
         due_time: None,
         timezone: None,
+        location: None,
         url: None,
         ics_uid: None,
         priority,

@@ -195,6 +195,11 @@ fn task_day_details(t: &Task) -> String {
     if let Some(time) = crate::model::format_task_time_label(t.due_time, t.timezone.as_deref()) {
         lines.push(time);
     }
+    if let Some(loc) = &t.location
+        && !loc.trim().is_empty()
+    {
+        lines.push(loc.trim().to_owned());
+    }
     if let Some(url) = &t.url
         && !url.trim().is_empty()
     {
@@ -939,6 +944,7 @@ mod tests {
                 due: None,
                 due_time: None,
                 timezone: None,
+                location: None,
                 url: None,
                 ics_uid: None,
                 done: false,

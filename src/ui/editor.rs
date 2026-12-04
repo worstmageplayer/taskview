@@ -482,7 +482,7 @@ impl Form {
 
     pub(super) fn draft(&self, allow_rule: bool) -> Result<Draft> {
         let due = self.due_date()?;
-        let due_time = if self.start_time.trim().is_empty() {
+        let due_time = if due.is_none() || self.start_time.trim().is_empty() {
             None
         } else {
             Some(parse_time(&self.start_time)?)
@@ -493,6 +493,7 @@ impl Form {
             validate_tzid(&self.timezone)?;
             Some(self.timezone.trim().to_owned())
         };
+        let location = (!self.location.trim().is_empty()).then(|| self.location.trim().to_owned());
         let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
         let rule = (self.repeat && allow_rule)
             .then(|| self.repeat_rule())
@@ -514,6 +515,7 @@ impl Form {
             due,
             due_time,
             timezone,
+            location,
             url,
             ics_uid: self.ics_uid.clone(),
             priority: self.priority,
@@ -614,9 +616,12 @@ pub(crate) struct Editor {
     pub(super) due_input: components::DateInput,
     pub(super) event_end_input: components::DateInput,
     pub(super) until_input: components::DateInput,
+    pub(super) start_time_input: components::TimeInput,
+    pub(super) end_time_input: components::TimeInput,
     pub(super) repeat_panel_open: bool,
     pub(super) schedule_draft: Option<Form>,
     pub(super) finance_expanded: bool,
+    pub(super) details_expanded: bool,
 }
 
 impl Editor {
@@ -632,6 +637,8 @@ impl Editor {
         let due_input = components::DateInput::from_text(&form.due, today);
         let event_end_input = components::DateInput::from_text(&form.event_end, today);
         let until_input = components::DateInput::from_text(&form.until, today);
+        let start_time_input = components::TimeInput::from_text(&form.start_time);
+        let end_time_input = components::TimeInput::from_text(&form.end_time);
         Self {
             id: None,
             original_kind: EditorKind::Task,
@@ -646,9 +653,12 @@ impl Editor {
             due_input,
             event_end_input,
             until_input,
+            start_time_input,
+            end_time_input,
             repeat_panel_open: false,
             schedule_draft: None,
             finance_expanded: expand_finance,
+            details_expanded: false,
         }
     }
 
@@ -661,6 +671,8 @@ impl Editor {
         let due_input = components::DateInput::from_text(&form.due, today);
         let event_end_input = components::DateInput::from_text(&form.event_end, today);
         let until_input = components::DateInput::from_text(&form.until, today);
+        let start_time_input = components::TimeInput::from_text(&form.start_time);
+        let end_time_input = components::TimeInput::from_text(&form.end_time);
         Self {
             id: None,
             original_kind: EditorKind::Transaction,
@@ -675,9 +687,12 @@ impl Editor {
             due_input,
             event_end_input,
             until_input,
+            start_time_input,
+            end_time_input,
             repeat_panel_open: false,
             schedule_draft: None,
             finance_expanded: true,
+            details_expanded: false,
         }
     }
 
@@ -690,8 +705,13 @@ impl Editor {
         e.form.title = task.title.clone();
         e.form.notes = task.notes.clone();
         e.form.start_time = task.due_time.map(format_time).unwrap_or_default();
+        e.start_time_input = components::TimeInput::from_text(&e.form.start_time);
         e.form.timezone = task.timezone.clone().unwrap_or_default();
+        e.form.location = task.location.clone().unwrap_or_default();
         e.form.url = task.url.clone().unwrap_or_default();
+        e.details_expanded = !e.form.timezone.is_empty()
+            || !e.form.location.is_empty()
+            || !e.form.url.is_empty();
         e.form.ics_uid = task.ics_uid.clone();
         e.form.priority = task.priority;
         if let Some(finance) = &task.finance {
@@ -743,9 +763,14 @@ impl Editor {
         e.form.notes = ev.notes.clone();
         e.form.start_time = ev.start_time.map(format_time).unwrap_or_default();
         e.form.end_time = ev.end_time.map(format_time).unwrap_or_default();
+        e.start_time_input = components::TimeInput::from_text(&e.form.start_time);
+        e.end_time_input = components::TimeInput::from_text(&e.form.end_time);
         e.form.timezone = ev.timezone.clone().unwrap_or_default();
         e.form.location = ev.location.clone().unwrap_or_default();
         e.form.url = ev.url.clone().unwrap_or_default();
+        e.details_expanded = !e.form.timezone.is_empty()
+            || !e.form.location.is_empty()
+            || !e.form.url.is_empty();
         e.form.ics_uid = ev.ics_uid.clone();
         e.form.multi_day = ev.end.is_some();
         e.form.event_end = ev.end.unwrap_or(ev.start).to_string();
@@ -789,6 +814,11 @@ impl Editor {
             && self.form.title == baseline.title
             && self.form.notes == baseline.notes
             && self.form.due == baseline.due
+            && self.form.start_time == baseline.start_time
+            && self.form.end_time == baseline.end_time
+            && self.form.timezone == baseline.timezone
+            && self.form.location == baseline.location
+            && self.form.url == baseline.url
             && (self.form.kind != EditorKind::Task || self.form.priority == baseline.priority)
             && finance_same
             && event_end_same;
@@ -1143,6 +1173,85 @@ impl Editor {
         }
     }
 
+    fn time_controls(&mut self, ui: &mut Ui) {
+        if self.form.kind == EditorKind::Event {
+            if self.start_time_input.storage_text() != self.form.start_time {
+                self.start_time_input = components::TimeInput::from_text(&self.form.start_time);
+            }
+            if self.end_time_input.storage_text() != self.form.end_time {
+                self.end_time_input = components::TimeInput::from_text(&self.form.end_time);
+            }
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    components::field_label(ui, "Start Time");
+                    self.start_time_input.show(ui, "start_time");
+                });
+                ui.add_space(12.0);
+                ui.vertical(|ui| {
+                    components::field_label(ui, "End Time");
+                    self.end_time_input.show(ui, "end_time");
+                });
+            });
+            self.form.start_time = self.start_time_input.storage_text();
+            self.form.end_time = self.end_time_input.storage_text();
+        } else if self.form.kind == EditorKind::Task && self.form.date_choice != DateChoice::None {
+            if self.start_time_input.storage_text() != self.form.start_time {
+                self.start_time_input = components::TimeInput::from_text(&self.form.start_time);
+            }
+            components::field_label(ui, "Due Time");
+            self.start_time_input.show(ui, "due_time");
+            self.form.start_time = self.start_time_input.storage_text();
+        }
+    }
+
+    fn details_controls(&mut self, ui: &mut Ui) {
+        if !self.details_expanded {
+            return;
+        }
+        components::text_field(
+            ui,
+            "Timezone",
+            &mut self.form.timezone,
+            components::TextField::SingleLine {
+                hint: "Local (optional, e.g. America/New_York)",
+            },
+        );
+        let tz_suggestions = filtered_timezone_suggestions(&self.form.timezone);
+        if !tz_suggestions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for suggestion in tz_suggestions {
+                    let selected = self
+                        .form
+                        .timezone
+                        .trim()
+                        .eq_ignore_ascii_case(suggestion);
+                    if components::selectable(ui, selected, suggestion).clicked() {
+                        self.form.timezone = if selected {
+                            String::new()
+                        } else {
+                            suggestion.to_owned()
+                        };
+                    }
+                }
+            });
+        }
+        components::text_field(
+            ui,
+            "Location",
+            &mut self.form.location,
+            components::TextField::SingleLine {
+                hint: "Address or meeting link",
+            },
+        );
+        components::text_field(
+            ui,
+            "URL",
+            &mut self.form.url,
+            components::TextField::SingleLine { hint: "https://…" },
+        );
+    }
+
     fn show_fields(&mut self, ui: &mut Ui, today: Date, categories: &[String]) -> bool {
         if let Some(series_rule) = &self.series_rule {
             let old = self.future;
@@ -1175,6 +1284,7 @@ impl Editor {
         }
         let allow_rule = self.series_rule.is_none() || self.future;
         self.date_controls(ui, today, allow_rule);
+        self.time_controls(ui);
         if allow_rule {
             self.repeat_controls(ui, today);
         } else {
@@ -1190,95 +1300,46 @@ impl Editor {
         if self.form.kind != EditorKind::Event {
             self.finance_controls(ui, categories);
         }
-        components::text_field(
+        let mut notes_label_id = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 0.0;
+            ui.horizontal(|ui| {
+                notes_label_id = Some(components::field_label(ui, "Notes").id);
+                if self.form.kind != EditorKind::Transaction {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let toggle_label = if self.details_expanded {
+                            "Hide details"
+                        } else {
+                            "More details"
+                        };
+                        let toggle_color = if self.details_expanded { ACCENT } else { MUTED };
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(toggle_label).size(12.5).color(toggle_color),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.details_expanded = !self.details_expanded;
+                        }
+                    });
+                }
+            });
+        });
+        let notes_response = components::inline_text_input(
             ui,
-            "Notes",
             &mut self.form.notes,
             components::TextField::Multiline { rows: 2 },
+            f32::INFINITY,
         );
+        if let Some(id) = notes_label_id {
+            notes_response.labelled_by(id);
+        }
         if self.form.kind != EditorKind::Transaction {
-            let has_details = !self.form.start_time.is_empty()
-                || !self.form.end_time.is_empty()
-                || !self.form.timezone.is_empty()
-                || !self.form.location.is_empty()
-                || !self.form.url.is_empty();
-            if has_details {
-                if self.form.kind == EditorKind::Event {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(140.0);
-                            components::text_field(
-                                ui,
-                                "Start Time",
-                                &mut self.form.start_time,
-                                components::TextField::SingleLine { hint: "HH:MM" },
-                            );
-                        });
-                        ui.add_space(10.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(140.0);
-                            components::text_field(
-                                ui,
-                                "End Time",
-                                &mut self.form.end_time,
-                                components::TextField::SingleLine { hint: "HH:MM" },
-                            );
-                        });
-                    });
-                    components::text_field(
-                        ui,
-                        "Timezone",
-                        &mut self.form.timezone,
-                        components::TextField::SingleLine {
-                            hint: "e.g. America/New_York",
-                        },
-                    );
-                    components::text_field(
-                        ui,
-                        "Location",
-                        &mut self.form.location,
-                        components::TextField::SingleLine {
-                            hint: "Address or meeting link",
-                        },
-                    );
-                    components::text_field(
-                        ui,
-                        "URL",
-                        &mut self.form.url,
-                        components::TextField::SingleLine { hint: "https://…" },
-                    );
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(140.0);
-                            components::text_field(
-                                ui,
-                                "Due Time",
-                                &mut self.form.start_time,
-                                components::TextField::SingleLine { hint: "HH:MM" },
-                            );
-                        });
-                        ui.add_space(10.0);
-                        ui.vertical(|ui| {
-                            ui.set_width(210.0);
-                            components::text_field(
-                                ui,
-                                "Timezone",
-                                &mut self.form.timezone,
-                                components::TextField::SingleLine {
-                                    hint: "e.g. America/New_York",
-                                },
-                            );
-                        });
-                    });
-                    components::text_field(
-                        ui,
-                        "URL",
-                        &mut self.form.url,
-                        components::TextField::SingleLine { hint: "https://…" },
-                    );
-                }
-            }
+            self.details_controls(ui);
         }
         if let Some(error) = &self.error {
             let invalid_date = (self.form.date_choice == DateChoice::Date
@@ -1577,6 +1638,27 @@ fn filtered_category_suggestions<'a>(categories: &'a [String], input: &str) -> V
     }
     prefix.extend(contains);
     prefix.truncate(8);
+    prefix
+}
+
+fn filtered_timezone_suggestions(input: &str) -> Vec<&'static str> {
+    let query = input.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut prefix = Vec::new();
+    let mut contains = Vec::new();
+    for tz in chrono_tz::TZ_VARIANTS {
+        let name = tz.name();
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with(&query) {
+            prefix.push(name);
+        } else if lower.contains(&query) {
+            contains.push(name);
+        }
+    }
+    prefix.extend(contains);
+    prefix.truncate(6);
     prefix
 }
 
