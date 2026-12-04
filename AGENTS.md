@@ -4,6 +4,7 @@ Linux desktop calendar in Rust (`egui`/`eframe`).
 
 - `docs/PLAN.md`: product behaviour
 - `docs/DESIGN.md`: interface spec and shared component owners
+- `docs/TESTING.md`: test layout, shared harnesses, and naming conventions
 - `docs/WORKFLOW.md`: multi-agent middleman workflow and execution protocol
 - `README.md`: launch and everyday usage
 
@@ -23,4 +24,5 @@ Linux desktop calendar in Rust (`egui`/`eframe`).
 - Do not invent colors (no new RGB/hex/HSL values, `tint()`, or alpha variants, including in gallery/fallback UI); reuse existing color tokens and roles in `src/ui/theme.rs` (only existing transition interpolations between them are allowed). If no existing token fits, propose the color value and role for explicit user approval first, then define approved colors in `src/ui/theme.rs` and document them in `docs/DESIGN.md`.
 - Keep local JSON storage only (no sync, migration, backups, or exports); reject unsupported formats without overwriting them.
 - Avoid repeated full-data scans, unbounded rendering, and blocking disk I/O in interaction paths; measure representative workloads before claiming performance gains.
+- Follow `docs/TESTING.md` when adding or modifying tests (domain placement, shared helpers, timeless behavioral names, and single-invariant specs).
 - Verify task, recurrence, persistence, and interaction behaviour with focused tests, performance checks, and desktop validation.
