@@ -938,9 +938,20 @@ impl CalendarApp {
             for &date in s.index.event_dates.range(self.today..).map(|(d, _)| d) {
                 all_dates.insert(date);
             }
+            let mut shown_event_series: BTreeMap<Id, Id> = BTreeMap::new();
             for date in all_dates {
                 let events: Vec<Id> = if date >= self.today {
-                    s.index.events_on(date).to_vec()
+                    s.index
+                        .events_on(date)
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            let Some(occurrence) = &s.store.events[id].occurrence else {
+                                return true;
+                            };
+                            *shown_event_series.entry(occurrence.series).or_insert(*id) == *id
+                        })
+                        .collect()
                 } else {
                     Vec::new()
                 };

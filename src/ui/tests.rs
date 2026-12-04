@@ -7243,3 +7243,137 @@ fn events_pin_above_tasks_across_day_sidebar_and_list_and_open_editor_on_click()
     app.rebuild_list();
     assert!(app.list_state.groups.is_empty());
 }
+
+#[test]
+fn list_view_deduplicates_recurring_events_only() {
+    let today: Date = "2026-12-03".parse().unwrap();
+    let xmas_2026: Date = "2026-12-25".parse().unwrap();
+    let xmas_2027: Date = "2027-12-25".parse().unwrap();
+    let fest_start: Date = "2026-12-02".parse().unwrap();
+    let fest_end: Date = "2026-12-04".parse().unwrap();
+    let task_start: Date = "2026-12-10".parse().unwrap();
+    let task_second: Date = "2026-12-17".parse().unwrap();
+    let horizon: Date = "2028-01-01".parse().unwrap();
+
+    let mut store = Store::default();
+    store
+        .add_event(&EventDraft {
+            title: "Christmas".into(),
+            notes: String::new(),
+            start: xmas_2026,
+            end: None,
+            start_time: None,
+            end_time: None,
+            timezone: None,
+            location: None,
+            url: None,
+            ics_uid: None,
+            color: EventColor::Sage,
+            rule: Some(Rule {
+                frequency: Frequency::Years,
+                interval: 1,
+                ending: Ending::Never,
+            }),
+        })
+        .unwrap();
+    store
+        .add_event(&EventDraft {
+            title: "Winter Festival".into(),
+            notes: String::new(),
+            start: fest_start,
+            end: Some(fest_end),
+            start_time: None,
+            end_time: None,
+            timezone: None,
+            location: None,
+            url: None,
+            ics_uid: None,
+            color: EventColor::Amber,
+            rule: Some(Rule {
+                frequency: Frequency::Years,
+                interval: 1,
+                ending: Ending::Never,
+            }),
+        })
+        .unwrap();
+    store
+        .add(&Draft {
+            title: "Weekly review".into(),
+            notes: String::new(),
+            due: Some(task_start),
+            due_time: None,
+            timezone: None,
+            url: None,
+            ics_uid: None,
+            priority: 5,
+            rule: Some(Rule {
+                frequency: Frequency::Days,
+                interval: 7,
+                ending: Ending::Count(2),
+            }),
+            finance: None,
+        })
+        .unwrap();
+    store.ensure(horizon).unwrap();
+
+    let xmas_2026_id = store
+        .events
+        .iter()
+        .find_map(|(&id, e)| (e.title == "Christmas" && e.start == xmas_2026).then_some(id))
+        .expect("2026 Christmas materialized");
+    assert!(store.events.values().any(|e| e.title == "Christmas" && e.start == xmas_2027));
+    let fest_2026_id = store
+        .events
+        .iter()
+        .find_map(|(&id, e)| (e.title == "Winter Festival" && e.start == fest_start).then_some(id))
+        .expect("2026 Winter Festival materialized");
+    let task_first_id = store
+        .tasks
+        .iter()
+        .find_map(|(&id, t)| (t.title == "Weekly review" && t.due == Some(task_start)).then_some(id))
+        .expect("first recurring task occurrence materialized");
+    let task_second_id = store
+        .tasks
+        .iter()
+        .find_map(|(&id, t)| (t.title == "Weekly review" && t.due == Some(task_second)).then_some(id))
+        .expect("second recurring task occurrence materialized");
+
+    let ctx = Context::default();
+    components::configure(&ctx);
+    let mut app = CalendarApp::with_worker(&ctx, today, Worker::start_sample(store, today, ctx.clone()));
+    ready(&mut app, &ctx);
+
+    app.list = true;
+    app.rebuild_list();
+
+    assert_eq!(
+        app.list_state.groups,
+        vec![
+            DateGroup {
+                date: today,
+                events: vec![fest_2026_id],
+                tasks: Vec::new(),
+            },
+            DateGroup {
+                date: fest_end,
+                events: vec![fest_2026_id],
+                tasks: Vec::new(),
+            },
+            DateGroup {
+                date: task_start,
+                events: Vec::new(),
+                tasks: vec![task_first_id],
+            },
+            DateGroup {
+                date: task_second,
+                events: Vec::new(),
+                tasks: vec![task_second_id],
+            },
+            DateGroup {
+                date: xmas_2026,
+                events: vec![xmas_2026_id],
+                tasks: Vec::new(),
+            },
+        ]
+    );
+}
