@@ -565,6 +565,8 @@ fn point_color(pt: &BalancePoint) -> Color32 {
     }
 }
 
+pub(crate) const BALANCE_CURVE_STROKE_WIDTH: f32 = 2.2;
+
 #[allow(clippy::too_many_arguments)]
 fn draw_zero_split_segment(
     painter: &Painter,
@@ -579,7 +581,7 @@ fn draw_zero_split_segment(
     dashed: bool,
 ) {
     let draw = |start: Pos2, end: Pos2, color: Color32| {
-        let stroke = Stroke::new(2.2, color);
+        let stroke = Stroke::new(BALANCE_CURVE_STROKE_WIDTH, color);
         if dashed {
             draw_dashed_line(painter, start, end, stroke, 6.0, 4.0);
         } else {

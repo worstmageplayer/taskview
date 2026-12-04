@@ -18,7 +18,7 @@ use calendar_style::{
     DateMarker, day_surface, month_day_fill, month_weekday, year_date_markers, year_month_height,
     year_month_title, year_month_weekday, year_task_badge,
 };
-mod editor;
+pub(crate) mod editor;
 use editor::*;
 mod finance;
 use finance::*;
@@ -31,7 +31,7 @@ mod motion;
 mod rows;
 use rows::*;
 mod sidebar_motion;
-mod theme;
+pub(crate) mod theme;
 use theme::*;
 mod year;
 use year::*;
@@ -339,7 +339,7 @@ impl CalendarApp {
             Worker::start_optimistic(path, today, ctx.clone()),
         )
     }
-    fn with_worker(ctx: &Context, today: Date, worker: Worker) -> Self {
+    pub(crate) fn with_worker(ctx: &Context, today: Date, worker: Worker) -> Self {
         Self {
             context: ctx.clone(),
             return_focus: None,
@@ -2668,7 +2668,7 @@ impl eframe::App for CalendarApp {
     }
 }
 
-fn style(ctx: &Context) {
+pub(crate) fn style(ctx: &Context) {
     components::configure(ctx);
 }
 fn selectable<'a>(ui: &mut Ui, selected: bool, text: impl IntoAtoms<'a>) -> Response {
@@ -2731,6 +2731,17 @@ fn galley(ui: &Ui, text: String, size: f32, color: Color32, width: f32) -> Arc<e
         ui,
         text::LayoutJob::simple(text, FontId::proportional(size), color, width.max(15.0)),
     )
+}
+
+#[cfg(test)]
+impl CalendarApp {
+    pub(crate) fn is_idle_with_snapshot(&self) -> bool {
+        self.snapshot.is_some() && !self.pending && self.completions.pending.is_empty()
+    }
+
+    pub(crate) fn last_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
 }
 
 #[cfg(test)]

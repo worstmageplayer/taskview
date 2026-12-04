@@ -117,27 +117,14 @@ impl TaskFile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Draft;
+    use crate::test_support::draft;
 
     #[test]
     fn directory_sync_failure_returns_committed_state_and_later_save_preserves_it() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tasks.json");
         let (file, mut store) = TaskFile::open(&path).unwrap();
-        store
-            .add(&Draft {
-                title: "First".into(),
-                notes: String::new(),
-                due: None,
-                due_time: None,
-                timezone: None,
-                url: None,
-                ics_uid: None,
-                priority: 5,
-                rule: None,
-                finance: None,
-            })
-            .unwrap();
+        store.add(&draft("First", None)).unwrap();
         let outcome = file
             .save_with_directory_sync(&store, |_| {
                 Err(std::io::Error::other("injected sync failure"))
@@ -152,20 +139,7 @@ mod tests {
         );
         let committed: Store = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(committed, store);
-        store
-            .add(&Draft {
-                title: "Second".into(),
-                notes: String::new(),
-                due: None,
-                due_time: None,
-                timezone: None,
-                url: None,
-                ics_uid: None,
-                priority: 5,
-                rule: None,
-                finance: None,
-            })
-            .unwrap();
+        store.add(&draft("Second", None)).unwrap();
         assert!(file.save(&store).unwrap().warning.is_none());
         let committed: Store = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(committed, store);
@@ -180,20 +154,7 @@ mod tests {
         let (file, mut store) = TaskFile::open(&path).unwrap();
         file.save(&store).unwrap();
         let before = fs::read(&path).unwrap();
-        store
-            .add(&Draft {
-                title: "Not saved".into(),
-                notes: String::new(),
-                due: None,
-                due_time: None,
-                timezone: None,
-                url: None,
-                ics_uid: None,
-                priority: 5,
-                rule: None,
-                finance: None,
-            })
-            .unwrap();
+        store.add(&draft("Not saved", None)).unwrap();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
 
         let denied = File::open(dir.path()).is_err();
@@ -219,20 +180,7 @@ mod tests {
 
         let (file, mut store) = TaskFile::open(&link).unwrap();
         assert!(TaskFile::open(&target).is_err());
-        store
-            .add(&Draft {
-                title: "Via symlink".into(),
-                notes: String::new(),
-                due: None,
-                due_time: None,
-                timezone: None,
-                url: None,
-                ics_uid: None,
-                priority: 5,
-                rule: None,
-                finance: None,
-            })
-            .unwrap();
+        store.add(&draft("Via symlink", None)).unwrap();
         file.save(&store).unwrap();
         drop(file);
 

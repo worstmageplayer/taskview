@@ -1,37 +1,8 @@
+mod common;
+
+use common::{date, draft, event_draft, repeating, sorted_occurrence_ids};
 use std::collections::BTreeSet;
 use taskview::{model::*, persistence::TaskFile};
-fn date(s: &str) -> Date {
-    s.parse().unwrap()
-}
-fn draft(title: &str, due: Option<&str>) -> Draft {
-    Draft {
-        title: title.into(),
-        notes: String::new(),
-        due: due.map(date),
-                due_time: None,
-                timezone: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
-    }
-}
-fn repeating(frequency: Frequency, ending: Ending) -> Draft {
-    Draft {
-        rule: Some(Rule {
-            frequency,
-            interval: 1,
-            ending,
-        }),
-        ..draft("Repeat", Some("2026-01-31"))
-    }
-}
-fn ids(store: &Store) -> Vec<Id> {
-    let mut values: Vec<_> = store.tasks.values().collect();
-    values.sort_by_key(|t| t.occurrence.as_ref().unwrap().index);
-    values.iter().map(|t| t.id).collect()
-}
 
 #[test]
 fn monthly_dates_recover_after_short_months() {
@@ -46,6 +17,22 @@ fn monthly_dates_recover_after_short_months() {
     );
     assert_eq!(rule.at(date("2026-01-31"), 1), Some(date("2026-02-28")));
 }
+
+#[test]
+fn yearly_recurrence_clamps_leap_days() {
+    let leap = date("2024-02-29");
+    let rule = Rule {
+        frequency: Frequency::Years,
+        interval: 1,
+        ending: Ending::Count(5),
+    };
+    let dates: Vec<Date> = (0..6).filter_map(|i| rule.at(leap, i)).collect();
+    assert_eq!(
+        dates,
+        ["2024-02-29", "2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"].map(date)
+    );
+}
+
 #[test]
 fn weekly_anchor_and_inclusive_limits() {
     let mut rule = Rule {
@@ -65,6 +52,7 @@ fn weekly_anchor_and_inclusive_limits() {
     rule.ending = Ending::Until(date("2026-11-19"));
     assert!(rule.validate(date("2026-11-18")).is_err());
 }
+
 #[test]
 fn invalid_rules_fail_before_mutation() {
     let mut store = Store::default();
@@ -79,6 +67,7 @@ fn invalid_rules_fail_before_mutation() {
     assert!(store.add(&d).is_err());
     assert_eq!(store, before);
 }
+
 #[test]
 fn counts_order_and_completion_are_independent() {
     let mut store = Store::default();
@@ -101,6 +90,7 @@ fn counts_order_and_completion_are_independent() {
         &[high, a, b]
     );
 }
+
 #[test]
 fn individual_moved_or_deleted_occurrences_never_regenerate() {
     let mut store = Store::default();
@@ -108,7 +98,7 @@ fn individual_moved_or_deleted_occurrences_never_regenerate() {
         .add(&repeating(Frequency::Months, Ending::Count(5)))
         .unwrap();
     store.ensure(date("2026-12-31")).unwrap();
-    let ids = ids(&store);
+    let ids = sorted_occurrence_ids(&store);
     store
         .edit(
             ids[1],
@@ -123,6 +113,7 @@ fn individual_moved_or_deleted_occurrences_never_regenerate() {
     assert_eq!(store.tasks[&ids[1]].due, Some(date("2026-06-10")));
     assert_eq!(store.tasks[&ids[3]].due, Some(date("2026-04-30")));
 }
+
 #[test]
 fn future_edits_preserve_completed_and_customized_slots_without_duplicates() {
     let mut store = Store::default();
@@ -130,7 +121,7 @@ fn future_edits_preserve_completed_and_customized_slots_without_duplicates() {
         .add(&repeating(Frequency::Months, Ending::Count(5)))
         .unwrap();
     store.ensure(date("2026-12-31")).unwrap();
-    let ids = ids(&store);
+    let ids = sorted_occurrence_ids(&store);
     store.toggle(ids[1]).unwrap();
     store.toggle(ids[2]).unwrap();
     store
@@ -164,6 +155,7 @@ fn future_edits_preserve_completed_and_customized_slots_without_duplicates() {
     store.ensure(date("2030-01-01")).unwrap();
     assert_eq!(before, store);
 }
+
 #[test]
 fn future_delete_preserves_history_and_exceptions_but_removes_selected() {
     let mut store = Store::default();
@@ -171,7 +163,7 @@ fn future_delete_preserves_history_and_exceptions_but_removes_selected() {
         .add(&repeating(Frequency::Months, Ending::Count(5)))
         .unwrap();
     store.ensure(date("2026-12-31")).unwrap();
-    let ids = ids(&store);
+    let ids = sorted_occurrence_ids(&store);
     store.toggle(ids[1]).unwrap();
     store.toggle(ids[2]).unwrap();
     store
@@ -184,6 +176,7 @@ fn future_delete_preserves_history_and_exceptions_but_removes_selected() {
         vec![ids[0], ids[2], ids[3]]
     );
 }
+
 #[test]
 fn later_only_shows_next_unfinished_upcoming_per_series() {
     let today = date("2026-01-31");
@@ -192,7 +185,7 @@ fn later_only_shows_next_unfinished_upcoming_per_series() {
         .add(&repeating(Frequency::Months, Ending::Count(5)))
         .unwrap();
     store.ensure(date("2026-12-31")).unwrap();
-    let list = ids(&store);
+    let list = sorted_occurrence_ids(&store);
     assert!(Index::new(&store, today).later(&store, today).is_empty());
     store.toggle(list[0]).unwrap();
     assert_eq!(
@@ -205,6 +198,7 @@ fn later_only_shows_next_unfinished_upcoming_per_series() {
         vec![list[2]]
     );
 }
+
 #[test]
 fn later_includes_tomorrow_and_completed_one_offs_but_not_today_or_undated() {
     let today = date("2026-11-16");
@@ -227,6 +221,80 @@ fn later_includes_tomorrow_and_completed_one_offs_but_not_today_or_undated() {
 }
 
 #[test]
+fn multi_day_events_index_and_roundtrip_json() {
+    let today = date("2026-12-03");
+    let mut store = Store::default();
+    let cny_start = date("2027-02-06");
+    let cny_end = date("2027-02-10");
+    let cny_id = store
+        .add_event(&EventDraft {
+            notes: "Family celebrations".into(),
+            end: Some(cny_end),
+            color: EventColor::Coral,
+            ..event_draft("Chinese New Year", cny_start)
+        })
+        .unwrap();
+    let xmas_start = date("2026-12-25");
+    let xmas_series = store
+        .add_event(&EventDraft {
+            color: EventColor::Sage,
+            rule: Some(Rule {
+                frequency: Frequency::Years,
+                interval: 1,
+                ending: Ending::Never,
+            }),
+            ..event_draft("Christmas", xmas_start)
+        })
+        .unwrap();
+    store.ensure(date("2028-12-31")).unwrap();
+    assert_eq!(store.events.len(), 4);
+    assert!(store.event_series.contains_key(&xmas_series));
+    assert_eq!(store.events[&cny_id].color, EventColor::Coral);
+    assert!(
+        store
+            .events
+            .values()
+            .filter(|e| e.title == "Christmas")
+            .all(|e| e.color == EventColor::Sage)
+    );
+
+    let invalid_order = EventDraft {
+        end: Some(cny_start),
+        ..event_draft("Bad", cny_end)
+    };
+    assert!(invalid_order.validate().is_err());
+
+    let index = Index::new(&store, today);
+    assert_eq!(index.unfinished, 0);
+    assert!(index.overdue.is_empty());
+    assert!(index.counts.is_empty());
+    assert_eq!(index.events_on(cny_start), &[cny_id]);
+    assert_eq!(index.events_on(date("2027-02-08")), &[cny_id]);
+    assert_eq!(index.events_on(cny_end), &[cny_id]);
+    assert_eq!(
+        index.event_colors_on(&store, cny_start),
+        vec![EventColor::Coral]
+    );
+    assert_eq!(
+        store.events[&cny_id].day_index(date("2027-02-08")),
+        Some((3, 5))
+    );
+    let later = index.later_events(&store, today);
+    assert_eq!(later.len(), 2);
+    assert_eq!(store.events[&later[0]].title, "Christmas");
+    assert_eq!(store.events[&later[0]].start, xmas_start);
+    assert_eq!(later[1], cny_id);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let (file, _) = TaskFile::open(&path).unwrap();
+    file.save(&store).unwrap();
+    drop(file);
+    let (_, loaded) = TaskFile::open(&path).unwrap();
+    assert_eq!(loaded, store);
+}
+
+#[test]
 fn json_roundtrip_and_exclusive_writer() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tasks.json");
@@ -238,6 +306,7 @@ fn json_roundtrip_and_exclusive_writer() {
     let (_, loaded) = TaskFile::open(&path).unwrap();
     assert_eq!(store, loaded);
 }
+
 #[test]
 fn invalid_or_old_json_is_not_replaced() {
     let dir = tempfile::tempdir().unwrap();
@@ -245,6 +314,7 @@ fn invalid_or_old_json_is_not_replaced() {
     for content in [
         "broken",
         r#"{"version":1,"tasks":[],"series":[]}"#,
+        r#"{"version":2,"next_id":1,"tasks":{},"series":{}}"#,
         r#"{"version":2,"next_id":1,"tasks":{},"series":null}"#,
     ] {
         std::fs::write(&path, content).unwrap();
@@ -252,6 +322,7 @@ fn invalid_or_old_json_is_not_replaced() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     }
 }
+
 #[test]
 fn huge_intervals_and_calendar_bounds_do_not_panic() {
     for frequency in [
@@ -279,7 +350,7 @@ fn sparse_series_keeps_next_upcoming_occurrence_available() {
     d.rule.as_mut().unwrap().interval = 120;
     store.add(&d).unwrap();
     store.ensure(horizon(today)).unwrap();
-    store.toggle(ids(&store)[0]).unwrap();
+    store.toggle(sorted_occurrence_ids(&store)[0]).unwrap();
     assert!(store.ensure_next(today).unwrap());
     let next = Index::new(&store, today).later(&store, today);
     assert_eq!(next.len(), 1);
@@ -400,7 +471,7 @@ fn test_run_fixture_loads_and_covers_finance_and_recurrence_scenarios() {
     let store: Store = serde_json::from_str(&raw).unwrap();
     store.validate().unwrap();
 
-    let today = Date::from_ymd_opt(2026, 12, 1).unwrap();
+    let today = date("2026-12-01");
     let report = build_report(
         &store,
         today,

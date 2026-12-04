@@ -1511,7 +1511,7 @@ pub(super) fn date_caption_with_overdue(
 }
 
 #[cfg(test)]
-mod animation_tests {
+mod tests {
     use super::*;
 
     #[test]

@@ -1,56 +1,15 @@
-use std::{sync::Arc, time::Duration};
+mod common;
+
+use common::{check_index, command, date, draft_with_date as draft, event_draft, receive};
+use std::sync::Arc;
 use taskview::{
     model::*,
     persistence::TaskFile,
-    worker::{Command, Reply, Snapshot, Worker},
+    worker::{Command, Worker},
 };
 
 fn today() -> Date {
-    "2026-11-18".parse().unwrap()
-}
-fn draft(title: &str, due: Option<Date>) -> Draft {
-    Draft {
-        title: title.into(),
-        notes: "Keep these notes".into(),
-        due,
-                due_time: None,
-                timezone: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
-    }
-}
-fn receive(worker: &Worker) -> Reply {
-    worker
-        .receive
-        .recv_timeout(Duration::from_secs(10))
-        .unwrap()
-}
-fn command(worker: &Worker, command: Command) -> Arc<Snapshot> {
-    worker.send.send(command).unwrap();
-    receive(worker).snapshot.unwrap()
-}
-fn check_index(snapshot: &Snapshot, date: Date) {
-    let expected = Index::new(&snapshot.store, date);
-    assert_eq!(snapshot.index.dates, expected.dates);
-    assert_eq!(snapshot.index.counts, expected.counts);
-    assert_eq!(snapshot.index.undated, expected.undated);
-    assert_eq!(
-        snapshot.index.unfinished_undated,
-        expected
-            .undated
-            .iter()
-            .filter(|id| !snapshot.store.tasks[id].done)
-            .count()
-    );
-    assert_eq!(snapshot.index.overdue, expected.overdue);
-    assert_eq!(snapshot.index.unfinished, expected.unfinished);
-    assert_eq!(
-        snapshot.index.later(&snapshot.store, date),
-        expected.later(&snapshot.store, date)
-    );
+    date("2026-11-18")
 }
 
 #[test]
@@ -128,7 +87,7 @@ fn worker_ensure_handles_horizons_rollover_and_sparse_completion() {
     let advanced = command(&worker, Command::Ensure(horizon(today()), tomorrow));
     check_index(&advanced, tomorrow);
     assert_eq!(advanced.index.overdue.len(), 1);
-    let end: Date = "2045-12-31".parse().unwrap();
+    let end = date("2045-12-31");
     let extended = command(&worker, Command::Ensure(end, tomorrow));
     assert_eq!(extended.store.tasks.len(), 5);
     check_index(&extended, tomorrow);
@@ -231,7 +190,7 @@ fn adding_a_distant_task_only_generates_its_own_series() {
             ..draft("Daily", Some(today()))
         }),
     );
-    let distant = draft("Distant", Some("2050-01-01".parse().unwrap()));
+    let distant = draft("Distant", Some(date("2050-01-01")));
     let one_off = command(&worker, Command::Add(distant.clone()));
     assert_eq!(one_off.store.tasks.len(), base.store.tasks.len() + 1);
     assert_eq!(one_off.store.series, base.store.series);
@@ -243,7 +202,7 @@ fn adding_a_distant_task_only_generates_its_own_series() {
         }),
     );
     assert_eq!(recurring.store.tasks.len(), one_off.store.tasks.len() + 1);
-    assert_eq!(recurring.index.on("2050-01-01".parse().unwrap()).len(), 2);
+    assert_eq!(recurring.index.on(date("2050-01-01")).len(), 2);
 }
 
 #[test]
@@ -278,13 +237,13 @@ fn replacement_preserves_completion_on_first_matching_weekday_beyond_horizon() {
                         interval: 1,
                         ending: Ending::Count(3),
                     }),
-                    ..draft("Completed", Some("2030-01-04".parse().unwrap()))
+                    ..draft("Completed", Some(date("2030-01-04")))
                 },
                 recurring,
             ),
         );
-        let first = edited.index.on("2030-01-04".parse().unwrap())[0];
-        let next = edited.index.on("2030-01-11".parse().unwrap())[0];
+        let first = edited.index.on(date("2030-01-04"))[0];
+        let next = edited.index.on(date("2030-01-11"))[0];
         assert!(edited.store.tasks[&first].done);
         assert!(!edited.store.tasks[&next].done);
         assert_eq!(
@@ -292,4 +251,134 @@ fn replacement_preserves_completion_on_first_matching_weekday_beyond_horizon() {
             edited.store
         );
     }
+}
+
+#[test]
+fn worker_handles_transaction_lifecycle_undo_and_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let today = date("2026-12-01");
+    let worker = Worker::start(path, today, Default::default());
+    let initial = receive(&worker).snapshot.unwrap();
+    assert!(initial.store.transactions.is_empty());
+
+    let after_add = command(
+        &worker,
+        Command::AddTransaction(TransactionDraft {
+            title: "Groceries".into(),
+            notes: String::new(),
+            date: today,
+            rule: None,
+            finance: FinanceEntry {
+                kind: FlowKind::Expense,
+                cents: 6_450,
+                category: Some("Groceries".into()),
+            },
+        }),
+    );
+    assert_eq!(after_add.store.transactions.len(), 1);
+    assert!(after_add.store.tasks.is_empty());
+    let tx_id = *after_add.store.transactions.keys().next().unwrap();
+
+    worker
+        .send
+        .send(Command::RemoveTransaction(tx_id, false))
+        .unwrap();
+    let after_remove = receive(&worker);
+    assert!(after_remove.can_undo);
+    assert!(after_remove.snapshot.unwrap().store.transactions.is_empty());
+
+    let after_undo = command(&worker, Command::UndoRemove);
+    assert!(after_undo.store.transactions.contains_key(&tx_id));
+
+    let after_convert = command(
+        &worker,
+        Command::ConvertTransactionToTask(
+            tx_id,
+            Draft {
+                finance: Some(FinanceEntry {
+                    kind: FlowKind::Expense,
+                    cents: 6_450,
+                    category: Some("Groceries".into()),
+                }),
+                ..draft("Pay Groceries", Some(today))
+            },
+            false,
+        ),
+    );
+    assert!(after_convert.store.transactions.is_empty());
+    assert_eq!(after_convert.store.tasks.len(), 1);
+    assert_eq!(after_convert.index.unfinished, 1);
+}
+
+#[test]
+fn worker_handles_event_lifecycle_undo_and_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let today = date("2026-12-03");
+    let worker = Worker::start(path, today, Default::default());
+    let initial = receive(&worker).snapshot.unwrap();
+    assert!(initial.store.events.is_empty());
+
+    let after_add = command(
+        &worker,
+        Command::AddEvent(EventDraft {
+            end: Some(date("2026-12-26")),
+            color: EventColor::Amber,
+            rule: Some(Rule {
+                frequency: Frequency::Years,
+                interval: 1,
+                ending: Ending::Count(3),
+            }),
+            ..event_draft("Christmas", date("2026-12-25"))
+        }),
+    );
+    assert_eq!(after_add.store.events.len(), 2);
+    assert!(after_add.store.tasks.is_empty());
+    assert_eq!(after_add.index.unfinished, 0);
+    let first_id = *after_add.store.events.keys().next().unwrap();
+    assert_eq!(after_add.store.events[&first_id].span_days(), 2);
+    assert_eq!(after_add.store.events[&first_id].color, EventColor::Amber);
+
+    worker
+        .send
+        .send(Command::RemoveEvent(first_id, true))
+        .unwrap();
+    let after_remove = receive(&worker);
+    assert!(after_remove.can_undo);
+    assert!(after_remove.snapshot.unwrap().store.events.is_empty());
+
+    let after_undo = command(&worker, Command::UndoRemove);
+    assert_eq!(after_undo.store.events.len(), 2);
+
+    let after_convert = command(
+        &worker,
+        Command::ConvertEventToTask(
+            first_id,
+            Draft {
+                priority: 2,
+                ..draft("Buy Christmas Gifts", Some(date("2026-12-25")))
+            },
+            false,
+        ),
+    );
+    assert_eq!(after_convert.store.events.len(), 1);
+    assert_eq!(after_convert.store.tasks.len(), 1);
+    assert_eq!(after_convert.index.unfinished, 1);
+    let task_id = *after_convert.store.tasks.keys().next().unwrap();
+
+    let back_to_event = command(
+        &worker,
+        Command::ConvertTaskToEvent(
+            task_id,
+            EventDraft {
+                color: EventColor::Sky,
+                ..event_draft("Boxing Day", date("2026-12-26"))
+            },
+            false,
+        ),
+    );
+    assert!(back_to_event.store.tasks.is_empty());
+    assert_eq!(back_to_event.store.events.len(), 2);
+    assert_eq!(back_to_event.index.unfinished, 0);
 }
