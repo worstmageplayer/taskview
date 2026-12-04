@@ -639,7 +639,37 @@ impl FinanceState {
                 self.cashflow_period = CashflowPeriod::Weekly;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if components::selectable(ui, self.show_forecast, "Include Forecast").clicked() {
+                let font = ui
+                    .style()
+                    .text_styles
+                    .get(&TextStyle::Button)
+                    .cloned()
+                    .unwrap_or_else(|| FontId::proportional(15.0));
+                let pad_x = ui.spacing().button_padding.x * 2.0 + 4.0;
+                let max_text_w = ui.fonts_mut(|f| {
+                    let include_w = f
+                        .layout_no_wrap("Include Forecast".to_owned(), font.clone(), INK)
+                        .size()
+                        .x;
+                    let hide_w = f
+                        .layout_no_wrap("Hide Forecast".to_owned(), font, INK)
+                        .size()
+                        .x;
+                    include_w.max(hide_w)
+                });
+                let label = if self.show_forecast {
+                    "Hide Forecast"
+                } else {
+                    "Include Forecast"
+                };
+                if components::selectable_with_min_width(
+                    ui,
+                    self.show_forecast,
+                    label,
+                    max_text_w + pad_x,
+                )
+                .clicked()
+                {
                     self.show_forecast = !self.show_forecast;
                 }
             });

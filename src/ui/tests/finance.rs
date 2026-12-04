@@ -205,7 +205,8 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
             .unwrap();
     }
 
-    let mut harness = AppHarness::sample(store, today).with_size(1400.0, 1800.0);
+    let mut harness = AppHarness::sample(store, today).with_size(1400.0, 2400.0);
+    harness.ctx.enable_accesskit();
     harness.app.switch_to_screen(Screen::Finance, 0.0);
     harness
         .app
@@ -214,6 +215,7 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
     harness.app.finance_state.cashflow_period = crate::ui::finance::CashflowPeriod::Weekly;
     let default_out = harness.frame(vec![], Modifiers::NONE);
     let default_texts = collect_texts(&default_out);
+    let include_rect = crate::test_support::control_rect(&default_out, "Include Forecast");
     assert!(default_texts.iter().any(|t| t == "Cashflow"));
     assert!(!default_texts.iter().any(|t| t.contains("· Est.")));
     assert!(!default_texts.iter().any(|t| t == "Show All 10 Weeks"));
@@ -221,7 +223,9 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
     harness.app.finance_state.show_forecast = true;
     let out = harness.frame(vec![], Modifiers::NONE);
     let texts = collect_texts(&out);
-    assert!(texts.iter().any(|t| t == "Include Forecast"));
+    let hide_rect = crate::test_support::control_rect(&out, "Hide Forecast");
+    assert_eq!(hide_rect, include_rect);
+    assert!(texts.iter().any(|t| t == "Hide Forecast"));
     assert!(texts.iter().any(|t| t.contains("· Est.")));
     assert!(texts.iter().any(|t| t == "Show All 10 Weeks"));
     assert!(!texts.iter().any(|t| t == "2 Nov – 8 Nov '26"));
