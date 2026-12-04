@@ -1,6 +1,6 @@
 use super::{
-    ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, INK, MUTED, PAPER, RED, action,
-    digits_only, focus_radius, text_selection,
+    ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, HoverStepper, INK, MUTED, PAPER,
+    RED, StepDelta, action, digits_only, focus_radius, text_selection,
 };
 use crate::model::{format_time, parse_time};
 use chrono::{NaiveTime, Timelike};
@@ -120,7 +120,32 @@ impl TimeInput {
                         let hour_response =
                             segment(ui, hour_id, "Hour", &mut self.hour, "HH", 44.0);
                         ui.colored_label(MUTED, ":");
-                        segment(ui, minute_id, "Minute", &mut self.minute, "MM", 44.0);
+                        let minute_response =
+                            segment(ui, minute_id, "Minute", &mut self.minute, "MM", 44.0);
+
+                        match segment_stepper(
+                            ui,
+                            hour_id,
+                            &hour_response,
+                            "Increase Hour",
+                            "Decrease Hour",
+                        ) {
+                            StepDelta::Up => self.step_hour(1),
+                            StepDelta::Down => self.step_hour(-1),
+                            StepDelta::None => {}
+                        }
+
+                        match segment_stepper(
+                            ui,
+                            minute_id,
+                            &minute_response,
+                            "Increase Minute",
+                            "Decrease Minute",
+                        ) {
+                            StepDelta::Up => self.step_minute(1),
+                            StepDelta::Down => self.step_minute(-1),
+                            StepDelta::None => {}
+                        }
 
                         if (colon_pressed || right_pressed)
                             && focused_before == Some(hour_id)
@@ -155,6 +180,48 @@ impl TimeInput {
                 });
         });
     }
+
+    fn step_hour(&mut self, dir: i32) {
+        let current = parse_hour(&self.hour).unwrap_or(0);
+        let next = (current as i32 + dir).rem_euclid(24) as u32;
+        self.hour = format!("{next:02}");
+        if self.minute.trim().is_empty() {
+            self.minute = "00".to_owned();
+        }
+    }
+
+    fn step_minute(&mut self, dir: i32) {
+        let current = parse_minute(&self.minute).unwrap_or(0);
+        let next = (current as i32 + dir).rem_euclid(60) as u32;
+        self.minute = format!("{next:02}");
+        if self.hour.trim().is_empty() {
+            self.hour = "00".to_owned();
+        }
+    }
+}
+
+fn segment_stepper(
+    ui: &mut Ui,
+    id: Id,
+    response: &WidgetAtomResponse,
+    up_label: &str,
+    down_label: &str,
+) -> StepDelta {
+    let anchor = Rect::from_min_max(
+        pos2(response.rect.left(), response.rect.top() - 4.0),
+        pos2(response.rect.right(), response.rect.bottom() + 4.0),
+    );
+    HoverStepper::new(
+        id,
+        anchor,
+        true,
+        true,
+        up_label,
+        down_label,
+        response.has_focus(),
+        false,
+    )
+    .show(ui)
 }
 
 fn parse_hour(raw: &str) -> Option<u32> {
@@ -283,5 +350,176 @@ mod tests {
         assert!(should_advance_hour("23"));
         assert!(!should_advance_hour("24"));
         assert!(!should_advance_hour("99"));
+    }
+
+    #[test]
+    fn time_input_hover_steppers_wrap_independently_per_segment_and_seed_empty() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        super::super::configure(&ctx);
+        let mut input = TimeInput::from_text("");
+        let run = |input: &mut TimeInput, events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add_space(32.0);
+                    input.show(ui, "time");
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let output = run(&mut input, vec![]);
+        assert!(crate::test_support::find_control_rect(&output, "Increase Hour").is_none());
+        assert!(crate::test_support::find_control_rect(&output, "Increase Minute").is_none());
+
+        let hour_rect = crate::test_support::named_node_rect(&output, "Hour");
+        let minute_rect = crate::test_support::named_node_rect(&output, "Minute");
+
+        let output = run(&mut input, vec![Event::PointerMoved(hour_rect.center())]);
+        let inc_hour = crate::test_support::control_rect(&output, "Increase Hour");
+        let dec_hour = crate::test_support::control_rect(&output, "Decrease Hour");
+        assert!(crate::test_support::find_control_rect(&output, "Increase Minute").is_none());
+
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(dec_hour.center()),
+                Event::PointerButton {
+                    pos: dec_hour.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: dec_hour.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.storage_text(), "23:00");
+
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(inc_hour.center()),
+                Event::PointerButton {
+                    pos: inc_hour.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: inc_hour.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.storage_text(), "00:00");
+
+        let output = run(&mut input, vec![Event::PointerMoved(minute_rect.center())]);
+        let dec_minute = crate::test_support::control_rect(&output, "Decrease Minute");
+        let inc_minute = crate::test_support::control_rect(&output, "Increase Minute");
+        assert!(crate::test_support::find_control_rect(&output, "Increase Hour").is_none());
+
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(dec_minute.center()),
+                Event::PointerButton {
+                    pos: dec_minute.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: dec_minute.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.storage_text(), "00:59");
+
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(inc_minute.center()),
+                Event::PointerButton {
+                    pos: inc_minute.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: inc_minute.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.storage_text(), "00:00");
+    }
+
+    #[test]
+    fn time_input_keyboard_arrows_step_focused_segment_and_ignore_modifiers() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = TimeInput::from_text("09:00");
+        let key_event = |key: Key, modifiers: Modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let run = |input: &mut TimeInput, events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input.show(ui, "time_kb");
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::Tab, Modifiers::NONE)]);
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::ArrowUp, Modifiers::SHIFT)]);
+        assert_eq!(input.storage_text(), "09:00");
+
+        run(&mut input, vec![key_event(Key::ArrowUp, Modifiers::NONE)]);
+        assert_eq!(input.storage_text(), "10:00");
+
+        run(&mut input, vec![key_event(Key::ArrowDown, Modifiers::NONE)]);
+        assert_eq!(input.storage_text(), "09:00");
     }
 }

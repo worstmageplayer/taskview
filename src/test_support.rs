@@ -134,7 +134,31 @@ pub(crate) fn pointer_button(pos: Pos2, pressed: bool) -> Event {
     }
 }
 
+pub(crate) fn find_control_rect(output: &FullOutput, label: &str) -> Option<Rect> {
+    let node = output
+        .platform_output
+        .accesskit_update
+        .as_ref()?
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .filter(|node| {
+            node.role() == Role::Button && node.label() == Some(label) && node.bounds().is_some()
+        })
+        .min_by(|a, b| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))?;
+    let rect = node.bounds()?;
+    Some(Rect::from_min_max(
+        pos2(rect.x0 as f32, rect.y0 as f32),
+        pos2(rect.x1 as f32, rect.y1 as f32),
+    ))
+}
+
 pub(crate) fn control_rect(output: &FullOutput, label: &str) -> Rect {
+    find_control_rect(output, label)
+        .unwrap_or_else(|| panic!("missing accessible control {label}"))
+}
+
+pub(crate) fn named_node_rect(output: &FullOutput, label: &str) -> Rect {
     let node = output
         .platform_output
         .accesskit_update
@@ -143,9 +167,9 @@ pub(crate) fn control_rect(output: &FullOutput, label: &str) -> Rect {
         .nodes
         .iter()
         .map(|(_, node)| node)
-        .filter(|node| node.role() == Role::Button && node.label() == Some(label))
+        .filter(|node| node.label() == Some(label) && node.bounds().is_some())
         .min_by(|a, b| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
-        .unwrap_or_else(|| panic!("missing accessible control {label}"));
+        .unwrap_or_else(|| panic!("missing accessible node {label}"));
     let rect = node.bounds().unwrap();
     Rect::from_min_max(
         pos2(rect.x0 as f32, rect.y0 as f32),

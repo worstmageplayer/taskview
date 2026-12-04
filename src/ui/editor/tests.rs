@@ -1403,12 +1403,15 @@ fn priority_field_uses_task_card_colors_and_stepper_arrows() {
         editor_frame(&mut editor, &ctx, vec![]);
     }
     let (output, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+    assert!(crate::test_support::find_control_rect(&output, "Increase Priority").is_none());
+    assert!(crate::test_support::find_control_rect(&output, "Decrease Priority").is_none());
     let value_pos = label_center(&output, "5");
     assert_eq!(
         fill_under(&output, value_pos),
         task_card_colors(5, false, false).0
     );
 
+    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![Event::PointerMoved(value_pos)]);
     editor_click(
         &mut editor,
         &ctx,
@@ -1418,29 +1421,24 @@ fn priority_field_uses_task_card_colors_and_stepper_arrows() {
     for _ in 0..3 {
         editor_frame(&mut editor, &ctx, vec![]);
     }
-    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![Event::PointerMoved(Pos2::ZERO)]);
     assert_eq!(
         fill_under(&output, label_center(&output, "6")),
         task_card_colors(6, false, false).0
     );
 
+    let value_pos = label_center(&output, "6");
+    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![Event::PointerMoved(value_pos)]);
+    let inc_center = control_rect(&output, "Increase Priority").center();
     for expected in (1..=5).rev() {
-        editor_click(
-            &mut editor,
-            &ctx,
-            control_rect(&output, "Increase Priority").center(),
-        );
+        editor_click(&mut editor, &ctx, inc_center);
         assert_eq!(editor.form.priority, expected);
     }
-    editor_click(
-        &mut editor,
-        &ctx,
-        control_rect(&output, "Increase Priority").center(),
-    );
+    editor_click(&mut editor, &ctx, inc_center);
     assert_eq!(editor.form.priority, 1);
 
     for _ in 0..3 {
-        editor_frame(&mut editor, &ctx, vec![]);
+        editor_frame(&mut editor, &ctx, vec![Event::PointerMoved(Pos2::ZERO)]);
     }
     let (output, _, _) = editor_frame(&mut editor, &ctx, vec![]);
     assert_eq!(
@@ -1467,19 +1465,55 @@ fn priority_stepper_position_stays_fixed_when_clicked() {
     ctx.enable_accesskit();
     style(&ctx);
     let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+    let tall_frame = |editor: &mut Editor, events: Vec<Event>| {
+        let mut close = false;
+        let mut command = None;
+        let mut out = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 820.0))),
+                events,
+                ..Default::default()
+            },
+            |_ui| {
+                editor.show(&ctx, today, &[], false, &mut close, &mut command);
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
 
     for due in [Some(today), None] {
         let mut editor = Editor::new(due, today);
-        let (mut before, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+        let mut before = tall_frame(&mut editor, vec![]);
         for _ in 0..3 {
-            (before, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+            before = tall_frame(&mut editor, vec![]);
         }
         let title_before = label_center(&before, "Title");
-        let inc_before = control_rect(&before, "Increase Priority");
-        let dec_before = control_rect(&before, "Decrease Priority");
+        let value_pos = label_center(&before, "5");
+        let hovered = tall_frame(&mut editor, vec![Event::PointerMoved(value_pos)]);
+        let inc_before = control_rect(&hovered, "Increase Priority");
+        let dec_before = control_rect(&hovered, "Decrease Priority");
 
-        editor_click(&mut editor, &ctx, inc_before.center());
-        let (after, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+        tall_frame(&mut editor, vec![Event::PointerMoved(inc_before.center())]);
+        tall_frame(
+            &mut editor,
+            vec![Event::PointerButton {
+                pos: inc_before.center(),
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        tall_frame(
+            &mut editor,
+            vec![Event::PointerButton {
+                pos: inc_before.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        let after = tall_frame(&mut editor, vec![Event::PointerMoved(inc_before.center())]);
         assert_eq!(label_center(&after, "Title"), title_before);
         assert_eq!(control_rect(&after, "Increase Priority"), inc_before);
         assert_eq!(control_rect(&after, "Decrease Priority"), dec_before);
@@ -1543,6 +1577,38 @@ fn schedule_number_fields_reject_mixed_input_and_accept_digits() {
     assert_eq!(rule.ending, Ending::Count(9));
 }
 
+#[test]
+fn repeat_panel_hover_steppers_step_without_closing_and_suppress_modal_fields_behind() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    style(&ctx);
+    ctx.global_style_mut(|s| s.animation_time = 0.0);
+    let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+    let mut editor = Editor::new(Some(today), today);
+    editor.form.title = "Repeat stepper".into();
+    editor.form.repeat = true;
+    editor.form.interval = 2;
+    editor.repeat_panel_open = true;
+    for _ in 0..4 {
+        editor_frame(&mut editor, &ctx, vec![]);
+    }
+    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![]);
+    let priority_pos = label_center(&output, "5");
+    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![Event::PointerMoved(priority_pos)]);
+    assert!(crate::test_support::find_control_rect(&output, "Increase Priority").is_none());
+
+    let interval_pos = label_center(&output, "2");
+    let (output, _, _) = editor_frame(&mut editor, &ctx, vec![Event::PointerMoved(interval_pos)]);
+    let inc_interval = control_rect(&output, "Increase Interval");
+    editor_click(&mut editor, &ctx, inc_interval.center());
+    let _ = editor_frame(&mut editor, &ctx, vec![]);
+    assert!(editor.repeat_panel_open);
+    assert_eq!(
+        editor.schedule_draft.as_ref().map(|draft| draft.interval),
+        Some(3)
+    );
+}
+
 
 #[test]
 fn pending_storage_allows_cancelling_a_draft_but_defers_submission() {
@@ -1600,12 +1666,23 @@ fn editor_amount_row_toggles_kind_without_shifting_layout() {
     assert!(!has_label(&output, "Remove Amount"));
     assert!(!has_label(&output, "Category"));
 
-    let priority_dec = control_rect(&output, "Decrease Priority");
-    let priority_left = priority_dec.right() - 100.0;
+    let priority_pos = label_center(&output, "5");
+    let priority_rect = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            Shape::Rect(r) if r.rect.contains(priority_pos) && r.stroke.width > 0.0 => {
+                Some((r.rect.area(), r.rect))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, rect)| rect)
+        .expect("priority field rect");
     let expense_rect = control_rect(&output, "Expense");
     let amount_rect_before = row_text_input_rect(&output, expense_rect.center().y);
-    assert!(expense_rect.top() > priority_dec.bottom());
-    assert!((amount_rect_before.left() - priority_left).abs() < 1.0);
+    assert!(expense_rect.top() > priority_rect.bottom());
+    assert!((amount_rect_before.left() - priority_rect.left()).abs() < 1.0);
     assert!(expense_rect.left() > amount_rect_before.right());
     assert!((expense_rect.height() - components::ACTION_HEIGHT).abs() < 0.1);
 

@@ -1,8 +1,7 @@
 use super::{
-    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, INK, LINE, MUTED,
-    ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, action, digits_only, focus_radius,
-    text_selection,
-    period_action, picker_frame, strong_text, surface,
+    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, HoverStepper, INK, LINE,
+    MUTED, ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, StepDelta, action,
+    digits_only, focus_radius, period_action, picker_frame, strong_text, surface, text_selection,
 };
 use crate::ui::motion;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate};
@@ -68,18 +67,7 @@ impl DateInput {
     }
 
     pub(crate) fn value(&self) -> Option<NaiveDate> {
-        let month = self
-            .month
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .filter(|month| (1..=12).contains(month))
-            .or_else(|| {
-                MONTHS
-                    .iter()
-                    .position(|month| month.eq_ignore_ascii_case(self.month.trim()))
-                    .map(|index| index as u32 + 1)
-            })?;
+        let month = parse_month(&self.month)?;
         let year = self
             .year
             .trim()
@@ -94,6 +82,60 @@ impl DateInput {
         self.month = MONTHS[date.month0() as usize].into();
         self.year = date.year().to_string();
         self.viewed_month = crate::model::month(date);
+    }
+
+    fn resolved_year(&self, today: NaiveDate) -> i32 {
+        self.year
+            .trim()
+            .parse::<i32>()
+            .ok()
+            .filter(|year| (1..=9999).contains(year))
+            .unwrap_or_else(|| today.year())
+    }
+
+    fn resolved_month(&self, today: NaiveDate) -> u32 {
+        parse_month(&self.month).unwrap_or_else(|| today.month())
+    }
+
+    fn clamped_day(&self, max_day: u32, today: NaiveDate) -> u32 {
+        self.day
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|&day| day >= 1)
+            .unwrap_or_else(|| today.day())
+            .min(max_day)
+    }
+
+    fn step_day(&mut self, dir: i32, today: NaiveDate) {
+        let year = self.resolved_year(today);
+        let month = self.resolved_month(today);
+        let max_day = days_in_month(year, month);
+        let current = self.clamped_day(max_day, today);
+        let next = ((current as i32 - 1 + dir).rem_euclid(max_day as i32) + 1) as u32;
+        self.day = next.to_string();
+        self.month = MONTHS[(month - 1) as usize].into();
+        self.year = year.to_string();
+    }
+
+    fn step_month(&mut self, dir: i32, today: NaiveDate) {
+        let year = self.resolved_year(today);
+        let current = self.resolved_month(today);
+        let next = ((current as i32 - 1 + dir).rem_euclid(12) + 1) as u32;
+        let max_day = days_in_month(year, next);
+        self.day = self.clamped_day(max_day, today).to_string();
+        self.month = MONTHS[(next - 1) as usize].into();
+        self.year = year.to_string();
+    }
+
+    fn step_year(&mut self, dir: i32, today: NaiveDate) {
+        let current = self.resolved_year(today);
+        let next = (current + dir).clamp(1, 9999);
+        let month = self.resolved_month(today);
+        let max_day = days_in_month(next, month);
+        self.day = self.clamped_day(max_day, today).to_string();
+        self.month = MONTHS[(month - 1) as usize].into();
+        self.year = next.to_string();
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, id: &str, today: NaiveDate) {
@@ -151,13 +193,61 @@ impl DateInput {
                             });
                         }
 
+                        let popup_open = Popup::is_id_open(ui.ctx(), popup_id);
                         let day_response =
                             segment(ui, day_id, true, "Day", &mut self.day, "DD", 44.0);
                         ui.colored_label(MUTED, "/");
                         let month_response =
                             segment(ui, month_id, false, "Month", &mut self.month, "MMM", 64.0);
                         ui.colored_label(MUTED, "/");
-                        segment(ui, year_id, true, "Year", &mut self.year, "YYYY", 70.0);
+                        let year_response =
+                            segment(ui, year_id, true, "Year", &mut self.year, "YYYY", 70.0);
+
+                        match segment_stepper(
+                            ui,
+                            day_id,
+                            &day_response,
+                            true,
+                            true,
+                            "Increase Day",
+                            "Decrease Day",
+                            popup_open,
+                        ) {
+                            StepDelta::Up => self.step_day(1, today),
+                            StepDelta::Down => self.step_day(-1, today),
+                            StepDelta::None => {}
+                        }
+
+                        match segment_stepper(
+                            ui,
+                            month_id,
+                            &month_response,
+                            true,
+                            true,
+                            "Increase Month",
+                            "Decrease Month",
+                            popup_open,
+                        ) {
+                            StepDelta::Up => self.step_month(1, today),
+                            StepDelta::Down => self.step_month(-1, today),
+                            StepDelta::None => {}
+                        }
+
+                        let resolved_year = self.resolved_year(today);
+                        match segment_stepper(
+                            ui,
+                            year_id,
+                            &year_response,
+                            resolved_year < 9999,
+                            resolved_year > 1,
+                            "Increase Year",
+                            "Decrease Year",
+                            popup_open,
+                        ) {
+                            StepDelta::Up => self.step_year(1, today),
+                            StepDelta::Down => self.step_year(-1, today),
+                            StepDelta::None => {}
+                        }
 
                         if slash_pressed
                             && focused_before == Some(day_id)
@@ -383,6 +473,46 @@ fn focus_segment(ctx: &Context, id: Id, text: &str) {
         CCursor::new(text.chars().count()),
     )));
     state.store(ctx, id);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_stepper(
+    ui: &mut Ui,
+    id: Id,
+    response: &WidgetAtomResponse,
+    up_enabled: bool,
+    down_enabled: bool,
+    up_label: &str,
+    down_label: &str,
+    suppressed: bool,
+) -> StepDelta {
+    let anchor = Rect::from_min_max(
+        pos2(response.rect.left(), response.rect.top() - 4.0),
+        pos2(response.rect.right(), response.rect.bottom() + 4.0),
+    );
+    HoverStepper::new(
+        id,
+        anchor,
+        up_enabled,
+        down_enabled,
+        up_label,
+        down_label,
+        response.has_focus(),
+        suppressed,
+    )
+    .show(ui)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)
+        .and_then(|date| date.pred_opt())
+        .map(|date| date.day())
+        .unwrap_or(31)
 }
 
 fn is_valid_day(day: &str) -> bool {
@@ -845,5 +975,178 @@ mod tests {
         let year_id = ctx.memory(|m| m.focused()).unwrap();
         assert_ne!(year_id, month_id);
         assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 3, 24));
+    }
+
+    #[test]
+    fn date_input_hover_steppers_wrap_and_clamp_per_segment_and_hide_during_popup() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        super::super::configure(&ctx);
+        let today = NaiveDate::from_ymd_opt(2026, 1, 31).unwrap();
+        let mut input = DateInput::new(today);
+        let run = |input: &mut DateInput, events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add_space(32.0);
+                    input.show(ui, "date", today);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+
+        let output = run(&mut input, vec![]);
+        let day_rect = crate::test_support::named_node_rect(&output, "Day");
+        let month_rect = crate::test_support::named_node_rect(&output, "Month");
+        let year_rect = crate::test_support::named_node_rect(&output, "Year");
+        let cal_rect = crate::test_support::control_rect(&output, "Choose Date from Calendar");
+
+        let output = run(&mut input, vec![Event::PointerMoved(day_rect.center())]);
+        let inc_day = crate::test_support::control_rect(&output, "Increase Day");
+        assert!(crate::test_support::find_control_rect(&output, "Increase Month").is_none());
+
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(inc_day.center()),
+                Event::PointerButton {
+                    pos: inc_day.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: inc_day.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 1, 1));
+
+        input.set(NaiveDate::from_ymd_opt(2026, 1, 31).unwrap());
+        let output = run(&mut input, vec![Event::PointerMoved(month_rect.center())]);
+        let inc_month = crate::test_support::control_rect(&output, "Increase Month");
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(inc_month.center()),
+                Event::PointerButton {
+                    pos: inc_month.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: inc_month.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 2, 28));
+
+        input.set(NaiveDate::from_ymd_opt(2024, 2, 29).unwrap());
+        let output = run(&mut input, vec![Event::PointerMoved(year_rect.center())]);
+        let inc_year = crate::test_support::control_rect(&output, "Increase Year");
+        run(
+            &mut input,
+            vec![
+                Event::PointerMoved(inc_year.center()),
+                Event::PointerButton {
+                    pos: inc_year.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: inc_year.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2025, 2, 28));
+
+        run(&mut input, vec![Event::PointerMoved(cal_rect.center())]);
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: cal_rect.center(),
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        run(
+            &mut input,
+            vec![Event::PointerButton {
+                pos: cal_rect.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(Popup::is_any_open(&ctx));
+        let output = run(&mut input, vec![Event::PointerMoved(day_rect.center())]);
+        assert!(crate::test_support::find_control_rect(&output, "Increase Day").is_none());
+    }
+
+    #[test]
+    fn date_input_invalid_day_clamps_consistently_and_keyboard_arrows_ignore_modifiers() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let today = NaiveDate::from_ymd_opt(2026, 5, 10).unwrap();
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 2, 15).unwrap());
+        input.day = "31".into();
+        input.step_day(1, today);
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 2, 1));
+
+        let key_event = |key: Key, modifiers: Modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let run = |input: &mut DateInput, events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 400.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input.show(ui, "date_kb", today);
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::Tab, Modifiers::NONE)]);
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::ArrowUp, Modifiers::SHIFT)]);
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 2, 1));
+
+        run(&mut input, vec![key_event(Key::ArrowUp, Modifiers::NONE)]);
+        assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 2, 2));
     }
 }

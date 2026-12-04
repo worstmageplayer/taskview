@@ -2,11 +2,13 @@ use super::{RepeatUnit, motion, theme::*};
 use eframe::egui::*;
 use std::sync::Arc;
 mod date_input;
+mod hover_stepper;
 pub(super) mod icons;
 mod notification;
 mod task_card;
 mod time_input;
 pub(super) use date_input::DateInput;
+use hover_stepper::{HoverStepper, StepDelta};
 pub(super) use icons::{Icon, IconWeight};
 pub(super) use notification::{Notification, NotificationBanner, NotificationEvent};
 pub(super) use task_card::{
@@ -283,11 +285,21 @@ pub(super) fn priority_field(ui: &mut Ui, priority: &mut u32, overdue: bool) {
 }
 
 fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id) {
-    const STEPPER_WIDTH: f32 = 24.0;
-    const TOTAL_WIDTH: f32 = 100.0;
+    const FIELD_WIDTH: f32 = 76.0;
+    let prev_id_key = ui.make_persistent_id("priority_input_id");
+    let focused_before = ui
+        .ctx()
+        .data(|d| d.get_temp::<Id>(prev_id_key))
+        .is_some_and(|id| ui.ctx().memory(|m| m.focused() == Some(id)));
+    if focused_before {
+        match hover_stepper::consume_arrow_key(ui, *priority > 1, *priority < u32::MAX) {
+            StepDelta::Up => *priority = (*priority).saturating_sub(1).max(1),
+            StepDelta::Down => *priority = priority.saturating_add(1),
+            StepDelta::None => {}
+        }
+    }
     let (rest, hover, pressed) = task_card_colors(*priority, overdue, false);
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
         ui.visuals_mut().button_frame = false;
         ui.visuals_mut().text_edit_bg_color = Some(Color32::TRANSPARENT);
         ui.visuals_mut().selection.bg_fill = text_selection();
@@ -303,99 +315,19 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
             widget.weak_bg_fill = Color32::TRANSPARENT;
         }
         let background = ui.painter().add(Shape::Noop);
-        let group = ui.horizontal(|ui| {
-            let input = ui
-                .add_sized(
-                    [TOTAL_WIDTH - STEPPER_WIDTH, ACTION_HEIGHT],
-                    integer_input(DragValue::new(priority).range(1..=u32::MAX)),
-                )
-                .labelled_by(label_id);
-            let half_height = ACTION_HEIGHT * 0.5;
-            let (inc, dec) = ui
-                .vertical(|ui| {
-                    let inc = stepper_arrow(
-                        ui,
-                        vec2(STEPPER_WIDTH, half_height),
-                        true,
-                        *priority > 1,
-                        "Increase Priority",
-                        hover,
-                        pressed,
-                    );
-                    let dec = stepper_arrow(
-                        ui,
-                        vec2(STEPPER_WIDTH, half_height),
-                        false,
-                        *priority < u32::MAX,
-                        "Decrease Priority",
-                        hover,
-                        pressed,
-                    );
-                    (inc, dec)
-                })
-                .inner;
-            if inc.clicked() {
-                *priority = (*priority).saturating_sub(1).max(1);
-            }
-            if dec.clicked() {
-                *priority = priority.saturating_add(1);
-            }
-            (input, inc, dec)
-        });
-        let (input, inc, dec) = group.inner;
-        let rect = group.response.rect;
-        if input.has_focus() {
-            focus_corner_radius(
-                ui.ctx(),
-                input.id,
-                CornerRadius {
-                    nw: CONTROL_RADIUS,
-                    ne: 0,
-                    sw: CONTROL_RADIUS,
-                    se: 0,
-                },
-            );
-        } else if inc.has_focus() {
-            focus_corner_radius(
-                ui.ctx(),
-                inc.id,
-                CornerRadius {
-                    nw: 0,
-                    ne: CONTROL_RADIUS,
-                    sw: 0,
-                    se: 0,
-                },
-            );
-        } else if dec.has_focus() {
-            focus_corner_radius(
-                ui.ctx(),
-                dec.id,
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 0,
-                    se: CONTROL_RADIUS,
-                },
-            );
-        }
+        let input = ui
+            .add_sized(
+                [FIELD_WIDTH, ACTION_HEIGHT],
+                integer_input(DragValue::new(priority).range(1..=u32::MAX)),
+            )
+            .labelled_by(label_id);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(prev_id_key, input.id));
+        let rect = input.rect;
+        focus_radius(ui.ctx(), input.id, CONTROL_RADIUS);
         if ui.is_rect_visible(rect) {
             let fill = motion::background(ui, &input, rest, hover, pressed);
             ui.painter().set(background, fill.shape(rect, CONTROL_RADIUS));
-            let divider_x = rect.right() - STEPPER_WIDTH;
-            ui.painter().line_segment(
-                [
-                    pos2(divider_x, rect.top() + 1.0),
-                    pos2(divider_x, rect.bottom() - 1.0),
-                ],
-                Stroke::new(1.0, FIELD_STROKE),
-            );
-            ui.painter().line_segment(
-                [
-                    pos2(divider_x, rect.center().y),
-                    pos2(rect.right() - 1.0, rect.center().y),
-                ],
-                Stroke::new(1.0, FIELD_STROKE),
-            );
             ui.painter().rect_stroke(
                 rect,
                 CONTROL_RADIUS,
@@ -403,75 +335,41 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
                 StrokeKind::Inside,
             );
         }
-    });
-}
-
-fn stepper_arrow(
-    ui: &mut Ui,
-    size: Vec2,
-    up: bool,
-    enabled: bool,
-    description: &str,
-    hover: Color32,
-    pressed: Color32,
-) -> Response {
-    let background = ui.painter().add(Shape::Noop);
-    let (rect, response) = ui.allocate_exact_size(
-        size,
-        if enabled {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    let response = if enabled {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, description));
-    if ui.is_rect_visible(rect) {
-        if enabled {
-            let fill = motion::background(ui, &response, Color32::TRANSPARENT, hover, pressed);
-            let r = CONTROL_RADIUS;
-            let rounding = if up {
-                CornerRadius {
-                    nw: 0,
-                    ne: r,
-                    sw: 0,
-                    se: 0,
+        let delta = HoverStepper::new(
+            input.id,
+            rect,
+            *priority > 1,
+            *priority < u32::MAX,
+            "Increase Priority",
+            "Decrease Priority",
+            false,
+            false,
+        )
+        .with_colors(hover, pressed)
+        .show(ui);
+        match delta {
+            StepDelta::Up => {
+                *priority = (*priority).saturating_sub(1).max(1);
+                if input.has_focus() {
+                    ui.ctx().memory_mut(|m| m.surrender_focus(input.id));
                 }
-            } else {
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 0,
-                    se: r,
+            }
+            StepDelta::Down => {
+                *priority = priority.saturating_add(1);
+                if input.has_focus() {
+                    ui.ctx().memory_mut(|m| m.surrender_focus(input.id));
                 }
-            };
-            ui.painter().set(background, fill.shape(rect, rounding));
+            }
+            StepDelta::None => {}
         }
-        let center = rect.center();
-        icons::paint_scaled(
-            ui.painter(),
-            if up {
-                Icon::ChevronUp
-            } else {
-                Icon::ChevronDown
-            },
-            center,
-            0.85,
-            IconWeight::Regular,
-            if enabled { INK } else { MUTED },
-        );
-    }
-    response
+    });
 }
 
 pub(super) fn date_offset_field(ui: &mut Ui, days: &mut u32, repeat: bool) -> bool {
     ui.horizontal(|ui| {
         let label = ui.label(if repeat { "Starts In" } else { "Due In" });
-        let response = number_field(ui, days, 0..=365000).labelled_by(label.id);
+        let response = number_field(ui, days, 0..=365000, "Increase Days", "Decrease Days")
+            .labelled_by(label.id);
         ui.label(if *days == 1 { "Day" } else { "Days" });
         response.changed()
     })
@@ -479,7 +377,7 @@ pub(super) fn date_offset_field(ui: &mut Ui, days: &mut u32, repeat: bool) -> bo
 }
 
 pub(super) fn occurrence_count_field(ui: &mut Ui, count: &mut u32, after_weeks: Option<&mut bool>) {
-    let response = number_field(ui, count, 1..=u32::MAX);
+    let response = number_field(ui, count, 1..=u32::MAX, "Increase Count", "Decrease Count");
     match after_weeks {
         Some(weeks) => {
             let text = if *weeks {
@@ -755,20 +653,65 @@ pub(super) fn repeat_row_label(ui: &mut Ui, label: &str) -> Response {
 pub(super) fn repeat_frequency(ui: &mut Ui, interval: &mut u32, unit: &mut RepeatUnit) {
     ui.horizontal(|ui| {
         let label = repeat_row_label(ui, "Every");
-        number_field(ui, interval, 1..=u32::MAX).labelled_by(label.id);
+        number_field(
+            ui,
+            interval,
+            1..=u32::MAX,
+            "Increase Interval",
+            "Decrease Interval",
+        )
+        .labelled_by(label.id);
         choice_menu(ui, "unit", unit, RepeatUnit::OPTIONS, 128.0);
     });
 }
 
-fn number_field(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>) -> Response {
+fn number_field(
+    ui: &mut Ui,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    up_label: &str,
+    down_label: &str,
+) -> Response {
+    let min = *range.start();
+    let max = *range.end();
+    let prev_id_key = ui.make_persistent_id(("number_input_id", up_label));
+    let focused_before = ui
+        .ctx()
+        .data(|d| d.get_temp::<Id>(prev_id_key))
+        .is_some_and(|id| ui.ctx().memory(|m| m.focused() == Some(id)));
+    let mut key_changed = false;
+    if focused_before {
+        match hover_stepper::consume_arrow_key(ui, *value < max, *value > min) {
+            StepDelta::Up => {
+                let next = value.saturating_add(1).min(max);
+                if next != *value {
+                    *value = next;
+                    key_changed = true;
+                }
+            }
+            StepDelta::Down => {
+                let next = value.saturating_sub(1).max(min);
+                if next != *value {
+                    *value = next;
+                    key_changed = true;
+                }
+            }
+            StepDelta::None => {}
+        }
+    }
     ui.scope(|ui| {
         ui.visuals_mut().button_frame = false;
-        let response = surface(ui, PAPER, |ui| {
+        let mut response = surface(ui, PAPER, |ui| {
             ui.add_sized(
                 [76.0, ACTION_HEIGHT],
                 integer_input(DragValue::new(value).range(range)),
             )
         });
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(prev_id_key, response.id));
+        if key_changed {
+            response.mark_changed();
+        }
         if ui.is_rect_visible(response.rect) && !response.has_focus() {
             ui.painter().rect_stroke(
                 response.rect,
@@ -776,6 +719,40 @@ fn number_field(ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u3
                 Stroke::new(1.0, FIELD_STROKE),
                 StrokeKind::Inside,
             );
+        }
+        let delta = HoverStepper::new(
+            response.id,
+            response.rect,
+            *value < max,
+            *value > min,
+            up_label,
+            down_label,
+            false,
+            false,
+        )
+        .show(ui);
+        match delta {
+            StepDelta::Up => {
+                let next = value.saturating_add(1).min(max);
+                if next != *value {
+                    *value = next;
+                    response.mark_changed();
+                }
+                if response.has_focus() {
+                    ui.ctx().memory_mut(|m| m.surrender_focus(response.id));
+                }
+            }
+            StepDelta::Down => {
+                let next = value.saturating_sub(1).max(min);
+                if next != *value {
+                    *value = next;
+                    response.mark_changed();
+                }
+                if response.has_focus() {
+                    ui.ctx().memory_mut(|m| m.surrender_focus(response.id));
+                }
+            }
+            StepDelta::None => {}
         }
         response
     })
@@ -1695,7 +1672,7 @@ mod tests {
     }
 
     #[test]
-    fn priority_stepper_preserves_outer_border_and_uses_partial_focus_radius() {
+    fn priority_stepper_preserves_outer_border_and_uses_full_focus_radius() {
         let ctx = Context::default();
         configure(&ctx);
         let mut priority = 5;
@@ -1723,53 +1700,210 @@ mod tests {
         };
 
         render(vec![]);
-
-        let expected_radii = [
-            CornerRadius {
-                nw: CONTROL_RADIUS,
-                ne: 0,
-                sw: CONTROL_RADIUS,
-                se: 0,
-            },
-            CornerRadius {
-                nw: 0,
-                ne: CONTROL_RADIUS,
-                sw: 0,
-                se: 0,
-            },
-            CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: 0,
-                se: CONTROL_RADIUS,
-            },
-        ];
-
-        for expected in expected_radii {
-            render(vec![tab()]);
-            let shapes = render(vec![]);
-            let has_outer_border = shapes.iter().any(|clipped| match &clipped.shape {
-                Shape::Rect(rect) => {
-                    rect.stroke == Stroke::new(1.0, FIELD_STROKE)
-                        && rect.corner_radius == CornerRadius::same(CONTROL_RADIUS)
+        render(vec![tab()]);
+        let shapes = render(vec![]);
+        let has_outer_border = shapes.iter().any(|clipped| match &clipped.shape {
+            Shape::Rect(rect) => {
+                rect.stroke == Stroke::new(1.0, FIELD_STROKE)
+                    && rect.corner_radius == CornerRadius::same(CONTROL_RADIUS)
+            }
+            _ => false,
+        });
+        assert!(
+            has_outer_border,
+            "outer priority border should remain visible when focused"
+        );
+        let focus_ring = shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if rect.stroke.color == FOCUS && rect.stroke.width > 0.0 => {
+                    Some(rect.corner_radius)
                 }
-                _ => false,
-            });
-            assert!(
-                has_outer_border,
-                "outer stepper border should remain visible when a sub-control is focused"
+                _ => None,
+            })
+            .expect("focused priority field should paint a focus ring");
+        assert_eq!(focus_ring, CornerRadius::same(CONTROL_RADIUS));
+    }
+
+    #[test]
+    fn number_field_hover_stepper_steps_within_bounds_and_reports_change() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        configure(&ctx);
+        let mut days = 0u32;
+        let run = |days: &mut u32, events: Vec<Event>| {
+            let mut changed = false;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.add_space(32.0);
+                    changed = date_offset_field(ui, days, false);
+                },
             );
-            let focus_ring = shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    Shape::Rect(rect) if rect.stroke.color == FOCUS && rect.stroke.width > 0.0 => {
-                        Some(rect.corner_radius)
-                    }
-                    _ => None,
-                })
-                .expect("focused stepper sub-control should paint a focus ring");
-            assert_eq!(focus_ring, expected);
-        }
+            output.textures_delta.clear();
+            (output, changed)
+        };
+
+        let (output, _) = run(&mut days, vec![]);
+        assert!(crate::test_support::find_control_rect(&output, "Increase Days").is_none());
+
+        let field_pos = crate::test_support::label_center(&output, "0");
+        let (output, _) = run(&mut days, vec![Event::PointerMoved(field_pos)]);
+        let inc_rect = crate::test_support::control_rect(&output, "Increase Days");
+        let dec_rect = crate::test_support::control_rect(&output, "Decrease Days");
+        assert!(inc_rect.bottom() <= field_pos.y);
+        assert!(dec_rect.top() >= field_pos.y);
+
+        run(
+            &mut days,
+            vec![
+                Event::PointerMoved(dec_rect.center()),
+                Event::PointerButton {
+                    pos: dec_rect.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut days,
+            vec![Event::PointerButton {
+                pos: dec_rect.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(days, 0);
+
+        let (_, changed) = run(
+            &mut days,
+            vec![
+                Event::PointerMoved(inc_rect.center()),
+                Event::PointerButton {
+                    pos: inc_rect.center(),
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(days, 1);
+        assert!(changed);
+        run(
+            &mut days,
+            vec![Event::PointerButton {
+                pos: inc_rect.center(),
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert_eq!(days, 1);
+    }
+
+    #[test]
+    fn priority_and_number_fields_step_with_unmodified_arrow_keys_and_keep_arrows_out_of_tab_order() {
+        let ctx = Context::default();
+        ctx.enable_accesskit();
+        configure(&ctx);
+        let mut priority = 5u32;
+        let mut days = 0u32;
+        let key_event = |key: Key, modifiers: Modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let run = |priority: &mut u32, days: &mut u32, events: Vec<Event>| {
+            let mut days_changed = false;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    priority_field(ui, priority, false);
+                    days_changed = date_offset_field(ui, days, false);
+                },
+            );
+            output.textures_delta.clear();
+            (output, days_changed)
+        };
+
+        let (output, _) = run(&mut priority, &mut days, vec![]);
+        let priority_pos = crate::test_support::label_center(&output, "5");
+        run(
+            &mut priority,
+            &mut days,
+            vec![Event::PointerMoved(priority_pos)],
+        );
+        run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::Tab, Modifiers::NONE)],
+        );
+        let priority_id = ctx.memory(|m| m.focused()).unwrap();
+
+        run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::ArrowUp, Modifiers::SHIFT)],
+        );
+        assert_eq!(priority, 5);
+
+        run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::ArrowUp, Modifiers::NONE)],
+        );
+        assert_eq!(priority, 4);
+
+        run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::ArrowDown, Modifiers::NONE)],
+        );
+        assert_eq!(priority, 5);
+
+        run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::Tab, Modifiers::NONE)],
+        );
+        let days_id = ctx.memory(|m| m.focused()).unwrap();
+        assert_ne!(days_id, priority_id);
+
+        let (_, changed) = run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::ArrowUp, Modifiers::SHIFT)],
+        );
+        assert_eq!(days, 0);
+        assert!(!changed);
+
+        let (_, changed) = run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::ArrowUp, Modifiers::NONE)],
+        );
+        assert_eq!(days, 1);
+        assert!(changed);
+
+        let (_, changed) = run(
+            &mut priority,
+            &mut days,
+            vec![key_event(Key::ArrowDown, Modifiers::NONE)],
+        );
+        assert_eq!(days, 0);
+        assert!(changed);
     }
 
     #[test]
