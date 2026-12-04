@@ -80,8 +80,10 @@ fn finance_screen_renders_chart_metrics_categories_and_undated() {
         "Money In",
         "Money Out",
         "Window Net",
-        "Monthly Cashflow",
-        "Weekly Cashflow",
+        "Cashflow",
+        "Monthly",
+        "Weekly",
+        "Show forecast",
         "Ledger",
         "Undated",
     ] {
@@ -206,10 +208,18 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
         .app
         .finance_state
         .select_timeframe(crate::finance::FinanceTimeframe::M3, today);
+    harness.app.finance_state.cashflow_period = crate::ui::finance::CashflowPeriod::Weekly;
+    let default_out = harness.frame(vec![], Modifiers::NONE);
+    let default_texts = collect_texts(&default_out);
+    assert!(default_texts.iter().any(|t| t == "Cashflow"));
+    assert!(!default_texts.iter().any(|t| t.contains("· Est.")));
+    assert!(!default_texts.iter().any(|t| t == "Show All 10 Weeks"));
+
+    harness.app.finance_state.show_forecast = true;
     let out = harness.frame(vec![], Modifiers::NONE);
     let texts = collect_texts(&out);
-
-    assert!(texts.iter().any(|t| t == "Weekly Cashflow"));
+    assert!(texts.iter().any(|t| t == "Hide forecast"));
+    assert!(texts.iter().any(|t| t.contains("· Est.")));
     assert!(texts.iter().any(|t| t == "Show All 10 Weeks"));
     assert!(!texts.iter().any(|t| t == "2 Nov – 8 Nov '26"));
 
@@ -248,8 +258,9 @@ fn finance_cashflow_rows_expand_to_show_per_category_breakdown() {
     let mut harness = AppHarness::sample(store, today).with_size(1400.0, 1400.0);
     harness.app.switch_to_screen(Screen::Finance, 0.0);
     let collapsed = collect_texts(&harness.frame(vec![], Modifiers::NONE));
-    assert!(collapsed.iter().any(|t| t == "▸"));
-    assert!(!collapsed.iter().any(|t| t == "▾"));
+    assert!(!collapsed.iter().any(|t| t == "▸" || t == "▾"));
+    assert!(!collapsed.iter().any(|t| t == "Savings Rate"));
+    assert!(!collapsed.iter().any(|t| t == "No income"));
 
     harness
         .app
@@ -262,7 +273,19 @@ fn finance_cashflow_rows_expand_to_show_per_category_breakdown() {
         .expanded_months
         .insert(crate::model::month(date("2026-12-01")));
     let expanded = collect_texts(&harness.frame(vec![], Modifiers::NONE));
-    assert!(expanded.iter().any(|t| t == "▾"));
-    assert!(expanded.iter().filter(|t| t.as_str() == "Housing").count() >= 2);
-    assert!(expanded.iter().filter(|t| t.as_str() == "Groceries").count() >= 2);
+    assert_eq!(expanded.iter().filter(|t| t.as_str() == "No income").count(), 1);
+    assert!(expanded.iter().any(|t| t == "Housing"));
+    assert!(expanded.iter().any(|t| t == "Groceries"));
+
+    harness.app.finance_state.cashflow_period = crate::ui::finance::CashflowPeriod::Weekly;
+    let weekly_expanded = collect_texts(&harness.frame(vec![], Modifiers::NONE));
+    assert_eq!(
+        weekly_expanded
+            .iter()
+            .filter(|t| t.as_str() == "No income")
+            .count(),
+        1
+    );
+    assert!(weekly_expanded.iter().any(|t| t == "Housing"));
+    assert!(weekly_expanded.iter().any(|t| t == "Groceries"));
 }

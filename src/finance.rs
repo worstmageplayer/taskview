@@ -158,14 +158,20 @@ pub struct BalancePoint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CashflowCategory {
-    pub label: String,
-    pub in_cents: u64,
-    pub out_cents: u64,
-    pub net_cents: i64,
+pub struct CashflowItem {
+    pub date: Date,
+    pub title: String,
+    pub amount_cents: u64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CashflowCategory {
+    pub label: String,
+    pub amount_cents: u64,
+    pub items: Vec<CashflowItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonthlyCashflow {
     pub month_start: Date,
     pub label: String,
@@ -173,11 +179,11 @@ pub struct MonthlyCashflow {
     pub in_cents: u64,
     pub out_cents: u64,
     pub net_cents: i64,
-    pub savings_rate_pct: Option<f32>,
-    pub categories: Vec<CashflowCategory>,
+    pub income_categories: Vec<CashflowCategory>,
+    pub expense_categories: Vec<CashflowCategory>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WeeklyCashflow {
     pub week_start: Date,
     pub week_end: Date,
@@ -186,8 +192,8 @@ pub struct WeeklyCashflow {
     pub in_cents: u64,
     pub out_cents: u64,
     pub net_cents: i64,
-    pub savings_rate_pct: Option<f32>,
-    pub categories: Vec<CashflowCategory>,
+    pub income_categories: Vec<CashflowCategory>,
+    pub expense_categories: Vec<CashflowCategory>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -405,25 +411,47 @@ fn net_i64(in_cents: u64, out_cents: u64) -> i64 {
     i.saturating_sub(o)
 }
 
+struct PeriodCategoryAcc {
+    label: String,
+    in_cents: u64,
+    out_cents: u64,
+    in_items: Vec<CashflowItem>,
+    out_items: Vec<CashflowItem>,
+}
+
+type PeriodCategoryMap = BTreeMap<Option<String>, PeriodCategoryAcc>;
+
 fn build_period_categories(
-    map: BTreeMap<Option<String>, (String, u64, u64)>,
-) -> Vec<CashflowCategory> {
-    let mut cats: Vec<CashflowCategory> = map
-        .into_values()
-        .map(|(label, in_cents, out_cents)| CashflowCategory {
-            label,
-            in_cents,
-            out_cents,
-            net_cents: net_i64(in_cents, out_cents),
-        })
-        .collect();
-    cats.sort_by(|a, b| {
-        b.out_cents
-            .cmp(&a.out_cents)
-            .then_with(|| b.in_cents.cmp(&a.in_cents))
-            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
-    });
-    cats
+    map: PeriodCategoryMap,
+) -> (Vec<CashflowCategory>, Vec<CashflowCategory>) {
+    let mut income = Vec::new();
+    let mut expenses = Vec::new();
+    for acc in map.into_values() {
+        if acc.in_cents > 0 {
+            income.push(CashflowCategory {
+                label: acc.label.clone(),
+                amount_cents: acc.in_cents,
+                items: acc.in_items,
+            });
+        }
+        if acc.out_cents > 0 {
+            expenses.push(CashflowCategory {
+                label: acc.label,
+                amount_cents: acc.out_cents,
+                items: acc.out_items,
+            });
+        }
+    }
+    let sort_cats = |cats: &mut Vec<CashflowCategory>| {
+        cats.sort_by(|a, b| {
+            b.amount_cents
+                .cmp(&a.amount_cents)
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+        });
+    };
+    sort_cats(&mut income);
+    sort_cats(&mut expenses);
+    (income, expenses)
 }
 
 fn earliest_priced_date(store: &Store) -> Option<Date> {
@@ -533,8 +561,7 @@ pub fn build_report(
     let mut window_out_cents = 0u64;
     let mut cat_map: BTreeMap<Option<String>, (String, u64, u64, usize)> = BTreeMap::new();
     let mut month_totals: BTreeMap<Date, (u64, u64)> = BTreeMap::new();
-    let mut month_cats: BTreeMap<Date, BTreeMap<Option<String>, (String, u64, u64)>> =
-        BTreeMap::new();
+    let mut month_cats: BTreeMap<Date, PeriodCategoryMap> = BTreeMap::new();
     let mut m_cursor = month(start);
     let m_end = month(end);
     while m_cursor <= m_end {
@@ -546,8 +573,7 @@ pub fn build_report(
     }
 
     let mut week_totals: BTreeMap<Date, (u64, u64)> = BTreeMap::new();
-    let mut week_cats: BTreeMap<Date, BTreeMap<Option<String>, (String, u64, u64)>> =
-        BTreeMap::new();
+    let mut week_cats: BTreeMap<Date, PeriodCategoryMap> = BTreeMap::new();
     let mut w_cursor = week_start(start);
     let w_end = week_start(end);
     while w_cursor <= w_end {
@@ -599,24 +625,53 @@ pub fn build_report(
         }
         entry.3 = entry.3.saturating_add(1);
 
+        let cf_item = CashflowItem {
+            date: item.date,
+            title: item.title.clone(),
+            amount_cents: item.finance.cents,
+        };
         let m_cat = month_cats
             .entry(month(item.date))
             .or_default()
             .entry(key.clone())
-            .or_insert((display.clone(), 0, 0));
+            .or_insert_with(|| PeriodCategoryAcc {
+                label: display.clone(),
+                in_cents: 0,
+                out_cents: 0,
+                in_items: Vec::new(),
+                out_items: Vec::new(),
+            });
         match item.finance.kind {
-            FlowKind::Income => m_cat.1 = m_cat.1.saturating_add(item.finance.cents),
-            FlowKind::Expense => m_cat.2 = m_cat.2.saturating_add(item.finance.cents),
+            FlowKind::Income => {
+                m_cat.in_cents = m_cat.in_cents.saturating_add(item.finance.cents);
+                m_cat.in_items.push(cf_item.clone());
+            }
+            FlowKind::Expense => {
+                m_cat.out_cents = m_cat.out_cents.saturating_add(item.finance.cents);
+                m_cat.out_items.push(cf_item.clone());
+            }
         }
 
         let w_cat = week_cats
             .entry(week_start(item.date))
             .or_default()
             .entry(key)
-            .or_insert((display, 0, 0));
+            .or_insert_with(|| PeriodCategoryAcc {
+                label: display,
+                in_cents: 0,
+                out_cents: 0,
+                in_items: Vec::new(),
+                out_items: Vec::new(),
+            });
         match item.finance.kind {
-            FlowKind::Income => w_cat.1 = w_cat.1.saturating_add(item.finance.cents),
-            FlowKind::Expense => w_cat.2 = w_cat.2.saturating_add(item.finance.cents),
+            FlowKind::Income => {
+                w_cat.in_cents = w_cat.in_cents.saturating_add(item.finance.cents);
+                w_cat.in_items.push(cf_item);
+            }
+            FlowKind::Expense => {
+                w_cat.out_cents = w_cat.out_cents.saturating_add(item.finance.cents);
+                w_cat.out_items.push(cf_item);
+            }
         }
 
         if filter.matches(item.finance.category.as_deref()) {
@@ -655,11 +710,10 @@ pub fn build_report(
         .into_iter()
         .map(|(month_start, (in_cents, out_cents))| {
             let net_cents = net_i64(in_cents, out_cents);
-            let savings_rate_pct = if in_cents > 0 {
-                Some(((net_cents as f64 / in_cents as f64) * 100.0) as f32)
-            } else {
-                None
-            };
+            let (income_categories, expense_categories) = month_cats
+                .remove(&month_start)
+                .map(build_period_categories)
+                .unwrap_or_default();
             MonthlyCashflow {
                 month_start,
                 label: month_start.format("%b %Y").to_string(),
@@ -667,11 +721,8 @@ pub fn build_report(
                 in_cents,
                 out_cents,
                 net_cents,
-                savings_rate_pct,
-                categories: month_cats
-                    .remove(&month_start)
-                    .map(build_period_categories)
-                    .unwrap_or_default(),
+                income_categories,
+                expense_categories,
             }
         })
         .collect();
@@ -684,6 +735,7 @@ pub fn build_report(
             .rposition(|m| m.in_cents > 0 || m.out_cents > 0),
     ) {
         months = months.drain(first..=last).collect();
+        months.reverse();
     } else {
         months.clear();
     }
@@ -695,11 +747,6 @@ pub fn build_report(
         .map(|(ws, (in_cents, out_cents))| {
             let we = shift_days(ws, 6);
             let net_cents = net_i64(in_cents, out_cents);
-            let savings_rate_pct = if in_cents > 0 {
-                Some(((net_cents as f64 / in_cents as f64) * 100.0) as f32)
-            } else {
-                None
-            };
             let label = if ws.year() != we.year() {
                 format!("{} – {}", ws.format("%-d %b '%y"), we.format("%-d %b '%y"))
             } else if spans_years {
@@ -707,6 +754,10 @@ pub fn build_report(
             } else {
                 format!("{} – {}", ws.format("%-d %b"), we.format("%-d %b"))
             };
+            let (income_categories, expense_categories) = week_cats
+                .remove(&ws)
+                .map(build_period_categories)
+                .unwrap_or_default();
             WeeklyCashflow {
                 week_start: ws,
                 week_end: we,
@@ -715,11 +766,8 @@ pub fn build_report(
                 in_cents,
                 out_cents,
                 net_cents,
-                savings_rate_pct,
-                categories: week_cats
-                    .remove(&ws)
-                    .map(build_period_categories)
-                    .unwrap_or_default(),
+                income_categories,
+                expense_categories,
             }
         })
         .collect();

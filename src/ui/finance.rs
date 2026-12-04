@@ -1,6 +1,6 @@
 use super::*;
 use crate::finance::{
-    BalancePoint, CashflowCategory, CategoryFilter, FinanceReport, FinanceTimeframe,
+    BalancePoint, CashflowCategory, CashflowItem, CategoryFilter, FinanceReport, FinanceTimeframe,
     FinanceViewport, LedgerRow, LedgerStatus, PricedSource, build_report,
 };
 use std::collections::BTreeSet;
@@ -23,6 +23,12 @@ pub(super) enum PendingProjected {
     Transaction { series: Id, index: u32 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CashflowPeriod {
+    Monthly,
+    Weekly,
+}
+
 pub(super) struct FinanceState {
     pub(super) timeframe: FinanceTimeframe,
     pub(super) viewport: Option<FinanceViewport>,
@@ -30,6 +36,8 @@ pub(super) struct FinanceState {
     pub(super) pending_projected: Option<PendingProjected>,
     pub(super) pan_remainder_days: f32,
     pub(super) hovered_date: Option<Date>,
+    pub(super) cashflow_period: CashflowPeriod,
+    pub(super) show_forecast: bool,
     pub(super) weekly_expanded: bool,
     pub(super) expanded_months: BTreeSet<Date>,
     pub(super) expanded_weeks: BTreeSet<Date>,
@@ -44,6 +52,8 @@ impl Default for FinanceState {
             pending_projected: None,
             pan_remainder_days: 0.0,
             hovered_date: None,
+            cashflow_period: CashflowPeriod::Monthly,
+            show_forecast: false,
             weekly_expanded: false,
             expanded_months: BTreeSet::new(),
             expanded_weeks: BTreeSet::new(),
@@ -123,9 +133,7 @@ impl FinanceState {
                                 ui.add_space(14.0);
                                 self.render_balance_chart_panel(ui, report, today);
                                 ui.add_space(16.0);
-                                self.render_monthly_pnl(ui, report);
-                                ui.add_space(16.0);
-                                self.render_weekly_pnl(ui, report);
+                                self.render_cashflow_section(ui, report);
                                 ui.add_space(18.0);
                                 self.render_ledger_section(ui, report, out_actions);
                             });
@@ -467,60 +475,108 @@ impl FinanceState {
         }
     }
 
-    fn render_monthly_pnl(&mut self, ui: &mut Ui, report: &FinanceReport) {
-        let rows: Vec<CashflowRow<'_>> = report
-            .months
-            .iter()
-            .map(|m| CashflowRow {
-                key: m.month_start,
-                label: &m.label,
-                is_future: m.is_future,
-                in_cents: m.in_cents,
-                out_cents: m.out_cents,
-                net_cents: m.net_cents,
-                savings_rate_pct: m.savings_rate_pct,
-                categories: &m.categories,
-            })
-            .collect();
-        render_cashflow_table(
-            ui,
-            "Monthly Cashflow",
-            "Month",
-            &rows,
-            &mut self.expanded_months,
-            None,
-        );
-    }
+    fn render_cashflow_section(&mut self, ui: &mut Ui, report: &FinanceReport) {
+        ui.horizontal(|ui| {
+            ui.label(strong_text("Cashflow", 15.0).color(INK));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let font = FontId::proportional(13.0);
+                let pad_x = ui.spacing().button_padding.x * 2.0 + 4.0;
+                let max_text_w = ui.fonts_mut(|f| {
+                    let show_w = f.layout_no_wrap("Show forecast".to_owned(), font.clone(), INK).size().x;
+                    let hide_w = f.layout_no_wrap("Hide forecast".to_owned(), font, INK).size().x;
+                    show_w.max(hide_w)
+                });
+                let label = if self.show_forecast {
+                    "Hide forecast"
+                } else {
+                    "Show forecast"
+                };
+                if components::selectable_with_min_width(
+                    ui,
+                    self.show_forecast,
+                    label,
+                    max_text_w + pad_x,
+                )
+                .clicked()
+                {
+                    self.show_forecast = !self.show_forecast;
+                }
+            });
+        });
 
-    fn render_weekly_pnl(&mut self, ui: &mut Ui, report: &FinanceReport) {
-        let total = report.weeks.len();
-        let visible = if self.weekly_expanded || total <= WEEKLY_COLLAPSED_LIMIT {
-            total
-        } else {
-            WEEKLY_COLLAPSED_LIMIT
-        };
-        let rows: Vec<CashflowRow<'_>> = report.weeks[..visible]
-            .iter()
-            .map(|w| CashflowRow {
-                key: w.week_start,
-                label: &w.label,
-                is_future: w.is_future,
-                in_cents: w.in_cents,
-                out_cents: w.out_cents,
-                net_cents: w.net_cents,
-                savings_rate_pct: w.savings_rate_pct,
-                categories: &w.categories,
-            })
-            .collect();
-        let toggle = (total > WEEKLY_COLLAPSED_LIMIT).then_some((total, &mut self.weekly_expanded));
-        render_cashflow_table(
-            ui,
-            "Weekly Cashflow",
-            "Week",
-            &rows,
-            &mut self.expanded_weeks,
-            toggle,
-        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            if components::selectable(
+                ui,
+                self.cashflow_period == CashflowPeriod::Monthly,
+                "Monthly",
+            )
+            .clicked()
+            {
+                self.cashflow_period = CashflowPeriod::Monthly;
+            }
+            if components::selectable(
+                ui,
+                self.cashflow_period == CashflowPeriod::Weekly,
+                "Weekly",
+            )
+            .clicked()
+            {
+                self.cashflow_period = CashflowPeriod::Weekly;
+            }
+        });
+        ui.add_space(10.0);
+
+        match self.cashflow_period {
+            CashflowPeriod::Monthly => {
+                let rows: Vec<CashflowRow<'_>> = report
+                    .months
+                    .iter()
+                    .filter(|m| self.show_forecast || !m.is_future)
+                    .map(|m| CashflowRow {
+                        key: m.month_start,
+                        label: &m.label,
+                        is_future: m.is_future,
+                        in_cents: m.in_cents,
+                        out_cents: m.out_cents,
+                        net_cents: m.net_cents,
+                        income_categories: &m.income_categories,
+                        expense_categories: &m.expense_categories,
+                    })
+                    .collect();
+                render_cashflow_table(ui, "Month", &rows, &mut self.expanded_months, None);
+            }
+            CashflowPeriod::Weekly => {
+                let filtered: Vec<_> = report
+                    .weeks
+                    .iter()
+                    .filter(|w| self.show_forecast || !w.is_future)
+                    .collect();
+                let total = filtered.len();
+                let visible = if self.weekly_expanded || total <= WEEKLY_COLLAPSED_LIMIT {
+                    total
+                } else {
+                    WEEKLY_COLLAPSED_LIMIT
+                };
+                let rows: Vec<CashflowRow<'_>> = filtered[..visible]
+                    .iter()
+                    .map(|w| CashflowRow {
+                        key: w.week_start,
+                        label: &w.label,
+                        is_future: w.is_future,
+                        in_cents: w.in_cents,
+                        out_cents: w.out_cents,
+                        net_cents: w.net_cents,
+                        income_categories: &w.income_categories,
+                        expense_categories: &w.expense_categories,
+                    })
+                    .collect();
+                let toggle =
+                    (total > WEEKLY_COLLAPSED_LIMIT).then_some((total, &mut self.weekly_expanded));
+                render_cashflow_table(ui, "Week", &rows, &mut self.expanded_weeks, toggle);
+            }
+        }
     }
 
     fn render_ledger_section(
@@ -834,20 +890,17 @@ struct CashflowRow<'a> {
     in_cents: u64,
     out_cents: u64,
     net_cents: i64,
-    savings_rate_pct: Option<f32>,
-    categories: &'a [CashflowCategory],
+    income_categories: &'a [CashflowCategory],
+    expense_categories: &'a [CashflowCategory],
 }
 
 fn render_cashflow_table(
     ui: &mut Ui,
-    heading: &str,
     period_header: &str,
     rows: &[CashflowRow<'_>],
     expanded_periods: &mut BTreeSet<Date>,
     collapse_toggle: Option<(usize, &mut bool)>,
 ) {
-    ui.label(strong_text(heading, 15.0).color(INK));
-    ui.add_space(8.0);
     if rows.is_empty() {
         Frame::new()
             .fill(BASE)
@@ -878,7 +931,7 @@ fn render_cashflow_table(
             let painter = ui.painter();
             let cy = h_rect.center().y;
             painter.text(
-                pos2(h_rect.left() + cols.month_x + 14.0, cy),
+                pos2(h_rect.left() + cols.month_x + 16.0, cy),
                 Align2::LEFT_CENTER,
                 period_header,
                 strong_font(11.5),
@@ -905,13 +958,6 @@ fn render_cashflow_table(
                 strong_font(11.5),
                 MUTED,
             );
-            painter.text(
-                pos2(h_rect.left() + cols.rate_right, cy),
-                Align2::RIGHT_CENTER,
-                "Savings Rate",
-                strong_font(11.5),
-                MUTED,
-            );
 
             let sep = ui.allocate_space(vec2(width, 1.0)).1;
             ui.painter().line_segment(
@@ -921,8 +967,14 @@ fn render_cashflow_table(
             ui.add_space(2.0);
 
             for m in rows {
-                let expandable = !m.categories.is_empty();
+                let expandable =
+                    !m.income_categories.is_empty() || !m.expense_categories.is_empty();
                 let is_expanded = expandable && expanded_periods.contains(&m.key);
+                let breakdown_h = if is_expanded {
+                    breakdown_height(m.income_categories, m.expense_categories)
+                } else {
+                    0.0
+                };
                 let sense = if expandable {
                     Sense::click()
                 } else {
@@ -954,7 +1006,8 @@ fn render_cashflow_table(
                         Color32::TRANSPARENT
                     };
                     if fill != Color32::TRANSPARENT {
-                        let mut bg = Shape::rect_filled(r_rect, CornerRadius::same(CARD_RADIUS), fill);
+                        let mut bg =
+                            Shape::rect_filled(r_rect, CornerRadius::same(CARD_RADIUS), fill);
                         continuous_corners(&mut bg);
                         ui.painter().add(bg);
                     }
@@ -973,17 +1026,22 @@ fn render_cashflow_table(
                 let p = ui.painter();
                 let y = r_rect.center().y;
                 if expandable {
-                    p.text(
-                        pos2(r_rect.left() + cols.month_x, y),
-                        Align2::LEFT_CENTER,
-                        if is_expanded { "▾" } else { "▸" },
-                        FontId::proportional(11.5),
+                    components::icons::paint_scaled(
+                        p,
+                        if is_expanded {
+                            components::Icon::ChevronDown
+                        } else {
+                            components::Icon::ChevronRight
+                        },
+                        pos2(r_rect.left() + cols.month_x + 5.0, y),
+                        0.78,
+                        components::IconWeight::Regular,
                         MUTED,
                     );
                 }
                 let period_color = if m.is_future { MUTED } else { INK };
                 p.text(
-                    pos2(r_rect.left() + cols.month_x + 14.0, y),
+                    pos2(r_rect.left() + cols.month_x + 16.0, y),
                     Align2::LEFT_CENTER,
                     period_text,
                     FontId::proportional(13.0),
@@ -1021,68 +1079,18 @@ fn render_cashflow_table(
                     strong_font(13.0),
                     net_color,
                 );
-                let (rate_str, rate_color) = match m.savings_rate_pct {
-                    Some(pct) => (
-                        format!("{:.0}%", pct),
-                        if pct >= 0.0 { FINANCE_POSITIVE } else { RED },
-                    ),
-                    None => ("—".to_owned(), MUTED),
-                };
-                p.text(
-                    pos2(r_rect.left() + cols.rate_right, y),
-                    Align2::RIGHT_CENTER,
-                    rate_str,
-                    FontId::proportional(12.5),
-                    rate_color,
-                );
 
                 if is_expanded {
-                    for cat in m.categories {
-                        let (c_rect, _) =
-                            ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-                        let cp = ui.painter();
-                        let cy = c_rect.center().y;
-                        cp.text(
-                            pos2(c_rect.left() + cols.month_x + 22.0, cy),
-                            Align2::LEFT_CENTER,
-                            &cat.label,
-                            FontId::proportional(12.0),
-                            MUTED,
-                        );
-                        cp.text(
-                            pos2(c_rect.left() + cols.in_right, cy),
-                            Align2::RIGHT_CENTER,
-                            format_cents(cat.in_cents),
-                            FontId::proportional(12.0),
-                            if cat.in_cents > 0 {
-                                FINANCE_POSITIVE
-                            } else {
-                                MUTED
-                            },
-                        );
-                        cp.text(
-                            pos2(c_rect.left() + cols.out_right, cy),
-                            Align2::RIGHT_CENTER,
-                            format_cents(cat.out_cents),
-                            FontId::proportional(12.0),
-                            if cat.out_cents > 0 { RED } else { MUTED },
-                        );
-                        let cat_net_color = if cat.net_cents > 0 {
-                            FINANCE_POSITIVE
-                        } else if cat.net_cents < 0 {
-                            RED
-                        } else {
-                            MUTED
-                        };
-                        cp.text(
-                            pos2(c_rect.left() + cols.net_right, cy),
-                            Align2::RIGHT_CENTER,
-                            format_signed_cents(cat.net_cents),
-                            FontId::proportional(12.0),
-                            cat_net_color,
-                        );
-                    }
-                    ui.add_space(4.0);
+                    render_cashflow_breakdown(
+                        ui,
+                        width,
+                        m.key,
+                        cols.month_x + 16.0,
+                        breakdown_h,
+                        m.income_categories,
+                        m.expense_categories,
+                    );
+                    ui.add_space(2.0);
                 }
             }
 
@@ -1100,21 +1108,214 @@ fn render_cashflow_table(
         });
 }
 
+fn breakdown_height(
+    income_categories: &[CashflowCategory],
+    expense_categories: &[CashflowCategory],
+) -> f32 {
+    let row_count = income_categories
+        .len()
+        .max(1)
+        .max(expense_categories.len().max(1));
+    let pad_y = 4.0;
+    let header_h = 15.0;
+    let row_h = 18.0;
+    pad_y * 2.0 + header_h + 1.0 + (row_count as f32) * row_h
+}
+
+fn render_cashflow_breakdown(
+    ui: &mut Ui,
+    width: f32,
+    period_key: Date,
+    left_indent: f32,
+    box_h: f32,
+    income_categories: &[CashflowCategory],
+    expense_categories: &[CashflowCategory],
+) {
+    let row_count = income_categories
+        .len()
+        .max(1)
+        .max(expense_categories.len().max(1));
+    let pad_y = 4.0;
+    let header_h = 15.0;
+    let row_h = 18.0;
+
+    let (outer, _) = ui.allocate_exact_size(vec2(width, box_h), Sense::hover());
+    let p = ui.painter();
+    p.line_segment(
+        [
+            pos2(outer.left() + left_indent, outer.top()),
+            pos2(outer.right() - 12.0, outer.top()),
+        ],
+        Stroke::new(1.0, LINE),
+    );
+
+    let mid_gap = 24.0;
+    let left_x = outer.left() + left_indent;
+    let right_edge = (outer.right() - 12.0).max(left_x + 120.0);
+    let inner_w = (right_edge - left_x).max(120.0);
+    let col_w = ((inner_w - mid_gap) * 0.5).max(50.0);
+    let right_x = left_x + col_w + mid_gap;
+    let divider_x = left_x + col_w + mid_gap * 0.5;
+
+    p.line_segment(
+        [
+            pos2(divider_x, outer.top() + pad_y),
+            pos2(divider_x, outer.bottom() - pad_y),
+        ],
+        Stroke::new(1.0, LINE),
+    );
+
+    let header_y = outer.top() + pad_y + header_h * 0.5;
+    p.text(
+        pos2(left_x, header_y),
+        Align2::LEFT_CENTER,
+        "Income",
+        strong_font(11.0),
+        MUTED,
+    );
+    p.text(
+        pos2(right_x, header_y),
+        Align2::LEFT_CENTER,
+        "Expenses",
+        strong_font(11.0),
+        MUTED,
+    );
+
+    let rows_top = outer.top() + pad_y + header_h + 1.0;
+    for idx in 0..row_count {
+        let row_top = rows_top + (idx as f32) * row_h;
+        let cy = row_top + row_h * 0.5;
+        if income_categories.is_empty() {
+            if idx == 0 {
+                ui.painter().text(
+                    pos2(left_x, cy),
+                    Align2::LEFT_CENTER,
+                    "No income",
+                    FontId::proportional(12.0),
+                    MUTED,
+                );
+            }
+        } else if let Some(cat) = income_categories.get(idx) {
+            paint_breakdown_item(
+                ui,
+                ui.make_persistent_id(("cashflow_in_cat", period_key, idx)),
+                left_x,
+                row_top,
+                col_w,
+                row_h,
+                cat,
+                FINANCE_POSITIVE,
+            );
+        }
+
+        if expense_categories.is_empty() {
+            if idx == 0 {
+                ui.painter().text(
+                    pos2(right_x, cy),
+                    Align2::LEFT_CENTER,
+                    "No expenses",
+                    FontId::proportional(12.0),
+                    MUTED,
+                );
+            }
+        } else if let Some(cat) = expense_categories.get(idx) {
+            paint_breakdown_item(
+                ui,
+                ui.make_persistent_id(("cashflow_out_cat", period_key, idx)),
+                right_x,
+                row_top,
+                col_w,
+                row_h,
+                cat,
+                RED,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_breakdown_item(
+    ui: &mut Ui,
+    id: egui::Id,
+    x: f32,
+    row_top: f32,
+    col_w: f32,
+    row_h: f32,
+    cat: &CashflowCategory,
+    amount_color: Color32,
+) {
+    let item_rect = Rect::from_min_size(pos2(x, row_top), vec2(col_w, row_h));
+    let resp = ui.interact(item_rect, id, Sense::hover());
+    let cy = item_rect.center().y;
+    let painter = ui.painter();
+    let amount_galley = painter.layout_no_wrap(
+        format_cents(cat.amount_cents),
+        FontId::proportional(12.0),
+        amount_color,
+    );
+    let amount_w = amount_galley.size().x;
+    let label_max_w = (col_w - amount_w - 10.0).max(24.0);
+    let mut job = text::LayoutJob::single_section(
+        cat.label.clone(),
+        TextFormat::simple(FontId::proportional(12.0), INK),
+    );
+    job.wrap = text::TextWrapping {
+        max_width: label_max_w,
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let label_galley = painter.layout_job(job);
+    painter.galley(
+        pos2(x, cy - label_galley.size().y * 0.5),
+        label_galley,
+        INK,
+    );
+    painter.galley(
+        pos2(x + col_w - amount_w, cy - amount_galley.size().y * 0.5),
+        amount_galley,
+        amount_color,
+    );
+    if !cat.items.is_empty() {
+        resp.on_hover_ui_at_pointer(|ui| {
+            render_category_tooltip(ui, &cat.items, amount_color);
+        });
+    }
+}
+
+fn render_category_tooltip(ui: &mut Ui, items: &[CashflowItem], amount_color: Color32) {
+    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
+    for item in items {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new(item.date.format("%-d %b").to_string())
+                    .size(11.5)
+                    .color(MUTED),
+            );
+            ui.label(RichText::new(&item.title).size(12.0).color(INK));
+            ui.label(
+                RichText::new(format_cents(item.amount_cents))
+                    .size(12.0)
+                    .color(amount_color),
+            );
+        });
+    }
+}
+
 struct PnlColumns {
     month_x: f32,
     in_right: f32,
     out_right: f32,
     net_right: f32,
-    rate_right: f32,
 }
 
 fn pnl_columns(width: f32) -> PnlColumns {
     PnlColumns {
         month_x: 4.0,
-        in_right: width * 0.45,
-        out_right: width * 0.64,
-        net_right: width * 0.82,
-        rate_right: width - 4.0,
+        in_right: width * 0.56,
+        out_right: width * 0.78,
+        net_right: width - 4.0,
     }
 }
 

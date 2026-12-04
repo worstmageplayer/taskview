@@ -143,7 +143,7 @@ fn balance_starts_at_zero_before_earliest_task_and_accumulates_running_balance()
 }
 
 #[test]
-fn monthly_pnl_projects_recurring_without_double_counting_and_computes_savings_rate() {
+fn monthly_pnl_projects_recurring_without_double_counting() {
     let today = d("2026-12-01");
     let mut store = Store::default();
     store
@@ -192,7 +192,6 @@ fn monthly_pnl_projects_recurring_without_double_counting_and_computes_savings_r
     assert_eq!(report.months[0].in_cents, 300_000);
     assert_eq!(report.months[0].out_cents, 180_000);
     assert_eq!(report.months[0].net_cents, 120_000);
-    assert!((report.months[0].savings_rate_pct.unwrap() - 40.0).abs() < 0.01);
     assert_eq!(report.undated_ids, vec![undated_id]);
 
     let housing = build_report(
@@ -295,11 +294,16 @@ fn monthly_cashflow_trims_leading_and_trailing_zero_months_preserving_interior_z
 
     let report = build_report(&store, today, viewport, &CategoryFilter::All);
     let labels: Vec<&str> = report.months.iter().map(|m| m.label.as_str()).collect();
-    assert_eq!(labels, vec!["Nov 2026", "Dec 2026", "Jan 2027", "Feb 2027"]);
+    assert_eq!(labels, vec!["Feb 2027", "Jan 2027", "Dec 2026", "Nov 2026"]);
     assert_eq!(report.months[1].in_cents, 0);
     assert_eq!(report.months[1].out_cents, 0);
     assert_eq!(report.months[2].in_cents, 0);
     assert_eq!(report.months[2].out_cents, 0);
+    assert_eq!(report.months[0].expense_categories[0].items.len(), 1);
+    assert_eq!(
+        report.months[0].expense_categories[0].items[0].title,
+        "February Rent"
+    );
 }
 
 #[test]
@@ -589,7 +593,6 @@ fn weekly_cashflow_groups_monday_to_sunday_trims_edges_and_orders_newest_first()
     assert_eq!(report.weeks[0].in_cents, 0);
     assert_eq!(report.weeks[0].out_cents, 50_000);
     assert_eq!(report.weeks[0].net_cents, -50_000);
-    assert_eq!(report.weeks[0].savings_rate_pct, None);
 
     assert_eq!(report.weeks[1].week_start, d("2026-12-07"));
     assert!(!report.weeks[1].is_future);
@@ -603,26 +606,29 @@ fn weekly_cashflow_groups_monday_to_sunday_trims_edges_and_orders_newest_first()
     assert_eq!(report.weeks[2].in_cents, 100_000);
     assert_eq!(report.weeks[2].out_cents, 12_000);
     assert_eq!(report.weeks[2].net_cents, 88_000);
-    assert!((report.weeks[2].savings_rate_pct.unwrap() - 88.0).abs() < 0.01);
 
     let sum_in: u64 = report.weeks.iter().map(|w| w.in_cents).sum();
     let sum_out: u64 = report.weeks.iter().map(|w| w.out_cents).sum();
     assert_eq!(sum_in, report.window_in_cents);
     assert_eq!(sum_out, report.window_out_cents);
 
-    assert_eq!(report.weeks[0].categories.len(), 1);
-    assert_eq!(report.weeks[0].categories[0].label, "Housing");
-    assert_eq!(report.weeks[0].categories[0].out_cents, 50_000);
-    assert!(report.weeks[1].categories.is_empty());
-    assert_eq!(report.weeks[2].categories.len(), 2);
-    assert_eq!(report.weeks[2].categories[0].label, "Groceries");
-    assert_eq!(report.weeks[2].categories[0].out_cents, 12_000);
-    assert_eq!(report.weeks[2].categories[1].label, "Salary");
-    assert_eq!(report.weeks[2].categories[1].in_cents, 100_000);
+    assert!(report.weeks[0].income_categories.is_empty());
+    assert_eq!(report.weeks[0].expense_categories.len(), 1);
+    assert_eq!(report.weeks[0].expense_categories[0].label, "Housing");
+    assert_eq!(report.weeks[0].expense_categories[0].amount_cents, 50_000);
+    assert!(report.weeks[1].income_categories.is_empty());
+    assert!(report.weeks[1].expense_categories.is_empty());
+    assert_eq!(report.weeks[2].income_categories.len(), 1);
+    assert_eq!(report.weeks[2].income_categories[0].label, "Salary");
+    assert_eq!(report.weeks[2].income_categories[0].amount_cents, 100_000);
+    assert_eq!(report.weeks[2].expense_categories.len(), 1);
+    assert_eq!(report.weeks[2].expense_categories[0].label, "Groceries");
+    assert_eq!(report.weeks[2].expense_categories[0].amount_cents, 12_000);
 
     assert_eq!(report.months.len(), 1);
-    assert_eq!(report.months[0].categories.len(), 3);
-    assert_eq!(report.months[0].categories[0].label, "Housing");
-    assert_eq!(report.months[0].categories[1].label, "Groceries");
-    assert_eq!(report.months[0].categories[2].label, "Salary");
+    assert_eq!(report.months[0].income_categories.len(), 1);
+    assert_eq!(report.months[0].income_categories[0].label, "Salary");
+    assert_eq!(report.months[0].expense_categories.len(), 2);
+    assert_eq!(report.months[0].expense_categories[0].label, "Housing");
+    assert_eq!(report.months[0].expense_categories[1].label, "Groceries");
 }

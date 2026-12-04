@@ -1456,13 +1456,26 @@ pub(super) fn paint_focus(ctx: &Context) {
 }
 
 pub(super) fn selectable<'a>(ui: &mut Ui, selected: bool, text: impl IntoAtoms<'a>) -> Response {
+    selectable_with_min_width(ui, selected, text, 0.0)
+}
+
+pub(super) fn selectable_with_min_width<'a>(
+    ui: &mut Ui,
+    selected: bool,
+    text: impl IntoAtoms<'a>,
+    min_width: f32,
+) -> Response {
     let fills = if selected {
         [SELECTION, SELECTION, PRESSED]
     } else {
         [Color32::TRANSPARENT, HOVER, PRESSED]
     };
     button_surface(ui, fills, |ui| {
-        let response = ui.add(selection_button(selected, text).fill(Color32::TRANSPARENT));
+        let mut button = selection_button(selected, text).fill(Color32::TRANSPARENT);
+        if min_width > 0.0 {
+            button = button.min_size(vec2(min_width, 0.0));
+        }
+        let response = ui.add(button);
         if ui.is_enabled() {
             response.on_hover_cursor(CursorIcon::PointingHand)
         } else {
