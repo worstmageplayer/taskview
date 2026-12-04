@@ -236,6 +236,7 @@ pub struct CategorySummary {
 pub struct FinanceReport {
     pub start: Date,
     pub end: Date,
+    pub has_any_activity: bool,
     pub today_balance_cents: i64,
     pub window_in_cents: u64,
     pub window_out_cents: u64,
@@ -503,8 +504,9 @@ pub fn build_report(
     let start = viewport.start;
     let end = viewport.end();
 
-    let collect_start =
-        earliest_priced_date(store).map_or(start.min(today), |e| e.min(start).min(today));
+    let earliest = earliest_priced_date(store);
+    let has_any_activity = earliest.is_some();
+    let collect_start = earliest.map_or(start.min(today), |e| e.min(start).min(today));
     let collect_end = end.max(today);
     let all_span_items = collect_priced_items(store, collect_start, collect_end);
 
@@ -842,6 +844,7 @@ pub fn build_report(
     FinanceReport {
         start,
         end,
+        has_any_activity,
         today_balance_cents,
         window_in_cents,
         window_out_cents,

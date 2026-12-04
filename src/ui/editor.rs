@@ -1102,6 +1102,11 @@ impl Editor {
                 };
             }
         });
+        if let Some(error) = self.error.as_deref()
+            && is_amount_error(error)
+        {
+            components::balanced_label(ui, RichText::new(error).color(RED));
+        }
         if self.form.kind != EditorKind::Transaction
             && !self.finance_expanded
             && self.form.finance_amount.trim().is_empty()
@@ -1116,20 +1121,21 @@ impl Editor {
                 hint: "Optional (e.g. Housing)",
             },
         );
-        if !categories.is_empty() {
+        let filtered = filtered_category_suggestions(categories, &self.form.finance_category);
+        if !filtered.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for suggestion in categories.iter().take(8) {
+                for suggestion in filtered {
                     let selected = self
                         .form
                         .finance_category
                         .trim()
                         .eq_ignore_ascii_case(suggestion);
-                    if components::selectable(ui, selected, suggestion.as_str()).clicked() {
+                    if components::selectable(ui, selected, suggestion).clicked() {
                         self.form.finance_category = if selected {
                             String::new()
                         } else {
-                            suggestion.clone()
+                            suggestion.to_owned()
                         };
                     }
                 }
@@ -1286,8 +1292,9 @@ impl Editor {
             if !matches!(
                 error.as_str(),
                 "Enter a task title." | "Enter an event title." | "Enter a transaction title."
-            ) && !(invalid_date
-                && error == "Enter a valid day, month and year, or choose a date.")
+            ) && !(self.form.kind != EditorKind::Event && is_amount_error(error))
+                && !(invalid_date
+                    && error == "Enter a valid day, month and year, or choose a date.")
             {
                 components::balanced_label(ui, RichText::new(error).color(RED));
             }
@@ -1541,6 +1548,56 @@ impl CalendarApp {
     }
 }
 
+fn is_amount_error(error: &str) -> bool {
+    matches!(
+        error,
+        "Enter an amount greater than $0."
+            | "Amount must be greater than $0."
+            | "Amount is too large."
+            | "Enter a valid dollar amount (for example 1800 or 12.50)."
+            | "Enter at most 2 decimal places."
+            | "Use the Expense / Income toggle instead of a sign."
+    )
+}
+
+fn filtered_category_suggestions<'a>(categories: &'a [String], input: &str) -> Vec<&'a str> {
+    let query = input.trim().to_lowercase();
+    if query.is_empty() {
+        return categories.iter().take(8).map(String::as_str).collect();
+    }
+    let mut prefix = Vec::new();
+    let mut contains = Vec::new();
+    for cat in categories {
+        let lower = cat.to_lowercase();
+        if lower.starts_with(&query) {
+            prefix.push(cat.as_str());
+        } else if lower.contains(&query) {
+            contains.push(cat.as_str());
+        }
+    }
+    prefix.extend(contains);
+    prefix.truncate(8);
+    prefix
+}
+
+fn clean_pasted_amount(raw: &str, kind: &mut FlowKind) -> String {
+    let mut s = raw.trim();
+    for _ in 0..2 {
+        if let Some(rest) = s.strip_prefix('+') {
+            *kind = FlowKind::Income;
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix('-').or_else(|| s.strip_prefix('−')) {
+            *kind = FlowKind::Expense;
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix('$') {
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    s.chars().filter(|&c| c != ',' && !c.is_whitespace()).collect()
+}
+
 fn filter_amount_input(ui: &Ui, id: egui::Id, amount: &str, kind: &mut FlowKind) {
     if !ui.memory(|m| m.has_focus(id)) {
         return;
@@ -1551,30 +1608,32 @@ fn filter_amount_input(ui: &Ui, id: egui::Id, amount: &str, kind: &mut FlowKind)
     let mut has_dot = !has_selection && amount.contains('.');
     ui.input_mut(|input| {
         input.events.retain_mut(|event| match event {
+            egui::Event::Key {
+                key: Key::A,
+                pressed: true,
+                modifiers,
+                ..
+            } if modifiers.command || modifiers.ctrl => {
+                has_dot = false;
+                true
+            }
             egui::Event::Text(text) => {
                 if text == "+" {
                     *kind = FlowKind::Income;
                     return false;
                 }
-                if text == "-" {
+                if text == "-" || text == "−" {
                     *kind = FlowKind::Expense;
                     return false;
                 }
                 accept_amount_text(text, &mut has_dot)
             }
             egui::Event::Paste(text) => {
-                let trimmed = text.trim();
-                let rest = if let Some(rest) = trimmed.strip_prefix('+') {
-                    *kind = FlowKind::Income;
-                    rest
-                } else if let Some(rest) = trimmed.strip_prefix('-') {
-                    *kind = FlowKind::Expense;
-                    rest
-                } else {
-                    trimmed
-                };
-                if accept_amount_text(rest, &mut has_dot) {
-                    *text = rest.to_owned();
+                let mut next_kind = *kind;
+                let cleaned = clean_pasted_amount(text, &mut next_kind);
+                if !cleaned.is_empty() && accept_amount_text(&cleaned, &mut has_dot) {
+                    *kind = next_kind;
+                    *text = cleaned;
                     true
                 } else {
                     false

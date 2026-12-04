@@ -1,7 +1,8 @@
 use super::*;
 use crate::finance::{
     BalancePoint, CashflowCategory, CashflowItem, CategoryFilter, FinanceReport, FinanceTimeframe,
-    FinanceViewport, LedgerRow, LedgerStatus, PricedSource, build_report,
+    FinanceViewport, LedgerRow, LedgerStatus, MAX_SPAN_DAYS, MIN_SPAN_DAYS, PricedSource,
+    build_report,
 };
 use std::collections::BTreeSet;
 
@@ -129,7 +130,7 @@ impl FinanceState {
                         .show(ui, |ui| {
                             ui.vertical(|ui| {
                                 ui.set_width((content_width - 32.0).max(200.0));
-                                render_summary_strip(ui, report);
+                                render_summary_strip(ui, report, today);
                                 ui.add_space(14.0);
                                 self.render_balance_chart_panel(ui, report, today);
                                 ui.add_space(16.0);
@@ -197,24 +198,80 @@ impl FinanceState {
             .corner_radius(CornerRadius::same(PANEL_RADIUS))
             .inner_margin(Margin::symmetric(16, 14))
             .show(ui, |ui| {
+                let range_text = if report.start.year() == report.end.year() {
+                    format!(
+                        "{} – {}",
+                        report.start.format("%-d %b"),
+                        report.end.format("%-d %b %Y")
+                    )
+                } else {
+                    format!(
+                        "{} – {}",
+                        report.start.format("%-d %b %Y"),
+                        report.end.format("%-d %b %Y")
+                    )
+                };
+                let balance_color = if report.today_balance_cents > 0 {
+                    FINANCE_POSITIVE
+                } else if report.today_balance_cents < 0 {
+                    RED
+                } else {
+                    MUTED
+                };
+                let active_vp = self.active_viewport(today);
                 ui.horizontal(|ui| {
-                    let range_text = if report.start.year() == report.end.year() {
-                        format!(
-                            "{} – {}",
-                            report.start.format("%-d %b"),
-                            report.end.format("%-d %b %Y")
-                        )
-                    } else {
-                        format!(
-                            "{} – {}",
-                            report.start.format("%-d %b %Y"),
-                            report.end.format("%-d %b %Y")
-                        )
-                    };
-                    ui.label(strong_text(range_text, 13.0).color(INK));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(RichText::new("Balance Today").size(12.0).color(MUTED));
+                            ui.label(RichText::new("·").size(12.0).color(MUTED));
+                            ui.label(strong_text(range_text, 12.5).color(INK));
+                        });
                         ui.label(
-                            RichText::new("Drag to pan  ·  Scroll to zoom")
+                            strong_text(format_balance_cents(report.today_balance_cents), 22.0)
+                                .color(balance_color),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let can_zoom_in = active_vp.span_days > MIN_SPAN_DAYS;
+                        let can_zoom_out = active_vp.span_days < MAX_SPAN_DAYS;
+                        if ui
+                            .add_enabled_ui(can_zoom_in, |ui| {
+                                components::icon_action(
+                                    ui,
+                                    components::Icon::Plus,
+                                    components::ButtonKind::Secondary,
+                                    "Zoom In",
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            let mut vp = self.active_viewport(today);
+                            vp.zoom_around(0.5, 0.74);
+                            self.viewport = Some(vp);
+                        }
+                        if ui
+                            .add_enabled_ui(can_zoom_out, |ui| {
+                                components::icon_action(
+                                    ui,
+                                    components::Icon::Minus,
+                                    components::ButtonKind::Secondary,
+                                    "Zoom Out",
+                                )
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            let mut vp = self.active_viewport(today);
+                            vp.zoom_around(0.5, 1.35);
+                            self.viewport = Some(vp);
+                        }
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Drag to pan  ·  Ctrl+Scroll to zoom")
                                 .size(11.5)
                                 .color(MUTED),
                         );
@@ -241,15 +298,56 @@ impl FinanceState {
         today: Date,
     ) {
         let painter = ui.painter_at(rect);
-        let left_pad = 74.0;
-        let right_pad = 16.0;
+        if report.points.is_empty() {
+            self.hovered_date = None;
+            return;
+        }
+
+        let mut min_val = i64::MAX;
+        let mut max_val = i64::MIN;
+        for pt in &report.points {
+            min_val = min_val.min(pt.balance_cents);
+            max_val = max_val.max(pt.balance_cents);
+        }
+        if min_val > max_val {
+            min_val = 0;
+            max_val = 0;
+        }
+        if min_val == max_val {
+            let pad = (min_val.unsigned_abs() / 10).max(10_000) as i64;
+            min_val = min_val.saturating_sub(pad);
+            max_val = max_val.saturating_add(pad);
+        } else {
+            let span = max_val.saturating_sub(min_val).max(100);
+            let pad = ((span as f64) * 0.12).ceil() as i64;
+            min_val = min_val.saturating_sub(pad);
+            max_val = max_val.saturating_add(pad);
+        }
+        let range = max_val.saturating_sub(min_val).max(1);
+        let mid_val = min_val.saturating_add(range / 2);
+
+        let mut tick_vals = vec![max_val, mid_val, min_val];
+        if min_val <= 0 && max_val >= 0 {
+            tick_vals.push(0);
+        }
+        let max_tick_w = tick_vals
+            .iter()
+            .map(|&v| {
+                painter
+                    .layout_no_wrap(format_balance_cents(v), FontId::proportional(11.0), MUTED)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max);
+        let left_pad = (max_tick_w + 16.0).clamp(58.0, (rect.width() * 0.34).max(58.0));
+        let right_pad = 12.0;
         let top_pad = 20.0;
         let bottom_pad = 26.0;
         let plot = Rect::from_min_max(
             pos2(rect.left() + left_pad, rect.top() + top_pad),
             pos2(rect.right() - right_pad, rect.bottom() - bottom_pad),
         );
-        if plot.width() <= 10.0 || plot.height() <= 10.0 || report.points.is_empty() {
+        if plot.width() <= 10.0 || plot.height() <= 10.0 {
             self.hovered_date = None;
             return;
         }
@@ -276,11 +374,34 @@ impl FinanceState {
             && let Some(pointer) = response.hover_pos()
             && plot.expand2(vec2(8.0, 8.0)).contains(pointer)
         {
-            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll_y.is_finite() && scroll_y.abs() > 0.5 {
+            let (ctrl, scroll_y, zoom_delta) = ui.input(|i| {
+                let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                let wheel_y: f32 = i
+                    .raw
+                    .events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::MouseWheel { delta, .. } => Some(delta.y),
+                        _ => None,
+                    })
+                    .sum();
+                let sy = if i.smooth_scroll_delta.y.abs() > 0.5 {
+                    i.smooth_scroll_delta.y
+                } else {
+                    wheel_y
+                };
+                (ctrl, sy, i.zoom_delta())
+            });
+            let scale = if ctrl && scroll_y.is_finite() && scroll_y.abs() > 0.5 {
+                Some(if scroll_y > 0.0 { 0.85 } else { 1.18 })
+            } else if zoom_delta.is_finite() && (zoom_delta - 1.0).abs() > 0.01 {
+                Some((1.0 / f64::from(zoom_delta)).clamp(0.5, 2.0))
+            } else {
+                None
+            };
+            if let Some(scale) = scale {
                 let frac =
                     ((pointer.x - plot.left()) / plot.width().max(1.0)).clamp(0.0, 1.0) as f64;
-                let scale = if scroll_y > 0.0 { 0.85 } else { 1.18 };
                 let mut vp = self.active_viewport(today);
                 vp.zoom_around(frac, scale);
                 self.viewport = Some(vp);
@@ -289,28 +410,6 @@ impl FinanceState {
                 });
             }
         }
-
-        let mut min_val = i64::MAX;
-        let mut max_val = i64::MIN;
-        for pt in &report.points {
-            min_val = min_val.min(pt.balance_cents);
-            max_val = max_val.max(pt.balance_cents);
-        }
-        if min_val > max_val {
-            min_val = 0;
-            max_val = 0;
-        }
-        if min_val == max_val {
-            let pad = (min_val.unsigned_abs() / 10).max(10_000) as i64;
-            min_val = min_val.saturating_sub(pad);
-            max_val = max_val.saturating_add(pad);
-        } else {
-            let span = max_val.saturating_sub(min_val).max(100);
-            let pad = ((span as f64) * 0.12).ceil() as i64;
-            min_val = min_val.saturating_sub(pad);
-            max_val = max_val.saturating_add(pad);
-        }
-        let range = max_val.saturating_sub(min_val).max(1);
 
         let y_of = |cents: i64| -> f32 {
             let t = (cents.saturating_sub(min_val) as f64 / range as f64).clamp(0.0, 1.0);
@@ -325,15 +424,7 @@ impl FinanceState {
             }
         };
 
-        let mid_val = min_val.saturating_add(range / 2);
-        let mut ticks = vec![
-            (max_val, y_of(max_val)),
-            (mid_val, y_of(mid_val)),
-            (min_val, y_of(min_val)),
-        ];
-        if min_val <= 0 && max_val >= 0 {
-            ticks.push((0, y_of(0)));
-        }
+        let mut ticks: Vec<(i64, f32)> = tick_vals.into_iter().map(|v| (v, y_of(v))).collect();
         ticks.sort_by(|a, b| a.1.total_cmp(&b.1));
         ticks.dedup_by(|a, b| (a.1 - b.1).abs() < 20.0 && a.0 != 0 && b.0 != 0);
         for (val, y) in ticks {
@@ -429,23 +520,72 @@ impl FinanceState {
 
         let step = (n / 6).max(1);
         let spans_years = report.start.year() != report.end.year();
+        let x_label_text = |i: usize, date: Date| -> String {
+            let fmt = if spans_years && (i == 0 || i == n - 1 || date.month() == 1) {
+                "%-d %b '%y"
+            } else {
+                "%-d %b"
+            };
+            date.format(fmt).to_string()
+        };
+        let first_w = screen_pts
+            .first()
+            .map(|(_, pt)| {
+                painter
+                    .layout_no_wrap(x_label_text(0, pt.date), FontId::proportional(11.0), MUTED)
+                    .size()
+                    .x
+            })
+            .unwrap_or(0.0);
+        let last_w = screen_pts
+            .last()
+            .map(|(_, pt)| {
+                painter
+                    .layout_no_wrap(
+                        x_label_text(n.saturating_sub(1), pt.date),
+                        FontId::proportional(11.0),
+                        MUTED,
+                    )
+                    .size()
+                    .x
+            })
+            .unwrap_or(0.0);
+        let mut last_drawn_right = f32::NEG_INFINITY;
         for (i, &(pos, pt)) in screen_pts.iter().enumerate() {
             if i == 0 || i == n - 1 || i % step == 0 {
-                if i != n - 1 && n.saturating_sub(1).saturating_sub(i) < step / 2 {
+                let text = x_label_text(i, pt.date);
+                let label_w = painter
+                    .layout_no_wrap(text.clone(), FontId::proportional(11.0), MUTED)
+                    .size()
+                    .x;
+                let (align, x, left_edge, right_edge) = if i == 0 {
+                    (Align2::LEFT_CENTER, plot.left(), plot.left(), plot.left() + label_w)
+                } else if i == n - 1 {
+                    (
+                        Align2::RIGHT_CENTER,
+                        plot.right(),
+                        plot.right() - label_w,
+                        plot.right(),
+                    )
+                } else {
+                    let l = pos.x - label_w * 0.5;
+                    let r = pos.x + label_w * 0.5;
+                    if l < plot.left() + first_w + 10.0 || r > plot.right() - last_w - 10.0 {
+                        continue;
+                    }
+                    (Align2::CENTER_CENTER, pos.x, l, r)
+                };
+                if i != 0 && left_edge < last_drawn_right + 8.0 {
                     continue;
                 }
-                let fmt = if spans_years && (i == 0 || pt.date.month() == 1) {
-                    "%-d %b '%y"
-                } else {
-                    "%-d %b"
-                };
                 painter.text(
-                    pos2(pos.x, plot.bottom() + 13.0),
-                    Align2::CENTER_CENTER,
-                    pt.date.format(fmt).to_string(),
+                    pos2(x, plot.bottom() + 13.0),
+                    align,
+                    text,
                     FontId::proportional(11.0),
                     MUTED,
                 );
+                last_drawn_right = right_edge;
             }
         }
 
@@ -478,35 +618,8 @@ impl FinanceState {
     fn render_cashflow_section(&mut self, ui: &mut Ui, report: &FinanceReport) {
         ui.horizontal(|ui| {
             ui.label(strong_text("Cashflow", 15.0).color(INK));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let font = FontId::proportional(13.0);
-                let pad_x = ui.spacing().button_padding.x * 2.0 + 4.0;
-                let max_text_w = ui.fonts_mut(|f| {
-                    let show_w = f.layout_no_wrap("Show forecast".to_owned(), font.clone(), INK).size().x;
-                    let hide_w = f.layout_no_wrap("Hide forecast".to_owned(), font, INK).size().x;
-                    show_w.max(hide_w)
-                });
-                let label = if self.show_forecast {
-                    "Hide forecast"
-                } else {
-                    "Show forecast"
-                };
-                if components::selectable_with_min_width(
-                    ui,
-                    self.show_forecast,
-                    label,
-                    max_text_w + pad_x,
-                )
-                .clicked()
-                {
-                    self.show_forecast = !self.show_forecast;
-                }
-            });
-        });
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
             if components::selectable(
                 ui,
                 self.cashflow_period == CashflowPeriod::Monthly,
@@ -525,11 +638,21 @@ impl FinanceState {
             {
                 self.cashflow_period = CashflowPeriod::Weekly;
             }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if components::selectable(ui, self.show_forecast, "Include Forecast").clicked() {
+                    self.show_forecast = !self.show_forecast;
+                }
+            });
         });
         ui.add_space(10.0);
 
         match self.cashflow_period {
             CashflowPeriod::Monthly => {
+                let hidden_forecast = if self.show_forecast {
+                    0
+                } else {
+                    report.months.iter().filter(|m| m.is_future).count()
+                };
                 let rows: Vec<CashflowRow<'_>> = report
                     .months
                     .iter()
@@ -545,9 +668,23 @@ impl FinanceState {
                         expense_categories: &m.expense_categories,
                     })
                     .collect();
-                render_cashflow_table(ui, "Month", &rows, &mut self.expanded_months, None);
+                render_cashflow_table(
+                    ui,
+                    "Month",
+                    "month",
+                    &rows,
+                    &mut self.expanded_months,
+                    None,
+                    hidden_forecast,
+                    &mut self.show_forecast,
+                );
             }
             CashflowPeriod::Weekly => {
+                let hidden_forecast = if self.show_forecast {
+                    0
+                } else {
+                    report.weeks.iter().filter(|w| w.is_future).count()
+                };
                 let filtered: Vec<_> = report
                     .weeks
                     .iter()
@@ -574,7 +711,16 @@ impl FinanceState {
                     .collect();
                 let toggle =
                     (total > WEEKLY_COLLAPSED_LIMIT).then_some((total, &mut self.weekly_expanded));
-                render_cashflow_table(ui, "Week", &rows, &mut self.expanded_weeks, toggle);
+                render_cashflow_table(
+                    ui,
+                    "Week",
+                    "week",
+                    &rows,
+                    &mut self.expanded_weeks,
+                    toggle,
+                    hidden_forecast,
+                    &mut self.show_forecast,
+                );
             }
         }
     }
@@ -598,7 +744,7 @@ impl FinanceState {
             });
         });
 
-        if !report.categories.is_empty() {
+        if !report.categories.is_empty() || self.category != CategoryFilter::All {
             ui.add_space(8.0);
             self.render_category_chips(ui, report);
         }
@@ -612,13 +758,23 @@ impl FinanceState {
                 .inner_margin(Margin::symmetric(18, 20))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().max(120.0));
-                    ui.label(
-                        RichText::new(
-                            "No priced tasks in this window. Add an amount to any task to track it in your ledger.",
-                        )
-                        .size(13.5)
-                        .color(MUTED),
-                    );
+                    let filter_msg = match &self.category {
+                        CategoryFilter::Named(name) => {
+                            Some(format!("No “{name}” transactions in this window."))
+                        }
+                        CategoryFilter::Uncategorized => {
+                            Some("No uncategorized transactions in this window.".to_owned())
+                        }
+                        CategoryFilter::All => None,
+                    };
+                    let message = filter_msg.unwrap_or_else(|| {
+                        if report.has_any_activity {
+                            "No transactions in this window. Pan the balance chart or switch to a wider timeframe.".to_owned()
+                        } else {
+                            "No transactions yet. Add a transaction or set an amount on a task to track it in your ledger.".to_owned()
+                        }
+                    });
+                    ui.label(RichText::new(message).size(13.5).color(MUTED));
                 });
             return;
         }
@@ -631,7 +787,8 @@ impl FinanceState {
             .show(ui, |ui| {
                 let width = ui.available_width().max(240.0);
                 ui.set_width(width);
-                render_ledger_header(ui, width);
+                let cols = measure_ledger_columns(ui, width, &report.ledger);
+                render_ledger_header(ui, width, &cols);
                 ui.add_space(4.0);
                 let sep_rect = ui.allocate_space(vec2(width, 1.0)).1;
                 ui.painter().line_segment(
@@ -643,7 +800,7 @@ impl FinanceState {
                     if idx > 0 {
                         ui.add_space(2.0);
                     }
-                    render_ledger_row(ui, width, row, out_actions);
+                    render_ledger_row(ui, width, &cols, row, out_actions);
                 }
             });
     }
@@ -655,8 +812,12 @@ impl FinanceState {
             if components::selectable(ui, all_selected, "All Categories").clicked() {
                 self.category = CategoryFilter::All;
             }
+            let mut active_rendered = all_selected;
             for cat in &report.categories {
                 let selected = self.category == cat.filter;
+                if selected {
+                    active_rendered = true;
+                }
                 let label = format!("{} · {}", cat.label, format_signed_cents(cat.net_cents));
                 if components::selectable(ui, selected, label).clicked() {
                     self.category = if selected {
@@ -664,6 +825,18 @@ impl FinanceState {
                     } else {
                         cat.filter.clone()
                     };
+                }
+            }
+            if !active_rendered {
+                let active_label = match &self.category {
+                    CategoryFilter::Named(name) => format!("{name} · $0"),
+                    CategoryFilter::Uncategorized => "Uncategorized · $0".to_owned(),
+                    CategoryFilter::All => String::new(),
+                };
+                if !active_label.is_empty()
+                    && components::selectable(ui, true, active_label).clicked()
+                {
+                    self.category = CategoryFilter::All;
                 }
             }
         });
@@ -803,7 +976,7 @@ fn paint_compact_scrub_pill(
     );
 }
 
-fn render_summary_strip(ui: &mut Ui, report: &FinanceReport) {
+fn render_summary_strip(ui: &mut Ui, report: &FinanceReport, today: Date) {
     let gap = 10.0;
     let width = ((ui.available_width() - gap * 3.0) / 4.0).max(110.0);
     let in_color = if report.window_in_cents > 0 {
@@ -833,6 +1006,11 @@ fn render_summary_strip(ui: &mut Ui, report: &FinanceReport) {
     } else {
         "Unpaid Due".to_owned()
     };
+    let window_scope = if report.end > today {
+        "In window · incl. forecast"
+    } else {
+        "In window"
+    };
 
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -842,6 +1020,7 @@ fn render_summary_strip(ui: &mut Ui, report: &FinanceReport) {
             "Money In",
             &format_cents(report.window_in_cents),
             in_color,
+            window_scope,
         );
         summary_card(
             ui,
@@ -849,6 +1028,7 @@ fn render_summary_strip(ui: &mut Ui, report: &FinanceReport) {
             "Money Out",
             &format_cents(report.window_out_cents),
             out_color,
+            window_scope,
         );
         summary_card(
             ui,
@@ -856,6 +1036,7 @@ fn render_summary_strip(ui: &mut Ui, report: &FinanceReport) {
             "Window Net",
             &format_signed_cents(report.window_net_cents),
             net_color,
+            window_scope,
         );
         summary_card(
             ui,
@@ -863,22 +1044,43 @@ fn render_summary_strip(ui: &mut Ui, report: &FinanceReport) {
             &unpaid_title,
             &format_cents(report.unpaid_due_cents),
             unpaid_color,
+            "All time · due ≤ today",
         );
     });
 }
 
-fn summary_card(ui: &mut Ui, width: f32, title: &str, value: &str, value_color: Color32) {
+fn summary_card(
+    ui: &mut Ui,
+    width: f32,
+    title: &str,
+    value: &str,
+    value_color: Color32,
+    subtitle: &str,
+) {
     Frame::new()
         .fill(BASE)
         .stroke(Stroke::new(1.0, LINE))
         .corner_radius(CornerRadius::same(PANEL_RADIUS))
         .inner_margin(Margin::symmetric(14, 11))
         .show(ui, |ui| {
-            ui.set_width((width - 30.0).max(70.0));
+            let inner_w = (width - 30.0).max(70.0);
+            ui.set_width(inner_w);
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).size(12.0).color(MUTED));
-                ui.add_space(3.0);
-                ui.label(strong_text(value, 19.0).color(value_color));
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(Label::new(RichText::new(title).size(12.0).color(MUTED)).truncate());
+                ui.add_space(1.0);
+                let value_size = [19.0, 16.5, 14.5]
+                    .into_iter()
+                    .find(|&sz| {
+                        ui.painter()
+                            .layout_no_wrap(value.to_owned(), strong_font(sz), value_color)
+                            .size()
+                            .x
+                            <= inner_w
+                    })
+                    .unwrap_or(14.5);
+                ui.add(Label::new(strong_text(value, value_size).color(value_color)).truncate());
+                ui.add(Label::new(RichText::new(subtitle).size(10.5).color(MUTED)).truncate());
             });
         });
 }
@@ -894,12 +1096,16 @@ struct CashflowRow<'a> {
     expense_categories: &'a [CashflowCategory],
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_cashflow_table(
     ui: &mut Ui,
     period_header: &str,
+    period_unit: &str,
     rows: &[CashflowRow<'_>],
     expanded_periods: &mut BTreeSet<Date>,
     collapse_toggle: Option<(usize, &mut bool)>,
+    hidden_forecast: usize,
+    show_forecast: &mut bool,
 ) {
     if rows.is_empty() {
         Frame::new()
@@ -909,11 +1115,37 @@ fn render_cashflow_table(
             .inner_margin(Margin::symmetric(18, 16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(120.0));
-                ui.label(
-                    RichText::new("No cashflow activity in this window.")
-                        .size(13.5)
-                        .color(MUTED),
-                );
+                if hidden_forecast > 0 {
+                    let noun = if hidden_forecast == 1 {
+                        period_unit.to_owned()
+                    } else {
+                        format!("{period_unit}s")
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "No past or current cashflow in this window. {hidden_forecast} future {noun} hidden."
+                            ))
+                            .size(13.5)
+                            .color(MUTED),
+                        );
+                        if components::action(
+                            ui,
+                            "Include Forecast",
+                            components::ButtonKind::Secondary,
+                        )
+                        .clicked()
+                        {
+                            *show_forecast = true;
+                        }
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("No cashflow activity in this window.")
+                            .size(13.5)
+                            .color(MUTED),
+                    );
+                }
             });
         return;
     }
@@ -1323,38 +1555,86 @@ struct LedgerColumns {
     date_x: f32,
     title_x: f32,
     title_max_w: f32,
-    cat_right: f32,
+    cat_x: f32,
+    cat_w: f32,
     status_center: f32,
     amount_right: f32,
     balance_right: f32,
 }
 
-fn ledger_columns(width: f32) -> LedgerColumns {
+fn measure_ledger_columns(ui: &Ui, width: f32, rows: &[LedgerRow]) -> LedgerColumns {
+    let painter = ui.painter();
     let date_x = 8.0;
-    let title_x = 92.0;
+    let mut date_w = painter
+        .layout_no_wrap("Date".to_owned(), strong_font(11.5), MUTED)
+        .size()
+        .x;
+    let mut amount_w = painter
+        .layout_no_wrap("Amount".to_owned(), strong_font(11.5), MUTED)
+        .size()
+        .x;
+    let mut balance_w = painter
+        .layout_no_wrap("Balance".to_owned(), strong_font(11.5), MUTED)
+        .size()
+        .x;
+    for row in rows {
+        date_w = date_w.max(
+            painter
+                .layout_no_wrap(
+                    row.item.date.format("%-d %b").to_string(),
+                    FontId::proportional(12.5),
+                    MUTED,
+                )
+                .size()
+                .x,
+        );
+        amount_w = amount_w.max(
+            painter
+                .layout_no_wrap(row.item.finance.format_signed(), strong_font(13.0), INK)
+                .size()
+                .x,
+        );
+        balance_w = balance_w.max(
+            painter
+                .layout_no_wrap(
+                    format_balance_cents(row.running_balance_cents),
+                    FontId::proportional(13.0),
+                    INK,
+                )
+                .size()
+                .x,
+        );
+    }
+
+    let title_x = (date_x + date_w.ceil() + 14.0).max(70.0);
     let balance_right = width - 8.0;
-    let amount_right = (balance_right - 104.0).max(title_x + 120.0);
-    let status_center = (amount_right - 118.0).max(title_x + 80.0);
-    let cat_right = (status_center - 52.0).max(title_x + 40.0);
-    let show_cat = width >= 620.0;
-    let title_end = if show_cat {
-        (cat_right - 92.0).max(title_x + 60.0)
+    let balance_col_w = (balance_w.ceil() + 16.0).max(84.0);
+    let amount_right = (balance_right - balance_col_w).max(title_x + 120.0);
+    let amount_col_w = (amount_w.ceil() + 14.0).max(76.0);
+    let status_w = 76.0;
+    let status_center = (amount_right - amount_col_w - status_w * 0.5).max(title_x + 80.0);
+    let status_left = status_center - status_w * 0.5 - 12.0;
+    let remaining = (status_left - title_x).max(40.0);
+    let (cat_x, cat_w, title_max_w) = if remaining >= 200.0 {
+        let cw = (remaining * 0.34).clamp(76.0, 140.0);
+        let cx = status_left - cw;
+        (cx, cw, (cx - 12.0 - title_x).max(40.0))
     } else {
-        (status_center - 48.0).max(title_x + 60.0)
+        (status_left, 0.0, remaining)
     };
     LedgerColumns {
         date_x,
         title_x,
-        title_max_w: (title_end - title_x).max(40.0),
-        cat_right,
+        title_max_w,
+        cat_x,
+        cat_w,
         status_center,
         amount_right,
         balance_right,
     }
 }
 
-fn render_ledger_header(ui: &mut Ui, width: f32) {
-    let cols = ledger_columns(width);
+fn render_ledger_header(ui: &mut Ui, width: f32, cols: &LedgerColumns) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
     let p = ui.painter();
     let cy = rect.center().y;
@@ -1372,10 +1652,10 @@ fn render_ledger_header(ui: &mut Ui, width: f32) {
         strong_font(11.5),
         MUTED,
     );
-    if width >= 620.0 {
+    if cols.cat_w > 0.0 {
         p.text(
-            pos2(rect.left() + cols.cat_right, cy),
-            Align2::RIGHT_CENTER,
+            pos2(rect.left() + cols.cat_x, cy),
+            Align2::LEFT_CENTER,
             "Category",
             strong_font(11.5),
             MUTED,
@@ -1407,10 +1687,10 @@ fn render_ledger_header(ui: &mut Ui, width: f32) {
 fn render_ledger_row(
     ui: &mut Ui,
     width: f32,
+    cols: &LedgerColumns,
     row: &LedgerRow,
     out_actions: &mut Vec<FinanceAction>,
 ) {
-    let cols = ledger_columns(width);
     let height = 38.0;
     let (rect, row_resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     components::focus_radius(ui.ctx(), row_resp.id, CARD_RADIUS);
@@ -1483,7 +1763,7 @@ fn render_ledger_row(
         TextFormat::simple(FontId::proportional(13.0), INK),
     );
     job.wrap = text::TextWrapping {
-        max_width: (cols.title_max_w - icon_space).max(40.0),
+        max_width: (cols.title_max_w - icon_space).max(24.0),
         max_rows: 1,
         break_anywhere: false,
         overflow_character: Some('…'),
@@ -1495,7 +1775,7 @@ fn render_ledger_row(
         title_galley,
         INK,
     );
-    if row.item.recurring {
+    if row.item.recurring && title_w + 14.0 <= cols.title_max_w {
         components::paint_repeat_icon(
             p,
             pos2(rect.left() + cols.title_x + title_w + 10.0, cy),
@@ -1503,14 +1783,23 @@ fn render_ledger_row(
         );
     }
 
-    if width >= 620.0
+    if cols.cat_w > 0.0
         && let Some(cat) = row.item.finance.category.as_deref()
     {
-        p.text(
-            pos2(rect.left() + cols.cat_right, cy),
-            Align2::RIGHT_CENTER,
-            cat,
-            FontId::proportional(11.5),
+        let mut cat_job = text::LayoutJob::single_section(
+            cat.to_owned(),
+            TextFormat::simple(FontId::proportional(11.5), MUTED),
+        );
+        cat_job.wrap = text::TextWrapping {
+            max_width: cols.cat_w,
+            max_rows: 1,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let cat_galley = p.layout_job(cat_job);
+        p.galley(
+            pos2(rect.left() + cols.cat_x, cy - cat_galley.size().y * 0.5),
+            cat_galley,
             MUTED,
         );
     }
@@ -1615,11 +1904,7 @@ fn render_sidebar_priced_card(ui: &mut Ui, task: &Task, finance: &FinanceEntry) 
         FlowKind::Expense => RED,
     };
     let width = ui.available_width().max(100.0);
-    let height = if finance.category.is_some() {
-        54.0
-    } else {
-        42.0
-    };
+    let height = 54.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     components::focus_radius(ui.ctx(), response.id, CARD_RADIUS);
     response.widget_info(|| {
@@ -1641,38 +1926,66 @@ fn render_sidebar_priced_card(ui: &mut Ui, task: &Task, finance: &FinanceEntry) 
     ui.painter().add(bg);
 
     let pad = 10.0;
-    let amount_galley = ui
-        .painter()
-        .layout_no_wrap(amount_text, strong_font(12.5), amount_color);
-    let amount_x = rect.right() - pad - amount_galley.size().x;
-    let top_y = rect.top() + 10.0;
-    ui.painter()
-        .galley(pos2(amount_x, top_y), amount_galley, amount_color);
-
-    let max_title_w = (amount_x - 8.0 - (rect.left() + pad)).max(30.0);
-    let mut job = text::LayoutJob::single_section(
+    let inner_w = (width - pad * 2.0).max(24.0);
+    let top_y = rect.top() + 9.0;
+    let mut title_job = text::LayoutJob::single_section(
         task.title.clone(),
         TextFormat::simple(FontId::proportional(13.0), INK),
     );
-    job.wrap = text::TextWrapping {
-        max_width: max_title_w,
+    title_job.wrap = text::TextWrapping {
+        max_width: inner_w,
         max_rows: 1,
         break_anywhere: false,
         overflow_character: Some('…'),
     };
-    let title_galley = ui.painter().layout_job(job);
+    let title_galley = ui.painter().layout_job(title_job);
     ui.painter()
         .galley(pos2(rect.left() + pad, top_y), title_galley, INK);
 
-    if let Some(cat) = finance.category.as_deref() {
-        let cat_galley =
+    let bottom_y = rect.top() + 31.0;
+    let amount_size = [12.5, 11.0]
+        .into_iter()
+        .find(|&sz| {
             ui.painter()
-                .layout_no_wrap(cat.to_owned(), FontId::proportional(11.0), MUTED);
-        ui.painter().galley(
-            pos2(rect.left() + pad, rect.top() + 31.0),
-            cat_galley,
-            MUTED,
-        );
+                .layout_no_wrap(amount_text.clone(), strong_font(sz), amount_color)
+                .size()
+                .x
+                <= inner_w
+        })
+        .unwrap_or(11.0);
+    let mut amount_job = text::LayoutJob::single_section(
+        amount_text,
+        TextFormat::simple(strong_font(amount_size), amount_color),
+    );
+    amount_job.wrap = text::TextWrapping {
+        max_width: inner_w,
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let amount_galley = ui.painter().layout_job(amount_job);
+    let amount_w = amount_galley.size().x;
+    let amount_x = (rect.right() - pad - amount_w).max(rect.left() + pad);
+    ui.painter()
+        .galley(pos2(amount_x, bottom_y), amount_galley, amount_color);
+
+    if let Some(cat) = finance.category.as_deref() {
+        let cat_max_w = amount_x - 8.0 - (rect.left() + pad);
+        if cat_max_w >= 18.0 {
+            let mut cat_job = text::LayoutJob::single_section(
+                cat.to_owned(),
+                TextFormat::simple(FontId::proportional(11.0), MUTED),
+            );
+            cat_job.wrap = text::TextWrapping {
+                max_width: cat_max_w,
+                max_rows: 1,
+                break_anywhere: false,
+                overflow_character: Some('…'),
+            };
+            let cat_galley = ui.painter().layout_job(cat_job);
+            ui.painter()
+                .galley(pos2(rect.left() + pad, bottom_y + 1.0), cat_galley, MUTED);
+        }
     }
 
     if response.hovered() {

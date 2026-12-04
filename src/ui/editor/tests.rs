@@ -1740,4 +1740,74 @@ fn amount_input_leading_sign_switches_expense_and_income() {
     ]);
     assert_eq!(harness.editor.form.finance_kind, FlowKind::Income);
     assert_eq!(harness.editor.form.finance_amount, "10.50");
+
+    harness.frame(vec![
+        key(Key::A, Modifiers::COMMAND),
+        Event::Paste("-$1,800.50".into()),
+    ]);
+    assert_eq!(harness.editor.form.finance_kind, FlowKind::Expense);
+    assert_eq!(harness.editor.form.finance_amount, "1800.50");
+
+    harness.frame(vec![
+        key(Key::A, Modifiers::COMMAND),
+        Event::Paste("+$2,400".into()),
+    ]);
+    assert_eq!(harness.editor.form.finance_kind, FlowKind::Income);
+    assert_eq!(harness.editor.form.finance_amount, "2400");
+}
+
+#[test]
+fn editor_amount_validation_renders_inline_below_amount_field() {
+    let today = date("2026-11-25");
+    let mut editor = Editor::new_transaction(today, today);
+    editor.form.title = "Coffee".into();
+    editor.focus = false;
+    let mut harness = EditorHarness::new(editor, today);
+    let output = harness.settle();
+
+    let add_rect = control_rect(&output, "Add Transaction");
+    harness.click(add_rect.center());
+    let (output, _, _) = harness.frame(vec![]);
+    let texts = crate::test_support::collect_texts(&output);
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|t| t.as_str() == "Enter an amount greater than $0.")
+            .count(),
+        1
+    );
+    let amount_y = control_rect(&output, "Expense").bottom();
+    let error_y = label_center(&output, "Enter an amount greater than $0.").y;
+    let category_y = label_center(&output, "Category").y;
+    assert!(error_y > amount_y && error_y < category_y);
+}
+
+#[test]
+fn editor_category_suggestions_filter_as_user_types() {
+    let today = date("2026-11-25");
+    let mut editor = Editor::new_transaction(today, today);
+    editor.focus = false;
+    let mut harness = EditorHarness::new(editor, today);
+    harness.categories = vec![
+        "Auto".into(),
+        "Books".into(),
+        "Childcare".into(),
+        "Dining".into(),
+        "Education".into(),
+        "Fitness".into(),
+        "Gifts".into(),
+        "Groceries".into(),
+        "Transport".into(),
+        "Travel".into(),
+    ];
+    let output = harness.settle();
+    let initial = crate::test_support::collect_texts(&output);
+    assert!(!initial.iter().any(|t| t == "Transport"));
+
+    harness.editor.form.finance_category = "tra".into();
+    let (output, _, _) = harness.frame(vec![]);
+    let filtered = crate::test_support::collect_texts(&output);
+    assert!(filtered.iter().any(|t| t == "Transport"));
+    assert!(filtered.iter().any(|t| t == "Travel"));
+    assert!(!filtered.iter().any(|t| t == "Auto"));
 }

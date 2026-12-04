@@ -80,10 +80,13 @@ fn finance_screen_renders_chart_metrics_categories_and_undated() {
         "Money In",
         "Money Out",
         "Window Net",
+        "Balance Today",
+        "In window · incl. forecast",
+        "All time · due ≤ today",
         "Cashflow",
         "Monthly",
         "Weekly",
-        "Show forecast",
+        "Include Forecast",
         "Ledger",
         "Undated",
     ] {
@@ -218,7 +221,7 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
     harness.app.finance_state.show_forecast = true;
     let out = harness.frame(vec![], Modifiers::NONE);
     let texts = collect_texts(&out);
-    assert!(texts.iter().any(|t| t == "Hide forecast"));
+    assert!(texts.iter().any(|t| t == "Include Forecast"));
     assert!(texts.iter().any(|t| t.contains("· Est.")));
     assert!(texts.iter().any(|t| t == "Show All 10 Weeks"));
     assert!(!texts.iter().any(|t| t == "2 Nov – 8 Nov '26"));
@@ -288,4 +291,163 @@ fn finance_cashflow_rows_expand_to_show_per_category_breakdown() {
     );
     assert!(weekly_expanded.iter().any(|t| t == "Housing"));
     assert!(weekly_expanded.iter().any(|t| t == "Groceries"));
+}
+
+#[test]
+fn finance_chart_zoom_requires_ctrl_scroll_and_supports_zoom_buttons() {
+    let today = date("2026-12-01");
+    let mut harness = AppHarness::sample(Store::default(), today).with_size(1200.0, 900.0);
+    harness.ctx.enable_accesskit();
+    harness.app.switch_to_screen(Screen::Finance, 0.0);
+    let out = harness.frame(vec![], Modifiers::NONE);
+    let initial_span = harness.app.finance_state.active_viewport(today).span_days;
+
+    let zoom_in_rect = crate::test_support::control_rect(&out, "Zoom In");
+    let zoom_out_rect = crate::test_support::control_rect(&out, "Zoom Out");
+    let plot_pos = pos2(zoom_out_rect.left() - 120.0, zoom_out_rect.bottom() + 80.0);
+
+    harness.frame(
+        vec![
+            Event::PointerMoved(plot_pos),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                source: MouseWheelSource::Unknown,
+                phase: TouchPhase::Move,
+                delta: vec2(0.0, 120.0),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    assert_eq!(
+        harness.app.finance_state.active_viewport(today).span_days,
+        initial_span
+    );
+
+    harness.frame(
+        vec![
+            Event::PointerMoved(plot_pos),
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                source: MouseWheelSource::Unknown,
+                phase: TouchPhase::Move,
+                delta: vec2(0.0, 120.0),
+                modifiers: Modifiers::CTRL,
+            },
+        ],
+        Modifiers::CTRL,
+    );
+    let zoomed_in_span = harness.app.finance_state.active_viewport(today).span_days;
+    assert!(zoomed_in_span < initial_span);
+
+    harness.click(zoom_out_rect.center());
+    let zoomed_out_span = harness.app.finance_state.active_viewport(today).span_days;
+    assert!(zoomed_out_span > zoomed_in_span);
+
+    harness.click(zoom_in_rect.center());
+    assert!(harness.app.finance_state.active_viewport(today).span_days < zoomed_out_span);
+}
+
+#[test]
+fn finance_ledger_keeps_active_category_chip_visible_when_zero_results() {
+    let today = date("2026-12-01");
+    let mut store = Store::default();
+    store
+        .add(&priced_draft(
+            "Rent",
+            Some(today),
+            FlowKind::Expense,
+            180_000,
+            Some("Housing"),
+            None,
+        ))
+        .unwrap();
+
+    let mut harness = AppHarness::sample(store, today).with_size(1400.0, 1400.0);
+    harness.ctx.enable_accesskit();
+    harness.app.switch_to_screen(Screen::Finance, 0.0);
+    harness.app.finance_state.category = crate::finance::CategoryFilter::Named("Groceries".into());
+    let out = harness.frame(vec![], Modifiers::NONE);
+    let texts = collect_texts(&out);
+
+    assert!(texts.iter().any(|t| t == "Groceries · $0"));
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No “Groceries” transactions in this window.")
+    );
+    assert!(!texts.iter().any(|t| t == "Clear Filter"));
+
+    let all_rect = crate::test_support::control_rect(&out, "All Categories");
+    harness.click(all_rect.center());
+    assert_eq!(
+        harness.app.finance_state.category,
+        crate::finance::CategoryFilter::All
+    );
+}
+
+#[test]
+fn finance_cashflow_empty_state_surfaces_hidden_forecast_count() {
+    let today = date("2026-12-01");
+    let mut store = Store::default();
+    store
+        .add(&priced_draft(
+            "Future Bonus",
+            Some(date("2027-01-15")),
+            FlowKind::Income,
+            300_000,
+            Some("Salary"),
+            None,
+        ))
+        .unwrap();
+
+    let mut harness = AppHarness::sample(store, today).with_size(1200.0, 1000.0);
+    harness.app.switch_to_screen(Screen::Finance, 0.0);
+    harness
+        .app
+        .finance_state
+        .select_timeframe(crate::finance::FinanceTimeframe::M3, today);
+    let out = harness.frame(vec![], Modifiers::NONE);
+    let texts = collect_texts(&out);
+
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "No past or current cashflow in this window. 1 future month hidden.")
+    );
+}
+
+#[test]
+fn finance_narrow_layout_with_large_amounts_and_long_categories_renders_cleanly() {
+    let today = date("2026-12-01");
+    let mut store = Store::default();
+    store
+        .add(&priced_draft(
+            "Commercial Lease Payment for North Warehouse",
+            Some(today),
+            FlowKind::Expense,
+            125_000_050,
+            Some("Operations & Facilities Management"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add(&priced_draft(
+            "Quarterly Enterprise Retainer Invoice",
+            None,
+            FlowKind::Income,
+            250_000_000,
+            Some("Long Consulting Category Name"),
+            None,
+        ))
+        .unwrap();
+
+    let mut harness = AppHarness::sample(store, today).with_size(900.0, 500.0);
+    harness.app.switch_to_screen(Screen::Finance, 0.0);
+    let out = harness.frame(vec![], Modifiers::NONE);
+    let texts = collect_texts(&out);
+
+    assert!(texts.iter().any(|t| t == "Balance Today"));
+    assert!(texts.iter().any(|t| t == "-$1,250,000.50"));
+    assert!(texts.iter().any(|t| t == "Undated"));
 }
