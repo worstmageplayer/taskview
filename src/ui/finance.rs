@@ -1,11 +1,13 @@
 use super::*;
 use crate::finance::{
-    BalancePoint, CategoryFilter, FinanceReport, FinanceTimeframe, FinanceViewport, LedgerRow,
-    LedgerStatus, PricedSource, build_report,
+    BalancePoint, CashflowCategory, CategoryFilter, FinanceReport, FinanceTimeframe,
+    FinanceViewport, LedgerRow, LedgerStatus, PricedSource, build_report,
 };
+use std::collections::BTreeSet;
 
 const MAX_FINANCE_WIDTH: f32 = 900.0;
 const CHART_HEIGHT: f32 = 270.0;
+const WEEKLY_COLLAPSED_LIMIT: usize = 8;
 
 pub(super) enum FinanceAction {
     EditTask(Id),
@@ -28,6 +30,9 @@ pub(super) struct FinanceState {
     pub(super) pending_projected: Option<PendingProjected>,
     pub(super) pan_remainder_days: f32,
     pub(super) hovered_date: Option<Date>,
+    pub(super) weekly_expanded: bool,
+    pub(super) expanded_months: BTreeSet<Date>,
+    pub(super) expanded_weeks: BTreeSet<Date>,
 }
 
 impl Default for FinanceState {
@@ -39,6 +44,9 @@ impl Default for FinanceState {
             pending_projected: None,
             pan_remainder_days: 0.0,
             hovered_date: None,
+            weekly_expanded: false,
+            expanded_months: BTreeSet::new(),
+            expanded_weeks: BTreeSet::new(),
         }
     }
 }
@@ -54,6 +62,7 @@ impl FinanceState {
         self.viewport = Some(timeframe.default_viewport(today));
         self.pan_remainder_days = 0.0;
         self.hovered_date = None;
+        self.weekly_expanded = false;
     }
 
     pub(super) fn reset_to_today(&mut self, today: Date) {
@@ -114,7 +123,9 @@ impl FinanceState {
                                 ui.add_space(14.0);
                                 self.render_balance_chart_panel(ui, report, today);
                                 ui.add_space(16.0);
-                                render_monthly_pnl(ui, report);
+                                self.render_monthly_pnl(ui, report);
+                                ui.add_space(16.0);
+                                self.render_weekly_pnl(ui, report);
                                 ui.add_space(18.0);
                                 self.render_ledger_section(ui, report, out_actions);
                             });
@@ -456,6 +467,62 @@ impl FinanceState {
         }
     }
 
+    fn render_monthly_pnl(&mut self, ui: &mut Ui, report: &FinanceReport) {
+        let rows: Vec<CashflowRow<'_>> = report
+            .months
+            .iter()
+            .map(|m| CashflowRow {
+                key: m.month_start,
+                label: &m.label,
+                is_future: m.is_future,
+                in_cents: m.in_cents,
+                out_cents: m.out_cents,
+                net_cents: m.net_cents,
+                savings_rate_pct: m.savings_rate_pct,
+                categories: &m.categories,
+            })
+            .collect();
+        render_cashflow_table(
+            ui,
+            "Monthly Cashflow",
+            "Month",
+            &rows,
+            &mut self.expanded_months,
+            None,
+        );
+    }
+
+    fn render_weekly_pnl(&mut self, ui: &mut Ui, report: &FinanceReport) {
+        let total = report.weeks.len();
+        let visible = if self.weekly_expanded || total <= WEEKLY_COLLAPSED_LIMIT {
+            total
+        } else {
+            WEEKLY_COLLAPSED_LIMIT
+        };
+        let rows: Vec<CashflowRow<'_>> = report.weeks[..visible]
+            .iter()
+            .map(|w| CashflowRow {
+                key: w.week_start,
+                label: &w.label,
+                is_future: w.is_future,
+                in_cents: w.in_cents,
+                out_cents: w.out_cents,
+                net_cents: w.net_cents,
+                savings_rate_pct: w.savings_rate_pct,
+                categories: &w.categories,
+            })
+            .collect();
+        let toggle = (total > WEEKLY_COLLAPSED_LIMIT).then_some((total, &mut self.weekly_expanded));
+        render_cashflow_table(
+            ui,
+            "Weekly Cashflow",
+            "Week",
+            &rows,
+            &mut self.expanded_weeks,
+            toggle,
+        );
+    }
+
     fn render_ledger_section(
         &mut self,
         ui: &mut Ui,
@@ -760,10 +827,28 @@ fn summary_card(ui: &mut Ui, width: f32, title: &str, value: &str, value_color: 
         });
 }
 
-fn render_monthly_pnl(ui: &mut Ui, report: &FinanceReport) {
-    ui.label(strong_text("Monthly Cashflow", 15.0).color(INK));
+struct CashflowRow<'a> {
+    key: Date,
+    label: &'a str,
+    is_future: bool,
+    in_cents: u64,
+    out_cents: u64,
+    net_cents: i64,
+    savings_rate_pct: Option<f32>,
+    categories: &'a [CashflowCategory],
+}
+
+fn render_cashflow_table(
+    ui: &mut Ui,
+    heading: &str,
+    period_header: &str,
+    rows: &[CashflowRow<'_>],
+    expanded_periods: &mut BTreeSet<Date>,
+    collapse_toggle: Option<(usize, &mut bool)>,
+) {
+    ui.label(strong_text(heading, 15.0).color(INK));
     ui.add_space(8.0);
-    if report.months.is_empty() {
+    if rows.is_empty() {
         Frame::new()
             .fill(BASE)
             .stroke(Stroke::new(1.0, LINE))
@@ -793,9 +878,9 @@ fn render_monthly_pnl(ui: &mut Ui, report: &FinanceReport) {
             let painter = ui.painter();
             let cy = h_rect.center().y;
             painter.text(
-                pos2(h_rect.left() + cols.month_x, cy),
+                pos2(h_rect.left() + cols.month_x + 14.0, cy),
                 Align2::LEFT_CENTER,
-                "Month",
+                period_header,
                 strong_font(11.5),
                 MUTED,
             );
@@ -835,22 +920,74 @@ fn render_monthly_pnl(ui: &mut Ui, report: &FinanceReport) {
             );
             ui.add_space(2.0);
 
-            for m in &report.months {
-                let (r_rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
-                let p = ui.painter();
-                let y = r_rect.center().y;
-                let month_color = if m.is_future { MUTED } else { INK };
-                let month_text = if m.is_future {
+            for m in rows {
+                let expandable = !m.categories.is_empty();
+                let is_expanded = expandable && expanded_periods.contains(&m.key);
+                let sense = if expandable {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let (r_rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), sense);
+                let period_text = if m.is_future {
                     format!("{} · Est.", m.label)
                 } else {
-                    m.label.clone()
+                    m.label.to_owned()
                 };
+                if expandable {
+                    components::focus_radius(ui.ctx(), resp.id, CARD_RADIUS);
+                    resp.widget_info(|| {
+                        WidgetInfo::labeled(
+                            Role::Button,
+                            true,
+                            format!(
+                                "{period_text}, {}",
+                                if is_expanded { "expanded" } else { "collapsed" }
+                            ),
+                        )
+                    });
+                    let fill = if resp.is_pointer_button_down_on() {
+                        PRESSED
+                    } else if resp.hovered() {
+                        HOVER
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if fill != Color32::TRANSPARENT {
+                        let mut bg = Shape::rect_filled(r_rect, CornerRadius::same(CARD_RADIUS), fill);
+                        continuous_corners(&mut bg);
+                        ui.painter().add(bg);
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.clicked() {
+                        if is_expanded {
+                            expanded_periods.remove(&m.key);
+                        } else {
+                            expanded_periods.insert(m.key);
+                        }
+                    }
+                }
+
+                let p = ui.painter();
+                let y = r_rect.center().y;
+                if expandable {
+                    p.text(
+                        pos2(r_rect.left() + cols.month_x, y),
+                        Align2::LEFT_CENTER,
+                        if is_expanded { "▾" } else { "▸" },
+                        FontId::proportional(11.5),
+                        MUTED,
+                    );
+                }
+                let period_color = if m.is_future { MUTED } else { INK };
                 p.text(
-                    pos2(r_rect.left() + cols.month_x, y),
+                    pos2(r_rect.left() + cols.month_x + 14.0, y),
                     Align2::LEFT_CENTER,
-                    month_text,
+                    period_text,
                     FontId::proportional(13.0),
-                    month_color,
+                    period_color,
                 );
                 p.text(
                     pos2(r_rect.left() + cols.in_right, y),
@@ -898,6 +1035,67 @@ fn render_monthly_pnl(ui: &mut Ui, report: &FinanceReport) {
                     FontId::proportional(12.5),
                     rate_color,
                 );
+
+                if is_expanded {
+                    for cat in m.categories {
+                        let (c_rect, _) =
+                            ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+                        let cp = ui.painter();
+                        let cy = c_rect.center().y;
+                        cp.text(
+                            pos2(c_rect.left() + cols.month_x + 22.0, cy),
+                            Align2::LEFT_CENTER,
+                            &cat.label,
+                            FontId::proportional(12.0),
+                            MUTED,
+                        );
+                        cp.text(
+                            pos2(c_rect.left() + cols.in_right, cy),
+                            Align2::RIGHT_CENTER,
+                            format_cents(cat.in_cents),
+                            FontId::proportional(12.0),
+                            if cat.in_cents > 0 {
+                                FINANCE_POSITIVE
+                            } else {
+                                MUTED
+                            },
+                        );
+                        cp.text(
+                            pos2(c_rect.left() + cols.out_right, cy),
+                            Align2::RIGHT_CENTER,
+                            format_cents(cat.out_cents),
+                            FontId::proportional(12.0),
+                            if cat.out_cents > 0 { RED } else { MUTED },
+                        );
+                        let cat_net_color = if cat.net_cents > 0 {
+                            FINANCE_POSITIVE
+                        } else if cat.net_cents < 0 {
+                            RED
+                        } else {
+                            MUTED
+                        };
+                        cp.text(
+                            pos2(c_rect.left() + cols.net_right, cy),
+                            Align2::RIGHT_CENTER,
+                            format_signed_cents(cat.net_cents),
+                            FontId::proportional(12.0),
+                            cat_net_color,
+                        );
+                    }
+                    ui.add_space(4.0);
+                }
+            }
+
+            if let Some((total, expanded)) = collapse_toggle {
+                ui.add_space(6.0);
+                let label = if *expanded {
+                    "Show Fewer".to_owned()
+                } else {
+                    format!("Show All {total} Weeks")
+                };
+                if components::action(ui, &label, components::ButtonKind::Secondary).clicked() {
+                    *expanded = !*expanded;
+                }
             }
         });
 }

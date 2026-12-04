@@ -1,5 +1,5 @@
 use crate::model::{Date, FinanceEntry, FlowKind, Id, Store, month, shift_month};
-use chrono::Duration;
+use chrono::{Datelike, Duration};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const STARTER_CATEGORIES: &[&str] =
@@ -15,6 +15,10 @@ pub fn shift_days(date: Date, days: i64) -> Date {
         .and_then(|delta| date.checked_add_signed(delta))
         .map(|d| d.clamp(min_date, max_date))
         .unwrap_or(if days >= 0 { max_date } else { min_date })
+}
+
+pub fn week_start(date: Date) -> Date {
+    shift_days(date, -(date.weekday().num_days_from_monday() as i64))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,6 +157,14 @@ pub struct BalancePoint {
     pub net_cents: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CashflowCategory {
+    pub label: String,
+    pub in_cents: u64,
+    pub out_cents: u64,
+    pub net_cents: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MonthlyCashflow {
     pub month_start: Date,
@@ -162,6 +174,20 @@ pub struct MonthlyCashflow {
     pub out_cents: u64,
     pub net_cents: i64,
     pub savings_rate_pct: Option<f32>,
+    pub categories: Vec<CashflowCategory>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeeklyCashflow {
+    pub week_start: Date,
+    pub week_end: Date,
+    pub label: String,
+    pub is_future: bool,
+    pub in_cents: u64,
+    pub out_cents: u64,
+    pub net_cents: i64,
+    pub savings_rate_pct: Option<f32>,
+    pub categories: Vec<CashflowCategory>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +238,7 @@ pub struct FinanceReport {
     pub unpaid_due_cents: u64,
     pub points: Vec<BalancePoint>,
     pub months: Vec<MonthlyCashflow>,
+    pub weeks: Vec<WeeklyCashflow>,
     pub categories: Vec<CategorySummary>,
     pub ledger: Vec<LedgerRow>,
     pub undated_ids: Vec<Id>,
@@ -378,6 +405,27 @@ fn net_i64(in_cents: u64, out_cents: u64) -> i64 {
     i.saturating_sub(o)
 }
 
+fn build_period_categories(
+    map: BTreeMap<Option<String>, (String, u64, u64)>,
+) -> Vec<CashflowCategory> {
+    let mut cats: Vec<CashflowCategory> = map
+        .into_values()
+        .map(|(label, in_cents, out_cents)| CashflowCategory {
+            label,
+            in_cents,
+            out_cents,
+            net_cents: net_i64(in_cents, out_cents),
+        })
+        .collect();
+    cats.sort_by(|a, b| {
+        b.out_cents
+            .cmp(&a.out_cents)
+            .then_with(|| b.in_cents.cmp(&a.in_cents))
+            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+    });
+    cats
+}
+
 fn earliest_priced_date(store: &Store) -> Option<Date> {
     let mut earliest: Option<Date> = None;
     for task in store.tasks.values() {
@@ -485,6 +533,8 @@ pub fn build_report(
     let mut window_out_cents = 0u64;
     let mut cat_map: BTreeMap<Option<String>, (String, u64, u64, usize)> = BTreeMap::new();
     let mut month_totals: BTreeMap<Date, (u64, u64)> = BTreeMap::new();
+    let mut month_cats: BTreeMap<Date, BTreeMap<Option<String>, (String, u64, u64)>> =
+        BTreeMap::new();
     let mut m_cursor = month(start);
     let m_end = month(end);
     while m_cursor <= m_end {
@@ -493,6 +543,20 @@ pub fn build_report(
             break;
         };
         m_cursor = next;
+    }
+
+    let mut week_totals: BTreeMap<Date, (u64, u64)> = BTreeMap::new();
+    let mut week_cats: BTreeMap<Date, BTreeMap<Option<String>, (String, u64, u64)>> =
+        BTreeMap::new();
+    let mut w_cursor = week_start(start);
+    let w_end = week_start(end);
+    while w_cursor <= w_end {
+        week_totals.insert(w_cursor, (0, 0));
+        let next = shift_days(w_cursor, 7);
+        if next <= w_cursor {
+            break;
+        }
+        w_cursor = next;
     }
 
     let mut ledger = Vec::new();
@@ -508,11 +572,15 @@ pub fn build_report(
                 window_in_cents = window_in_cents.saturating_add(item.finance.cents);
                 let m = month_totals.entry(month(item.date)).or_insert((0, 0));
                 m.0 = m.0.saturating_add(item.finance.cents);
+                let w = week_totals.entry(week_start(item.date)).or_insert((0, 0));
+                w.0 = w.0.saturating_add(item.finance.cents);
             }
             FlowKind::Expense => {
                 window_out_cents = window_out_cents.saturating_add(item.finance.cents);
                 let m = month_totals.entry(month(item.date)).or_insert((0, 0));
                 m.1 = m.1.saturating_add(item.finance.cents);
+                let w = week_totals.entry(week_start(item.date)).or_insert((0, 0));
+                w.1 = w.1.saturating_add(item.finance.cents);
             }
         }
 
@@ -522,12 +590,34 @@ pub fn build_report(
             .category
             .clone()
             .unwrap_or_else(|| "Uncategorized".to_owned());
-        let entry = cat_map.entry(key).or_insert((display, 0, 0, 0));
+        let entry = cat_map
+            .entry(key.clone())
+            .or_insert((display.clone(), 0, 0, 0));
         match item.finance.kind {
             FlowKind::Income => entry.1 = entry.1.saturating_add(item.finance.cents),
             FlowKind::Expense => entry.2 = entry.2.saturating_add(item.finance.cents),
         }
         entry.3 = entry.3.saturating_add(1);
+
+        let m_cat = month_cats
+            .entry(month(item.date))
+            .or_default()
+            .entry(key.clone())
+            .or_insert((display.clone(), 0, 0));
+        match item.finance.kind {
+            FlowKind::Income => m_cat.1 = m_cat.1.saturating_add(item.finance.cents),
+            FlowKind::Expense => m_cat.2 = m_cat.2.saturating_add(item.finance.cents),
+        }
+
+        let w_cat = week_cats
+            .entry(week_start(item.date))
+            .or_default()
+            .entry(key)
+            .or_insert((display, 0, 0));
+        match item.finance.kind {
+            FlowKind::Income => w_cat.1 = w_cat.1.saturating_add(item.finance.cents),
+            FlowKind::Expense => w_cat.2 = w_cat.2.saturating_add(item.finance.cents),
+        }
 
         if filter.matches(item.finance.category.as_deref()) {
             let status = match item.source {
@@ -578,6 +668,10 @@ pub fn build_report(
                 out_cents,
                 net_cents,
                 savings_rate_pct,
+                categories: month_cats
+                    .remove(&month_start)
+                    .map(build_period_categories)
+                    .unwrap_or_default(),
             }
         })
         .collect();
@@ -592,6 +686,53 @@ pub fn build_report(
         months = months.drain(first..=last).collect();
     } else {
         months.clear();
+    }
+
+    let today_week = week_start(today);
+    let spans_years = start.year() != end.year();
+    let mut weeks: Vec<WeeklyCashflow> = week_totals
+        .into_iter()
+        .map(|(ws, (in_cents, out_cents))| {
+            let we = shift_days(ws, 6);
+            let net_cents = net_i64(in_cents, out_cents);
+            let savings_rate_pct = if in_cents > 0 {
+                Some(((net_cents as f64 / in_cents as f64) * 100.0) as f32)
+            } else {
+                None
+            };
+            let label = if ws.year() != we.year() {
+                format!("{} – {}", ws.format("%-d %b '%y"), we.format("%-d %b '%y"))
+            } else if spans_years {
+                format!("{} – {}", ws.format("%-d %b"), we.format("%-d %b '%y"))
+            } else {
+                format!("{} – {}", ws.format("%-d %b"), we.format("%-d %b"))
+            };
+            WeeklyCashflow {
+                week_start: ws,
+                week_end: we,
+                label,
+                is_future: ws > today_week,
+                in_cents,
+                out_cents,
+                net_cents,
+                savings_rate_pct,
+                categories: week_cats
+                    .remove(&ws)
+                    .map(build_period_categories)
+                    .unwrap_or_default(),
+            }
+        })
+        .collect();
+    if let (Some(first), Some(last)) = (
+        weeks.iter().position(|w| w.in_cents > 0 || w.out_cents > 0),
+        weeks
+            .iter()
+            .rposition(|w| w.in_cents > 0 || w.out_cents > 0),
+    ) {
+        weeks = weeks.drain(first..=last).collect();
+        weeks.reverse();
+    } else {
+        weeks.clear();
     }
 
     let mut categories: Vec<CategorySummary> = cat_map
@@ -661,6 +802,7 @@ pub fn build_report(
         unpaid_due_cents,
         points,
         months,
+        weeks,
         categories,
         ledger,
         undated_ids,

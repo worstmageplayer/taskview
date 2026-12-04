@@ -36,7 +36,7 @@ Implement product behaviour from [PLAN.md](PLAN.md); tune visual values in the s
 | Notification banner | Footer-free bottom-left banner for notices, errors, and Undo/recovery actions | [notification.rs](src/ui/components/notification.rs) |
 | Calendar days and dates | Day-surface styling and Year/Month/Day/transition date markers | [calendar_style.rs](src/ui/calendar_style.rs), [month.rs](src/ui/month.rs), [year.rs](src/ui/year.rs), [ui.rs](src/ui.rs) |
 | View navigation | Sliding selection control for Calendar/List/Finance and Year/Month/Day | [components.rs](src/ui/components.rs), [ui.rs](src/ui.rs), [transition.rs](src/ui/transition.rs) |
-| Finance view | Unified interactive balance chart, summary strip, Monthly Cashflow (P&L) table, and category-filtered Ledger | [finance.rs](src/ui/finance.rs) |
+| Finance view | Unified interactive balance chart, summary strip, Monthly and Weekly Cashflow (P&L) tables, and category-filtered Ledger | [finance.rs](src/ui/finance.rs) |
 | Task lists and sidebar | Indexed variable-height rows, section headings, and scroll/flight animations | [list.rs](src/ui/list.rs), [rows.rs](src/ui/rows.rs), [sidebar_motion.rs](src/ui/sidebar_motion.rs) |
 | UI motion | Shared easing curves, colour feedback, and short transitions | [motion.rs](src/ui/motion.rs) |
 

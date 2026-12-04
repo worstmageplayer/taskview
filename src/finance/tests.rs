@@ -526,3 +526,103 @@ fn recurring_transaction_projects_auto_settles_and_supports_edits() {
             .modified
     );
 }
+
+#[test]
+fn weekly_cashflow_groups_monday_to_sunday_trims_edges_and_orders_newest_first() {
+    let today = d("2026-12-09");
+    let mut store = Store::default();
+
+    store
+        .add_transaction(&tx_draft(
+            "Out of window",
+            d("2026-11-30"),
+            FlowKind::Expense,
+            9_900,
+            Some("Misc"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Groceries",
+            d("2026-12-02"),
+            FlowKind::Expense,
+            12_000,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Paycheck",
+            d("2026-12-04"),
+            FlowKind::Income,
+            100_000,
+            Some("Salary"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add(&priced_draft(
+            "Future Rent",
+            Some(d("2026-12-16")),
+            FlowKind::Expense,
+            50_000,
+            Some("Housing"),
+            None,
+        ))
+        .unwrap();
+
+    let viewport = FinanceViewport::new(d("2026-12-01"), 28);
+    let report = build_report(
+        &store,
+        today,
+        viewport,
+        &CategoryFilter::Named("Groceries".to_owned()),
+    );
+
+    assert_eq!(report.weeks.len(), 3);
+    assert_eq!(report.weeks[0].week_start, d("2026-12-14"));
+    assert_eq!(report.weeks[0].week_end, d("2026-12-20"));
+    assert_eq!(report.weeks[0].label, "14 Dec – 20 Dec");
+    assert!(report.weeks[0].is_future);
+    assert_eq!(report.weeks[0].in_cents, 0);
+    assert_eq!(report.weeks[0].out_cents, 50_000);
+    assert_eq!(report.weeks[0].net_cents, -50_000);
+    assert_eq!(report.weeks[0].savings_rate_pct, None);
+
+    assert_eq!(report.weeks[1].week_start, d("2026-12-07"));
+    assert!(!report.weeks[1].is_future);
+    assert_eq!(report.weeks[1].in_cents, 0);
+    assert_eq!(report.weeks[1].out_cents, 0);
+
+    assert_eq!(report.weeks[2].week_start, d("2026-11-30"));
+    assert_eq!(report.weeks[2].week_end, d("2026-12-06"));
+    assert_eq!(report.weeks[2].label, "30 Nov – 6 Dec");
+    assert!(!report.weeks[2].is_future);
+    assert_eq!(report.weeks[2].in_cents, 100_000);
+    assert_eq!(report.weeks[2].out_cents, 12_000);
+    assert_eq!(report.weeks[2].net_cents, 88_000);
+    assert!((report.weeks[2].savings_rate_pct.unwrap() - 88.0).abs() < 0.01);
+
+    let sum_in: u64 = report.weeks.iter().map(|w| w.in_cents).sum();
+    let sum_out: u64 = report.weeks.iter().map(|w| w.out_cents).sum();
+    assert_eq!(sum_in, report.window_in_cents);
+    assert_eq!(sum_out, report.window_out_cents);
+
+    assert_eq!(report.weeks[0].categories.len(), 1);
+    assert_eq!(report.weeks[0].categories[0].label, "Housing");
+    assert_eq!(report.weeks[0].categories[0].out_cents, 50_000);
+    assert!(report.weeks[1].categories.is_empty());
+    assert_eq!(report.weeks[2].categories.len(), 2);
+    assert_eq!(report.weeks[2].categories[0].label, "Groceries");
+    assert_eq!(report.weeks[2].categories[0].out_cents, 12_000);
+    assert_eq!(report.weeks[2].categories[1].label, "Salary");
+    assert_eq!(report.weeks[2].categories[1].in_cents, 100_000);
+
+    assert_eq!(report.months.len(), 1);
+    assert_eq!(report.months[0].categories.len(), 3);
+    assert_eq!(report.months[0].categories[0].label, "Housing");
+    assert_eq!(report.months[0].categories[1].label, "Groceries");
+    assert_eq!(report.months[0].categories[2].label, "Salary");
+}

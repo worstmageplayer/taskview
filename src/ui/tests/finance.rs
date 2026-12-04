@@ -81,6 +81,7 @@ fn finance_screen_renders_chart_metrics_categories_and_undated() {
         "Money Out",
         "Window Net",
         "Monthly Cashflow",
+        "Weekly Cashflow",
         "Ledger",
         "Undated",
     ] {
@@ -179,4 +180,89 @@ fn finance_ledger_labels_completed_income_as_received() {
 
     assert!(texts.iter().any(|t| t == "Received"));
     assert!(!texts.iter().any(|t| t == "Paid"));
+}
+
+#[test]
+fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
+    let today = date("2026-12-01");
+    let mut store = Store::default();
+    for week in 0..10i64 {
+        let day = date("2026-11-02") + Duration::days(week * 7);
+        store
+            .add(&priced_draft(
+                &format!("Expense {week}"),
+                Some(day),
+                FlowKind::Expense,
+                10_000 + (week as u64) * 100,
+                Some("Groceries"),
+                None,
+            ))
+            .unwrap();
+    }
+
+    let mut harness = AppHarness::sample(store, today).with_size(1400.0, 1800.0);
+    harness.app.switch_to_screen(Screen::Finance, 0.0);
+    harness
+        .app
+        .finance_state
+        .select_timeframe(crate::finance::FinanceTimeframe::M3, today);
+    let out = harness.frame(vec![], Modifiers::NONE);
+    let texts = collect_texts(&out);
+
+    assert!(texts.iter().any(|t| t == "Weekly Cashflow"));
+    assert!(texts.iter().any(|t| t == "Show All 10 Weeks"));
+    assert!(!texts.iter().any(|t| t == "2 Nov – 8 Nov '26"));
+
+    harness.app.finance_state.weekly_expanded = true;
+    let expanded_out = harness.frame(vec![], Modifiers::NONE);
+    let expanded_texts = collect_texts(&expanded_out);
+    assert!(expanded_texts.iter().any(|t| t == "Show Fewer"));
+    assert!(expanded_texts.iter().any(|t| t == "2 Nov – 8 Nov '26"));
+}
+
+#[test]
+fn finance_cashflow_rows_expand_to_show_per_category_breakdown() {
+    let today = date("2026-12-03");
+    let mut store = Store::default();
+    store
+        .add(&priced_draft(
+            "Rent",
+            Some(date("2026-12-01")),
+            FlowKind::Expense,
+            180_000,
+            Some("Housing"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add(&priced_draft(
+            "Market",
+            Some(date("2026-12-02")),
+            FlowKind::Expense,
+            12_500,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+
+    let mut harness = AppHarness::sample(store, today).with_size(1400.0, 1400.0);
+    harness.app.switch_to_screen(Screen::Finance, 0.0);
+    let collapsed = collect_texts(&harness.frame(vec![], Modifiers::NONE));
+    assert!(collapsed.iter().any(|t| t == "▸"));
+    assert!(!collapsed.iter().any(|t| t == "▾"));
+
+    harness
+        .app
+        .finance_state
+        .expanded_weeks
+        .insert(crate::finance::week_start(date("2026-12-01")));
+    harness
+        .app
+        .finance_state
+        .expanded_months
+        .insert(crate::model::month(date("2026-12-01")));
+    let expanded = collect_texts(&harness.frame(vec![], Modifiers::NONE));
+    assert!(expanded.iter().any(|t| t == "▾"));
+    assert!(expanded.iter().filter(|t| t.as_str() == "Housing").count() >= 2);
+    assert!(expanded.iter().filter(|t| t.as_str() == "Groceries").count() >= 2);
 }
