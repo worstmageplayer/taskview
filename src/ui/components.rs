@@ -982,7 +982,9 @@ pub(super) fn selection_button<'a>(selected: bool, text: impl IntoAtoms<'a>) -> 
 pub(super) fn configure(ctx: &Context) {
     #[cfg(not(test))]
     ctx.add_plugin(super::theme::ContinuousCorners);
+    ctx.add_plugin(motion::TrackpadScroll::default());
     super::theme::install_fonts(ctx);
+    let reduced = motion::reduced_preference();
     let mut style = Style {
         visuals: super::theme::visuals(),
         ..Default::default()
@@ -994,11 +996,13 @@ pub(super) fn configure(ctx: &Context) {
     style.spacing.combo_height = 260.0;
     style.spacing.scroll = style::ScrollStyle::solid();
     style.spacing.scroll.bar_width = 7.0;
-    style.animation_time = if motion::reduced_preference() {
+    style.spacing.scroll.kinetic.decay_time = if reduced {
         0.0
     } else {
-        motion::FEEDBACK
+        motion::TRACKPAD_DECAY_TIME
     };
+    style.spacing.scroll.kinetic.rubber_band = !reduced;
+    style.animation_time = if reduced { 0.0 } else { motion::FEEDBACK };
     style
         .text_styles
         .insert(TextStyle::Body, FontId::proportional(15.0));
