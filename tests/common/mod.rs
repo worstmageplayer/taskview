@@ -2,7 +2,10 @@
 
 use std::{sync::Arc, time::Duration};
 use taskview::{
-    model::{Date, Draft, Ending, EventColor, EventDraft, Frequency, Id, Index, Rule, Store},
+    model::{
+        Date, Draft, Ending, EventColor, EventDraft, Frequency, Id, Index, ReminderDraft, Rule,
+        Store,
+    },
     worker::{Command, Reply, Snapshot, Worker},
 };
 
@@ -55,6 +58,19 @@ pub fn event_draft(title: &str, start: Date) -> EventDraft {
         url: None,
         ics_uid: None,
         color: EventColor::default(),
+        rule: None,
+    }
+}
+
+pub fn reminder_draft(title: &str, date: Date) -> ReminderDraft {
+    ReminderDraft {
+        title: title.into(),
+        notes: String::new(),
+        date,
+        time: None,
+        timezone: None,
+        location: None,
+        url: None,
         rule: None,
     }
 }

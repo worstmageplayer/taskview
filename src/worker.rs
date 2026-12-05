@@ -26,6 +26,9 @@ pub enum Command {
     AddEvent(EventDraft),
     EditEvent(Id, EventDraft, bool),
     RemoveEvent(Id, bool),
+    AddReminder(ReminderDraft),
+    EditReminder(Id, ReminderDraft, bool),
+    RemoveReminder(Id, bool),
     ConvertTaskToEvent(Id, EventDraft, bool),
     ConvertEventToTask(Id, Draft, bool),
     AddTransaction(TransactionDraft),
@@ -69,6 +72,8 @@ struct Deletion {
     schedule: Option<(Id, Option<u32>)>,
     events: Vec<Event>,
     event_schedule: Option<(Id, Option<u32>)>,
+    reminders: Vec<Reminder>,
+    reminder_schedule: Option<(Id, Option<u32>)>,
     transactions: Vec<Transaction>,
     transaction_schedule: Option<(Id, Option<u32>)>,
 }
@@ -276,6 +281,8 @@ impl Deletion {
             schedule,
             events: Vec::new(),
             event_schedule: None,
+            reminders: Vec::new(),
+            reminder_schedule: None,
             transactions: Vec::new(),
             transaction_schedule: None,
         }
@@ -305,6 +312,39 @@ impl Deletion {
             schedule: None,
             events,
             event_schedule,
+            reminders: Vec::new(),
+            reminder_schedule: None,
+            transactions: Vec::new(),
+            transaction_schedule: None,
+        }
+    }
+
+    fn between_reminder(before: &Store, after: &Store, id: Id, future: bool) -> Self {
+        let reminder_schedule = if future {
+            before.reminders[&id].occurrence.as_ref().map(|o| {
+                let series = &before.reminder_series[&o.series];
+                (series.id, series.stopped_before)
+            })
+        } else {
+            None
+        };
+        let reminders = if reminder_schedule.is_some() {
+            before
+                .reminders
+                .iter()
+                .filter(|(rid, _)| !after.reminders.contains_key(rid))
+                .map(|(_, rem)| rem.clone())
+                .collect()
+        } else {
+            vec![before.reminders[&id].clone()]
+        };
+        Self {
+            tasks: Vec::new(),
+            schedule: None,
+            events: Vec::new(),
+            event_schedule: None,
+            reminders,
+            reminder_schedule,
             transactions: Vec::new(),
             transaction_schedule: None,
         }
@@ -334,6 +374,8 @@ impl Deletion {
             schedule: None,
             events: Vec::new(),
             event_schedule: None,
+            reminders: Vec::new(),
+            reminder_schedule: None,
             transactions,
             transaction_schedule,
         }
@@ -356,6 +398,14 @@ impl Deletion {
         store
             .events
             .extend(self.events.iter().map(|ev| (ev.id, ev.clone())));
+        if let Some((id, stopped_before)) = self.reminder_schedule
+            && let Some(series) = store.reminder_series.get_mut(&id)
+        {
+            series.stopped_before = stopped_before;
+        }
+        store
+            .reminders
+            .extend(self.reminders.iter().map(|rem| (rem.id, rem.clone())));
         if let Some((id, stopped_before)) = self.transaction_schedule
             && let Some(series) = store.transaction_series.get_mut(&id)
         {
@@ -390,6 +440,21 @@ impl Deletion {
         }
         self.events.retain(|ev| {
             ev.occurrence.as_ref().is_none_or(|deleted| {
+                deleted.modified
+                    || deleted.series != occurrence.series
+                    || deleted.index < occurrence.index
+            })
+        });
+    }
+
+    fn preserve_later_reminder_edit(&mut self, occurrence: &Occurrence) {
+        if let Some((id, stop)) = &mut self.reminder_schedule
+            && *id == occurrence.series
+        {
+            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+        }
+        self.reminders.retain(|rem| {
+            rem.occurrence.as_ref().is_none_or(|deleted| {
                 deleted.modified
                     || deleted.series != occurrence.series
                     || deleted.index < occurrence.index
@@ -542,6 +607,7 @@ impl Worker {
                 let mut removed = None;
                 let mut later_edit = None;
                 let mut later_event_edit = None;
+                let mut later_reminder_edit = None;
                 let mut later_tx_edit = None;
                 let mut added = None;
                 let mut moved = None;
@@ -612,6 +678,34 @@ impl Worker {
                     Command::RemoveEvent(id, future) => {
                         candidate.remove_event(id, future).map(|()| {
                             removed = Some(Deletion::between_event(
+                                &current.store,
+                                &candidate,
+                                id,
+                                future,
+                            ));
+                        })
+                    }
+                    Command::AddReminder(d) => candidate.add_reminder(&d).and_then(|id| {
+                        if d.rule.is_some() {
+                            candidate.generate_new_reminder_series(id, through)?;
+                        }
+                        Ok(())
+                    }),
+                    Command::EditReminder(id, d, future) => {
+                        if future {
+                            later_reminder_edit = current
+                                .store
+                                .reminders
+                                .get(&id)
+                                .and_then(|rem| rem.occurrence.clone());
+                        }
+                        candidate
+                            .edit_reminder_with_replacement(id, &d, future, through)
+                            .map(|_| ())
+                    }
+                    Command::RemoveReminder(id, future) => {
+                        candidate.remove_reminder(id, future).map(|()| {
+                            removed = Some(Deletion::between_reminder(
                                 &current.store,
                                 &candidate,
                                 id,
@@ -766,6 +860,10 @@ impl Worker {
                         (&mut deletion, later_event_edit)
                     {
                         Arc::make_mut(deleted).preserve_later_event_edit(&occurrence);
+                    } else if let (Some(deleted), Some(occurrence)) =
+                        (&mut deletion, later_reminder_edit)
+                    {
+                        Arc::make_mut(deleted).preserve_later_reminder_edit(&occurrence);
                     } else if let (Some(deleted), Some(occurrence)) = (&mut deletion, later_tx_edit)
                     {
                         Arc::make_mut(deleted).preserve_later_transaction_edit(&occurrence);

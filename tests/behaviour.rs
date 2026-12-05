@@ -490,3 +490,106 @@ fn test_run_fixture_loads_and_covers_finance_and_recurrence_scenarios() {
     );
     assert!(store.series.len() >= 10);
 }
+
+#[test]
+fn reminders_auto_complete_by_time_or_day_end_and_roundtrip_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reminders.json");
+    let today = date("2026-12-05");
+    let mut store = Store::default();
+    let untimed_past = store
+        .add_reminder(&common::reminder_draft("Past Day", date("2026-12-04")))
+        .unwrap();
+    let untimed_today = store
+        .add_reminder(&common::reminder_draft("All Day Today", today))
+        .unwrap();
+    let timed_today = store
+        .add_reminder(&ReminderDraft {
+            time: Some(Time::from_hms_opt(14, 30, 0).unwrap()),
+            notes: "Bring charger".into(),
+            ..common::reminder_draft("Call Clinic", today)
+        })
+        .unwrap();
+    let recurring_series = store
+        .add_reminder(&ReminderDraft {
+            time: Some(Time::from_hms_opt(9, 0, 0).unwrap()),
+            rule: Some(Rule {
+                frequency: Frequency::Days,
+                interval: 1,
+                ending: Ending::Count(3),
+            }),
+            ..common::reminder_draft("Daily Vitamins", today)
+        })
+        .unwrap();
+    store.ensure(date("2026-12-10")).unwrap();
+    assert_eq!(store.reminders.len(), 6);
+    assert_eq!(store.reminder_series.len(), 1);
+    assert!(store.reminder_series.contains_key(&recurring_series));
+
+    let before = Time::from_hms_opt(14, 29, 0).unwrap();
+    let at_time = Time::from_hms_opt(14, 30, 0).unwrap();
+    assert!(store.reminders[&untimed_past].is_auto_completed(today, before));
+    assert!(!store.reminders[&untimed_today].is_auto_completed(today, before));
+    assert!(!store.reminders[&timed_today].is_auto_completed(today, before));
+    assert!(store.reminders[&timed_today].is_auto_completed(today, at_time));
+
+    let index = Index::new(&store, today);
+    assert_eq!(index.unfinished, 0);
+    assert!(index.overdue.is_empty());
+    assert!(index.has_active_reminders_on(&store, today, today, before));
+    assert!(!index.has_active_reminders_on(&store, date("2026-12-04"), today, before));
+    assert_eq!(
+        index.later_reminders(&store, today, Time::from_hms_opt(8, 0, 0).unwrap()).len(),
+        0
+    );
+    assert_eq!(
+        index.later_reminders(&store, today, Time::from_hms_opt(9, 0, 0).unwrap()).len(),
+        1
+    );
+
+    let (file, _) = TaskFile::open(&path).unwrap();
+    file.save(&store).unwrap();
+    drop(file);
+    let (_, loaded) = TaskFile::open(&path).unwrap();
+    assert_eq!(loaded, store);
+}
+
+#[test]
+fn recurring_reminders_support_single_and_future_edits_and_deletions() {
+    let mut store = Store::default();
+    let start = date("2026-06-01");
+    store
+        .add_reminder(&ReminderDraft {
+            rule: Some(Rule {
+                frequency: Frequency::Days,
+                interval: 1,
+                ending: Ending::Count(4),
+            }),
+            ..common::reminder_draft("Standup Ping", start)
+        })
+        .unwrap();
+    store.ensure(date("2026-06-10")).unwrap();
+    let mut ids: Vec<_> = store.reminders.values().collect();
+    ids.sort_by_key(|r| r.date);
+    let ids: Vec<_> = ids.into_iter().map(|r| r.id).collect();
+    assert_eq!(ids.len(), 4);
+
+    store
+        .edit_reminder(
+            ids[2],
+            &common::reminder_draft("Custom Day 3", date("2026-06-03")),
+            false,
+            date("2026-06-10"),
+        )
+        .unwrap();
+    assert_eq!(store.reminders[&ids[2]].title, "Custom Day 3");
+    assert!(store.reminders[&ids[2]].occurrence.as_ref().unwrap().modified);
+
+    store
+        .remove_reminder(ids[1], true)
+        .unwrap();
+    assert!(store.reminders.contains_key(&ids[0]));
+    assert!(!store.reminders.contains_key(&ids[1]));
+    assert!(store.reminders.contains_key(&ids[2]));
+    assert!(!store.reminders.contains_key(&ids[3]));
+}

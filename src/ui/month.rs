@@ -180,6 +180,7 @@ impl CalendarApp {
                         date,
                         self.selected,
                         self.today,
+                        self.now_time,
                         width,
                         &self.month_layouts[&date],
                         &self.completions,
@@ -256,33 +257,46 @@ pub(super) fn month_layout(
         let day = month + Duration::days(i64::from(n));
         let col = ((offset + n) % 7) as usize;
         let card_width = month_card_width(col_edges, col);
-        let day_events = snapshot.index.events_on(day);
-        let day_tasks = snapshot.index.on(day);
-        let mut offsets = Vec::with_capacity(day_events.len() + day_tasks.len() + 1);
+        let day_items = snapshot.index.day_items_on(day);
+        let mut offsets = Vec::with_capacity(day_items.len() + 1);
         let mut total = 0.0;
         offsets.push(total);
-        for id in day_events {
-            total += event_height(
-                ui,
-                &snapshot.store.events[id],
-                card_width,
-                today,
-                false,
-                false,
-                TaskView::Month,
-            ) + TASK_GAP;
-            offsets.push(total);
-        }
-        for id in day_tasks {
-            total += task_height(
-                ui,
-                &snapshot.store.tasks[id],
-                card_width,
-                today,
-                false,
-                false,
-                TaskView::Month,
-            ) + TASK_GAP;
+        for item in day_items {
+            match *item {
+                DayItem::Event(id) => {
+                    total += event_height(
+                        ui,
+                        &snapshot.store.events[&id],
+                        card_width,
+                        today,
+                        false,
+                        false,
+                        TaskView::Month,
+                    ) + TASK_GAP;
+                }
+                DayItem::Reminder(id) => {
+                    total += reminder_height(
+                        ui,
+                        &snapshot.store.reminders[&id],
+                        card_width,
+                        today,
+                        false,
+                        false,
+                        TaskView::Month,
+                    ) + TASK_GAP;
+                }
+                DayItem::Task(id) => {
+                    total += task_height(
+                        ui,
+                        &snapshot.store.tasks[&id],
+                        card_width,
+                        today,
+                        false,
+                        false,
+                        TaskView::Month,
+                    ) + TASK_GAP;
+                }
+            }
             offsets.push(total);
         }
         let h = MONTH_TASK_TOP + total;
@@ -344,6 +358,7 @@ fn draw_month(
     month: Date,
     selected: Date,
     today: Date,
+    now_time: Time,
     width: f32,
     layout: &MonthLayout,
     completions: &TaskCompletions,
@@ -442,13 +457,11 @@ fn draw_month(
             let task_y = rect.min.y + MONTH_TASK_TOP;
             let mut child_hit = date_response.hovered();
             let offsets = &layout.days[&day];
-            let day_events = snapshot.index.events_on(day);
-            let day_tasks = snapshot.index.on(day);
-            let total_items = day_events.len() + day_tasks.len();
+            let day_items = snapshot.index.day_items_on(day);
             let first = offsets
                 .partition_point(|y| *y + task_y < ui.clip_rect().min.y)
                 .saturating_sub(1);
-            for n in first..total_items {
+            for (n, item) in day_items.iter().enumerate().skip(first) {
                 if task_y + offsets[n] > ui.clip_rect().max.y {
                     break;
                 }
@@ -462,33 +475,49 @@ fn draw_month(
                         .interact_pos()
                         .is_some_and(|p| item_rect.contains(p))
                 });
-                if n < day_events.len() {
-                    let e = &snapshot.store.events[&day_events[n]];
-                    draw_event(
-                        ui,
-                        e,
-                        item_rect,
-                        day,
-                        today,
-                        false,
-                        false,
-                        TaskView::Month,
-                        actions,
-                    );
-                } else {
-                    let id = day_tasks[n - day_events.len()];
-                    let t = &snapshot.store.tasks[&id];
-                    draw_task(
-                        ui,
-                        t,
-                        item_rect,
-                        today,
-                        false,
-                        false,
-                        TaskView::Month,
-                        completions.state(id),
-                        actions,
-                    );
+                match *item {
+                    DayItem::Event(id) => {
+                        let e = &snapshot.store.events[&id];
+                        draw_event(
+                            ui,
+                            e,
+                            item_rect,
+                            day,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                            actions,
+                        );
+                    }
+                    DayItem::Reminder(id) => {
+                        let r = &snapshot.store.reminders[&id];
+                        draw_reminder(
+                            ui,
+                            r,
+                            item_rect,
+                            today,
+                            now_time,
+                            false,
+                            false,
+                            TaskView::Month,
+                            actions,
+                        );
+                    }
+                    DayItem::Task(id) => {
+                        let t = &snapshot.store.tasks[&id];
+                        draw_task(
+                            ui,
+                            t,
+                            item_rect,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                            completions.state(id),
+                            actions,
+                        );
+                    }
                 }
             }
             if response.clicked() && !child_hit

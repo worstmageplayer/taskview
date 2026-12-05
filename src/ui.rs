@@ -3,7 +3,7 @@ use crate::{
     model::*,
     worker::{Command, SavedChange, Snapshot, Worker},
 };
-use chrono::{Datelike, Duration, Local};
+use chrono::{Datelike, Duration, Local, Timelike};
 use eframe::egui::{self, *};
 use eframe::egui::Event;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -11,13 +11,16 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 mod components;
 use components::{
     Notification, NotificationBanner, NotificationEvent, TaskCompletion, TaskView, draw_event,
-    draw_task, event_height, task_height,
+    draw_reminder, draw_task, draw_timeline_event, draw_timeline_reminder, draw_timeline_task,
+    event_height, reminder_height, task_height,
 };
 mod calendar_style;
 use calendar_style::{
     DateMarker, day_surface, month_day_fill, month_weekday, year_date_markers, year_month_height,
     year_month_title, year_month_weekday, year_task_badge,
 };
+mod day_timeline;
+use day_timeline::*;
 pub(crate) mod editor;
 use editor::*;
 mod finance;
@@ -103,8 +106,10 @@ use transition::*;
 #[derive(Clone, Copy)]
 enum Action {
     New(Option<Date>),
+    NewEventAt(Date, Time, Option<Time>),
     Edit(Id),
     EditEvent(Id),
+    EditReminder(Id),
     EditTransaction(Id),
     Toggle(Id),
     Day(Date),
@@ -253,6 +258,65 @@ struct TaskNotice {
     action: TaskNoticeAction,
 }
 
+fn sort_sidebar_rows(rows: &mut [Row], store: &Store) {
+    rows.sort_by_key(|row| match row {
+        Row::Event(id, display_date) => {
+            let e = &store.events[id];
+            let span = e.day_time_span(*display_date);
+            let start_min = span.map(|(s, _)| s);
+            let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
+            (
+                *display_date,
+                start_min,
+                0u8,
+                end_min,
+                0u32,
+                e.title.to_lowercase(),
+                e.id,
+            )
+        }
+        Row::Reminder(id) => {
+            let r = &store.reminders[id];
+            let (date, time) = r.effective_local_date_time();
+            let start_min = time.map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+            (
+                date,
+                start_min,
+                1u8,
+                u16::MAX,
+                0u32,
+                r.title.to_lowercase(),
+                r.id,
+            )
+        }
+        Row::Task(id) => {
+            let t = &store.tasks[id];
+            let date = t.due.unwrap_or(Date::MAX);
+            let start_min = t
+                .effective_local_time()
+                .map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+            (
+                date,
+                start_min,
+                2u8,
+                u16::MAX,
+                t.priority,
+                t.title.to_lowercase(),
+                t.id,
+            )
+        }
+        _ => (
+            Date::MAX,
+            None,
+            3u8,
+            u16::MAX,
+            u32::MAX,
+            String::new(),
+            u64::MAX,
+        ),
+    });
+}
+
 fn notice_title(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -272,6 +336,9 @@ pub struct CalendarApp {
     worker: Worker,
     snapshot: Option<Arc<Snapshot>>,
     today: Date,
+    now_time: Time,
+    #[cfg(test)]
+    fixed_now_time: Option<Time>,
     selected: Date,
     stage: Stage,
     stage_zoom: Option<StageZoom>,
@@ -306,6 +373,7 @@ pub struct CalendarApp {
     ics_import: Option<IcsImportDialog>,
     calendar_sidebar: Rows,
     day_rows: Rows,
+    day_timeline: DayTimelineState,
     day_flights: sidebar_motion::DaySidebarFlights,
     list_state: ListState,
     hidden_rows_dirty: bool,
@@ -349,6 +417,9 @@ impl CalendarApp {
             worker,
             snapshot: None,
             today,
+            now_time: Local::now().time(),
+            #[cfg(test)]
+            fixed_now_time: None,
             selected: today,
             stage: Stage::Month,
             stage_zoom: None,
@@ -383,6 +454,7 @@ impl CalendarApp {
             ics_import: None,
             calendar_sidebar: Rows::default(),
             day_rows: Rows::default(),
+            day_timeline: DayTimelineState::default(),
             day_flights: sidebar_motion::DaySidebarFlights::default(),
             list_state: ListState::default(),
             hidden_rows_dirty: true,
@@ -461,6 +533,7 @@ impl CalendarApp {
         let deletion_message = match &command {
             Command::Remove(_, true)
             | Command::RemoveEvent(_, true)
+            | Command::RemoveReminder(_, true)
             | Command::RemoveTransaction(_, true) => {
                 Some("This and Future Occurrences Deleted".to_owned())
             }
@@ -480,6 +553,15 @@ impl CalendarApp {
                     .map_or_else(
                         || "Event Deleted".to_owned(),
                         |ev| format!("Deleted “{}”", notice_title(&ev.title)),
+                    ),
+            ),
+            Command::RemoveReminder(id, false) => Some(
+                self.snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.store.reminders.get(id))
+                    .map_or_else(
+                        || "Reminder Deleted".to_owned(),
+                        |rem| format!("Deleted “{}”", notice_title(&rem.title)),
                     ),
             ),
             Command::RemoveTransaction(id, false) => Some(
@@ -1135,50 +1217,65 @@ impl CalendarApp {
             self.sidebar_overdue.clone_from(&s.index.overdue);
             let mut rows = self.overdue_rows(&s);
             let today_events = s.index.events_on(self.today);
+            let today_reminders: Vec<Id> = s
+                .index
+                .reminders_on(self.today)
+                .iter()
+                .copied()
+                .filter(|id| !s.store.reminders[id].is_auto_completed(self.today, self.now_time))
+                .collect();
             let today_tasks = s.index.on(self.today);
             if self.sidebar_excluded_date() != Some(self.today)
-                && (!today_events.is_empty() || !today_tasks.is_empty())
+                && (!today_events.is_empty()
+                    || !today_reminders.is_empty()
+                    || !today_tasks.is_empty())
             {
                 rows.push(Row::Today);
-                rows.extend(
-                    today_events
-                        .iter()
-                        .copied()
-                        .map(|id| Row::Event(id, self.today)),
-                );
-                rows.extend(today_tasks.iter().copied().map(Row::Task));
+                let mut today_rows: Vec<Row> = today_events
+                    .iter()
+                    .copied()
+                    .map(|id| Row::Event(id, self.today))
+                    .chain(today_reminders.into_iter().map(Row::Reminder))
+                    .chain(today_tasks.iter().copied().map(Row::Task))
+                    .collect();
+                sort_sidebar_rows(&mut today_rows, &s.store);
+                rows.extend(today_rows);
             }
             if !s.index.undated.is_empty() {
                 rows.push(Row::Undated);
                 rows.extend(s.index.undated.iter().copied().map(Row::Task));
             }
             let later_events = self.later_sidebar_event_ids(&s);
+            let later_reminders = self.later_sidebar_reminder_ids(&s);
             let ids = self.later_sidebar_ids(&s);
-            if !later_events.is_empty() || !ids.is_empty() {
+            if !later_events.is_empty() || !later_reminders.is_empty() || !ids.is_empty() {
                 rows.push(Row::Later);
-                rows.extend(
-                    later_events
-                        .into_iter()
-                        .map(|id| Row::Event(id, s.store.events[&id].start)),
-                );
-                rows.extend(ids.into_iter().map(Row::Task));
+                let mut later_rows: Vec<Row> = later_events
+                    .into_iter()
+                    .map(|id| Row::Event(id, s.store.events[&id].start))
+                    .chain(later_reminders.into_iter().map(Row::Reminder))
+                    .chain(ids.into_iter().map(Row::Task))
+                    .collect();
+                sort_sidebar_rows(&mut later_rows, &s.store);
+                rows.extend(later_rows);
             }
             Some(rows)
         } else {
             None
         };
-        let mut next_day: Vec<Row> = s
-            .index
-            .events_on(self.selected)
+        let day_items = s.index.day_items_on(self.selected);
+        let next_day: Vec<Row> = day_items
             .iter()
-            .map(|id| Row::Event(*id, self.selected))
-            .chain(s.index.on(self.selected).iter().map(|id| Row::Task(*id)))
+            .copied()
+            .filter(|item| item_time_span(*item, &s.store, self.selected).is_none())
+            .map(|item| match item {
+                DayItem::Event(id) => Row::Event(id, self.selected),
+                DayItem::Reminder(id) => Row::Reminder(id),
+                DayItem::Task(id) => Row::Task(id),
+            })
             .collect();
-        if next_day.is_empty() {
-            next_day.push(Row::Empty(
-                "A little breathing room. Add a task when you're ready.".into(),
-            ));
-        }
+        self.day_timeline
+            .set_items(self.selected, &s.store, day_items);
         self.day_flights.prepare_refresh(
             &self.context,
             &s,
@@ -1208,6 +1305,14 @@ impl CalendarApp {
         (self.is_calendar() && self.stage == Stage::Day).then_some(self.selected)
     }
 
+    fn current_time(&self) -> Time {
+        #[cfg(test)]
+        if let Some(fixed) = self.fixed_now_time {
+            return fixed;
+        }
+        Local::now().time()
+    }
+
     fn later_sidebar_event_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
         let mut ids = snapshot.index.later_events(&snapshot.store, self.today);
         if let Some(day) = self
@@ -1215,6 +1320,19 @@ impl CalendarApp {
             .filter(|date| *date > self.today)
         {
             ids.retain(|id| snapshot.store.events[id].start != day);
+        }
+        ids
+    }
+
+    fn later_sidebar_reminder_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
+        let mut ids = snapshot
+            .index
+            .later_reminders(&snapshot.store, self.today, self.now_time);
+        if let Some(day) = self
+            .sidebar_excluded_date()
+            .filter(|date| *date > self.today)
+        {
+            ids.retain(|id| snapshot.store.reminders[id].effective_date() != day);
         }
         ids
     }
@@ -1495,6 +1613,9 @@ impl CalendarApp {
                     Editor::new(due, self.today)
                 });
             }
+            Action::NewEventAt(date, start, end) if self.can_create_task() => {
+                self.editor = Some(Editor::new_event_at(date, start, end, self.today));
+            }
             Action::Edit(id) => {
                 if let Some(s) = &self.snapshot
                     && s.store.tasks.contains_key(&id)
@@ -1515,6 +1636,17 @@ impl CalendarApp {
                         .is_none_or(|old| old.store.events.contains_key(&id))
                 {
                     self.editor = Some(Editor::edit_event(id, &s.store, self.today));
+                }
+            }
+            Action::EditReminder(id) => {
+                if let Some(s) = &self.snapshot
+                    && s.store.reminders.contains_key(&id)
+                    && self
+                        .rollback_snapshot
+                        .as_ref()
+                        .is_none_or(|old| old.store.reminders.contains_key(&id))
+                {
+                    self.editor = Some(Editor::edit_reminder(id, &s.store, self.today));
                 }
             }
             Action::EditTransaction(id) => {
@@ -1657,7 +1789,38 @@ impl CalendarApp {
         if let Some(zoom) = &self.stage_zoom {
             self.selected = zoom.date;
         }
-        ctx.request_repaint_after(std::time::Duration::from_secs(30));
+        let current_time = self.current_time();
+        if current_time != self.now_time {
+            let old_time = self.now_time;
+            self.now_time = current_time;
+            let reminder_changed = self.snapshot.as_ref().is_some_and(|s| {
+                s.index.reminders_on(self.today).iter().any(|id| {
+                    let r = &s.store.reminders[id];
+                    r.is_auto_completed(self.today, old_time)
+                        != r.is_auto_completed(self.today, current_time)
+                })
+            });
+            if reminder_changed {
+                self.hidden_rows_dirty = true;
+                self.refresh_rows(true);
+            }
+        }
+        let next_repaint = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| {
+                s.index
+                    .reminders_on(self.today)
+                    .iter()
+                    .filter_map(|id| {
+                        let (_, rt) = s.store.reminders[id].effective_local_date_time();
+                        rt.filter(|&t| t > self.now_time)
+                            .map(|t| (t - self.now_time).num_seconds().max(1) as u64)
+                    })
+                    .min()
+            })
+            .map_or(30, |secs| secs.min(30));
+        ctx.request_repaint_after(std::time::Duration::from_secs(next_repaint));
         let now = Local::now().date_naive();
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
             i.raw
@@ -1972,6 +2135,7 @@ impl CalendarApp {
                                 &mut self.calendar_sidebar,
                                 &snapshot,
                                 self.today,
+                                self.now_time,
                                 false,
                                 overdue,
                                 undated,
@@ -2046,6 +2210,7 @@ impl CalendarApp {
                                     ui,
                                     &snapshot,
                                     self.today,
+                                    self.now_time,
                                     self.list_view,
                                     &self.completions,
                                     &mut actions,
@@ -2053,12 +2218,34 @@ impl CalendarApp {
                             } else {
                                 match self.stage {
                                     Stage::Month => self.months(ui, &snapshot, &mut actions),
-                                    Stage::Year => self.years(
-                                        ui,
-                                        &count_on,
-                                        &|date| snapshot.index.event_colors_on(&snapshot.store, date),
-                                        &mut actions,
-                                    ),
+                                    Stage::Year => {
+                                        let today = self.today;
+                                        let now_time = self.now_time;
+                                        self.years(
+                                            ui,
+                                            &count_on,
+                                            &|date| {
+                                                let mut dots: Vec<Color32> = snapshot
+                                                    .index
+                                                    .event_colors_on(&snapshot.store, date)
+                                                    .into_iter()
+                                                    .map(theme::event_color)
+                                                    .collect();
+                                                if dots.len() < 3
+                                                    && snapshot.index.has_active_reminders_on(
+                                                        &snapshot.store,
+                                                        date,
+                                                        today,
+                                                        now_time,
+                                                    )
+                                                {
+                                                    dots.push(ACCENT);
+                                                }
+                                                dots
+                                            },
+                                            &mut actions,
+                                        );
+                                    }
                                     Stage::Day => {}
                                 }
                             }
@@ -2296,15 +2483,14 @@ impl CalendarApp {
         let content = Rect::from_min_max(pos2(inner.left(), marker.bottom() + 12.0), inner.max);
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(content));
-            render_rows(
+            self.day_timeline.render(
                 ui,
-                TaskView::Day,
-                &mut self.day_rows,
-                snapshot,
+                content,
+                self.selected,
                 self.today,
-                true,
-                0,
-                0,
+                self.now_time,
+                snapshot,
+                &mut self.day_rows,
                 &self.completions,
                 actions,
             );

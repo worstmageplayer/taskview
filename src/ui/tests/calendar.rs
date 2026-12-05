@@ -317,20 +317,34 @@ fn ordinary_scrolling_works_in_every_view_and_sidebar() {
             timed_frame(&mut app, &ctx, 0.03, vec![], Modifiers::NONE);
         }
         let before = app.calendar_paint.as_ref().unwrap().clone();
-        scroll_view(&mut app, &ctx, pos2(400.0, 350.0));
+        let before_timeline_scroll = app.day_timeline.scroll_top;
+        let scroll_pos = if stage == Stage::Day {
+            pos2(400.0, 450.0)
+        } else {
+            pos2(400.0, 350.0)
+        };
+        scroll_view(&mut app, &ctx, scroll_pos);
         let after = app.calendar_paint.as_ref().unwrap();
-        assert!(
-            before.elements.iter().any(|(k, v)| !matches!(
-                k,
-                ElementId::MonthSurface(_) | ElementId::DaySurface(_)
-            ) && after.elements.get(k).is_some_and(|a| a
-                .bounds
-                .center()
-                .y
-                < v.bounds.center().y - 1.0)),
-            "calendar did not scroll at stage {}",
-            stage as u8
-        );
+        if stage == Stage::Day {
+            assert!(
+                app.day_timeline.scroll_top > before_timeline_scroll + 1.0,
+                "calendar did not scroll at stage {}",
+                stage as u8
+            );
+        } else {
+            assert!(
+                before.elements.iter().any(|(k, v)| !matches!(
+                    k,
+                    ElementId::MonthSurface(_) | ElementId::DaySurface(_)
+                ) && after.elements.get(k).is_some_and(|a| a
+                    .bounds
+                    .center()
+                    .y
+                    < v.bounds.center().y - 1.0)),
+                "calendar did not scroll at stage {}",
+                stage as u8
+            );
+        }
     }
     app.list = true;
     app.refresh(true);
@@ -496,6 +510,7 @@ fn day_marker_and_today_highlight_remain_fixed_while_tasks_scroll() {
     app.snapshot = Some(Arc::new(Snapshot::new(store, app.today)));
     app.stage = Stage::Day;
     app.reset_calendar();
+    app.day_timeline.pinned_expanded = true;
     let before = timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
     let geometry = app.calendar_paint.as_ref().unwrap().clone();
     let panel = geometry.elements[&ElementId::DaySurface(app.today)].bounds;
@@ -512,7 +527,7 @@ fn day_marker_and_today_highlight_remain_fixed_while_tasks_scroll() {
     assert_eq!(panel.right() - card.right(), 16.0);
     assert_eq!(card.top() - marker.bottom(), 12.0);
 
-    let after = scroll_view(&mut app, &ctx, pos2(400.0, 350.0));
+    let after = scroll_view(&mut app, &ctx, card.center());
     let paint = app.calendar_paint.as_ref().unwrap();
     for key in [
         ElementId::DaySurface(app.today),

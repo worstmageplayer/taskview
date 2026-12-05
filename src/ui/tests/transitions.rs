@@ -551,7 +551,14 @@ fn year_marker_badge_and_prepared_animation_share_exact_glyph_alignment() {
             mini_month(
                 ui,
                 &count_on,
-                &|date| snapshot.index.event_colors_on(&snapshot.store, date),
+                &|date| {
+                    snapshot
+                        .index
+                        .event_colors_on(&snapshot.store, date)
+                        .into_iter()
+                        .map(theme::event_color)
+                        .collect()
+                },
                 month(today),
                 today,
                 None,

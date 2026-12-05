@@ -2,10 +2,10 @@ use super::theme::*;
 use super::{
     Action, CalendarApp, DateMarker, ListView, MIN_CALENDAR_SIDEBAR_WIDTH, MIN_MONTH_DAY_WIDTH,
     MONTH_GAP, OUTER_GUTTER, SIDEBAR_WIDTH, TASK_GAP, TaskCompletions, TaskView, components,
-    draw_event, draw_task, event_height, galley, motion, paint_aligned_text, task_height,
-    transition::paint_index,
+    draw_event, draw_reminder, draw_task, event_height, galley, motion, paint_aligned_text,
+    reminder_height, task_height, transition::paint_index,
 };
-use crate::model::{Date, Id, label};
+use crate::model::{Date, DayItem, Id, Time, label, sort_day_items};
 use crate::worker::Snapshot;
 use eframe::egui::*;
 use std::collections::BTreeMap;
@@ -26,8 +26,7 @@ const TODAY_PILL_SIZE: Vec2 = vec2(36.0, 26.0);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DateGroup {
     pub(super) date: Date,
-    pub(super) events: Vec<Id>,
-    pub(super) tasks: Vec<Id>,
+    pub(super) items: Vec<DayItem>,
 }
 
 #[derive(Clone)]
@@ -268,21 +267,26 @@ impl ListState {
             } else {
                 HEADER_HEIGHT
             };
-            let mut task_offsets = Vec::with_capacity(group.events.len() + group.tasks.len() + 1);
+            let mut task_offsets = Vec::with_capacity(group.items.len() + 1);
             task_offsets.push(0.0);
-            for id in &group.events {
-                let h = snapshot.store.events.get(id).map_or(0.0, |e| {
-                    event_height(ui, e, card_width, today, false, true, TaskView::List) + TASK_GAP
-                });
+            for item in &group.items {
+                let h = match *item {
+                    DayItem::Event(id) => snapshot.store.events.get(&id).map_or(0.0, |e| {
+                        event_height(ui, e, card_width, today, false, true, TaskView::List)
+                            + TASK_GAP
+                    }),
+                    DayItem::Reminder(id) => snapshot.store.reminders.get(&id).map_or(0.0, |r| {
+                        reminder_height(ui, r, card_width, today, false, true, TaskView::List)
+                            + TASK_GAP
+                    }),
+                    DayItem::Task(id) => snapshot.store.tasks.get(&id).map_or(0.0, |t| {
+                        task_height(ui, t, card_width, today, false, true, TaskView::List)
+                            + TASK_GAP
+                    }),
+                };
                 task_offsets.push(task_offsets.last().unwrap() + h);
             }
-            for id in &group.tasks {
-                let h = snapshot.store.tasks.get(id).map_or(0.0, |t| {
-                    task_height(ui, t, card_width, today, false, true, TaskView::List) + TASK_GAP
-                });
-                task_offsets.push(task_offsets.last().unwrap() + h);
-            }
-            let content_height = if group.events.is_empty() && group.tasks.is_empty() {
+            let content_height = if group.items.is_empty() {
                 EMPTY_HEIGHT
             } else {
                 (*task_offsets.last().unwrap() - TASK_GAP).max(0.0)
@@ -322,7 +326,11 @@ impl ListState {
         view: ListView,
     ) -> Option<f32> {
         for (g_idx, group) in groups.iter().enumerate() {
-            if let Some(t_idx) = group.tasks.iter().position(|candidate| *candidate == id) {
+            if let Some(item_idx) = group
+                .items
+                .iter()
+                .position(|candidate| *candidate == DayItem::Task(id))
+            {
                 let header_height = if group.date == today && view == ListView::Tasks {
                     TODAY_HEADER_HEIGHT
                 } else {
@@ -333,7 +341,7 @@ impl ListState {
                         + GROUP_INSET
                         + header_height
                         + HEADER_CONTENT_GAP
-                        + group_task_offsets[g_idx][group.events.len() + t_idx],
+                        + group_task_offsets[g_idx][item_idx],
                 );
             }
         }
@@ -469,6 +477,7 @@ impl ListState {
         ui: &mut Ui,
         snapshot: &Snapshot,
         today: Date,
+        now_time: Time,
         view: ListView,
         completions: &TaskCompletions,
         actions: &mut Vec<Action>,
@@ -582,9 +591,7 @@ impl ListState {
                 );
                 Self::paint_group_header(ui, header_rect, group_date, today, view);
                 let content_top = header_rect.bottom() + HEADER_CONTENT_GAP;
-                let event_count = self.groups[g_idx].events.len();
-                let task_count = self.groups[g_idx].tasks.len();
-                let total_count = event_count + task_count;
+                let total_count = self.groups[g_idx].items.len();
                 if total_count == 0 {
                     let text = galley(
                         ui,
@@ -608,68 +615,88 @@ impl ListState {
                     let natural_card_top = content_top + item_offset;
                     let card_height =
                         self.group_task_offsets[g_idx][item_idx + 1] - item_offset - TASK_GAP;
-                    if item_idx < event_count {
-                        let id = self.groups[g_idx].events[item_idx];
-                        let Some(event) = snapshot.store.events.get(&id) else {
-                            continue;
-                        };
-                        let card_rect = Rect::from_min_size(
-                            pos2(header_rect.left(), natural_card_top),
-                            vec2(card_width, card_height),
-                        );
-                        draw_event(
-                            ui,
-                            event,
-                            card_rect,
-                            group_date,
-                            today,
-                            false,
-                            true,
-                            TaskView::List,
-                            actions,
-                        );
-                        continue;
-                    }
-                    let t_idx = item_idx - event_count;
-                    let id = self.groups[g_idx].tasks[t_idx];
-                    let Some(task) = snapshot.store.tasks.get(&id) else {
-                        continue;
-                    };
-                    let card_top = if shift_remaining > 0.0
-                        && let Some(prev) = self
-                            .row_shift
-                            .as_ref()
-                            .and_then(|s| s.task_tops.get(&id))
-                            .copied()
-                    {
-                        lerp(natural_card_top..=prev, shift_remaining)
-                    } else {
-                        natural_card_top
-                    };
-                    next_task_tops.insert(id, card_top);
-                    let card_rect = Rect::from_min_size(
-                        pos2(header_rect.left(), card_top),
-                        vec2(card_width, card_height),
-                    );
-                    if focus == Some(id) && ui.is_rect_visible(card_rect) {
-                        ui.memory_mut(|m| {
-                            m.request_focus(ui.scope_id().with((TaskView::List.salt(), id)))
-                        });
-                    }
-                    let paint_start = paint_index(ui);
-                    draw_task(
-                        ui,
-                        task,
-                        card_rect,
-                        today,
-                        false,
-                        true,
-                        TaskView::List,
-                        completions.state(id),
-                        actions,
-                    );
-                    if ui.is_rect_visible(card_rect) {
-                        self.record_card(ui, id, card_rect, paint_start);
+                    match self.groups[g_idx].items[item_idx] {
+                        DayItem::Event(id) => {
+                            let Some(event) = snapshot.store.events.get(&id) else {
+                                continue;
+                            };
+                            let card_rect = Rect::from_min_size(
+                                pos2(header_rect.left(), natural_card_top),
+                                vec2(card_width, card_height),
+                            );
+                            draw_event(
+                                ui,
+                                event,
+                                card_rect,
+                                group_date,
+                                today,
+                                false,
+                                true,
+                                TaskView::List,
+                                actions,
+                            );
+                        }
+                        DayItem::Reminder(id) => {
+                            let Some(reminder) = snapshot.store.reminders.get(&id) else {
+                                continue;
+                            };
+                            let card_rect = Rect::from_min_size(
+                                pos2(header_rect.left(), natural_card_top),
+                                vec2(card_width, card_height),
+                            );
+                            draw_reminder(
+                                ui,
+                                reminder,
+                                card_rect,
+                                today,
+                                now_time,
+                                false,
+                                true,
+                                TaskView::List,
+                                actions,
+                            );
+                        }
+                        DayItem::Task(id) => {
+                            let Some(task) = snapshot.store.tasks.get(&id) else {
+                                continue;
+                            };
+                            let card_top = if shift_remaining > 0.0
+                                && let Some(prev) = self
+                                    .row_shift
+                                    .as_ref()
+                                    .and_then(|s| s.task_tops.get(&id))
+                                    .copied()
+                            {
+                                lerp(natural_card_top..=prev, shift_remaining)
+                            } else {
+                                natural_card_top
+                            };
+                            next_task_tops.insert(id, card_top);
+                            let card_rect = Rect::from_min_size(
+                                pos2(header_rect.left(), card_top),
+                                vec2(card_width, card_height),
+                            );
+                            if focus == Some(id) && ui.is_rect_visible(card_rect) {
+                                ui.memory_mut(|m| {
+                                    m.request_focus(ui.scope_id().with((TaskView::List.salt(), id)))
+                                });
+                            }
+                            let paint_start = paint_index(ui);
+                            draw_task(
+                                ui,
+                                task,
+                                card_rect,
+                                today,
+                                false,
+                                true,
+                                TaskView::List,
+                                completions.state(id),
+                                actions,
+                            );
+                            if ui.is_rect_visible(card_rect) {
+                                self.record_card(ui, id, card_rect, paint_start);
+                            }
+                        }
                     }
                 }
             }
@@ -924,11 +951,9 @@ impl CalendarApp {
                     .filter(|id| self.completions.done(&s.store.tasks[id]))
                     .collect();
                 if !tasks.is_empty() {
-                    groups.push(DateGroup {
-                        date,
-                        events: Vec::new(),
-                        tasks,
-                    });
+                    let mut items: Vec<DayItem> = tasks.into_iter().map(DayItem::Task).collect();
+                    sort_day_items(&mut items, &s.store, date);
+                    groups.push(DateGroup { date, items });
                 }
             }
         } else {
@@ -938,7 +963,11 @@ impl CalendarApp {
             for &date in s.index.event_dates.range(self.today..).map(|(d, _)| d) {
                 all_dates.insert(date);
             }
+            for &date in s.index.reminder_dates.range(self.today..).map(|(d, _)| d) {
+                all_dates.insert(date);
+            }
             let mut shown_event_series: BTreeMap<Id, Id> = BTreeMap::new();
+            let mut shown_reminder_series: BTreeMap<Id, Id> = BTreeMap::new();
             for date in all_dates {
                 let events: Vec<Id> = if date >= self.today {
                     s.index
@@ -955,6 +984,28 @@ impl CalendarApp {
                 } else {
                     Vec::new()
                 };
+                let reminders: Vec<Id> = if date >= self.today {
+                    s.index
+                        .reminders_on(date)
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            let reminder = &s.store.reminders[id];
+                            if reminder.is_auto_completed(self.today, self.now_time) {
+                                return false;
+                            }
+                            let Some(occurrence) = &reminder.occurrence else {
+                                return true;
+                            };
+                            *shown_reminder_series
+                                .entry(occurrence.series)
+                                .or_insert(*id)
+                                == *id
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let tasks: Vec<Id> = s
                     .index
                     .on(date)
@@ -962,14 +1013,16 @@ impl CalendarApp {
                     .copied()
                     .filter(|id| !self.completions.done(&s.store.tasks[id]))
                     .collect();
-                if events.is_empty() && tasks.is_empty() && date != self.today {
+                if events.is_empty() && reminders.is_empty() && tasks.is_empty() && date != self.today
+                {
                     continue;
                 }
-                groups.push(DateGroup {
-                    date,
-                    events,
-                    tasks,
-                });
+                let mut items = Vec::with_capacity(events.len() + reminders.len() + tasks.len());
+                items.extend(events.into_iter().map(DayItem::Event));
+                items.extend(reminders.into_iter().map(DayItem::Reminder));
+                items.extend(tasks.into_iter().map(DayItem::Task));
+                sort_day_items(&mut items, &s.store, date);
+                groups.push(DateGroup { date, items });
             }
         }
         self.list_state.set_data(groups, undated);

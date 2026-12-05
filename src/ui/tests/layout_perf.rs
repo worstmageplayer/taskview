@@ -321,7 +321,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
         app.list_state
             .groups
             .iter()
-            .any(|g| g.tasks.contains(&overdue))
+            .any(|g| g.items.contains(&DayItem::Task(overdue)))
     );
     store.toggle(overdue).unwrap();
     publish(&store, Some(overdue), &mut app);
@@ -329,7 +329,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
         !app.list_state
             .groups
             .iter()
-            .any(|g| g.tasks.contains(&overdue))
+            .any(|g| g.items.contains(&DayItem::Task(overdue)))
     );
 
     app.list = false;

@@ -2,8 +2,8 @@
 
 use crate::{
     model::{
-        Date, Draft, Ending, EventColor, EventDraft, FinanceEntry, FlowKind, Frequency, Rule,
-        Store, TransactionDraft,
+        Date, Draft, Ending, EventColor, EventDraft, FinanceEntry, FlowKind, Frequency,
+        ReminderDraft, Rule, Store, TransactionDraft,
     },
     ui::{CalendarApp, editor::Editor, style},
     worker::{Command, Reply, Snapshot, Worker},
@@ -70,6 +70,19 @@ pub(crate) fn event_draft(title: &str, start: Date) -> EventDraft {
         url: None,
         ics_uid: None,
         color: EventColor::default(),
+        rule: None,
+    }
+}
+
+pub(crate) fn reminder_draft(title: &str, date: Date) -> ReminderDraft {
+    ReminderDraft {
+        title: title.into(),
+        notes: String::new(),
+        date,
+        time: None,
+        timezone: None,
+        location: None,
+        url: None,
         rule: None,
     }
 }

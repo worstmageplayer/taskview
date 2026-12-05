@@ -577,7 +577,14 @@ impl Gallery {
                             .copied()
                             .unwrap_or_default()
                     },
-                    &|date| snapshot.index.event_colors_on(&snapshot.store, date),
+                    &|date| {
+                        snapshot
+                            .index
+                            .event_colors_on(&snapshot.store, date)
+                            .into_iter()
+                            .map(theme::event_color)
+                            .collect()
+                    },
                     date,
                     today,
                     None,

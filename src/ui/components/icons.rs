@@ -32,10 +32,11 @@ pub(crate) enum Icon {
     Minus,
     OverdueAlert,
     Import,
+    Bell,
 }
 
 impl Icon {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Repeat,
         Self::EditPencil,
         Self::Calendar,
@@ -48,6 +49,7 @@ impl Icon {
         Self::Minus,
         Self::OverdueAlert,
         Self::Import,
+        Self::Bell,
     ];
 
     pub(crate) const fn name(self) -> &'static str {
@@ -64,6 +66,7 @@ impl Icon {
             Self::Minus => "Minus",
             Self::OverdueAlert => "Overdue Alert",
             Self::Import => "Import",
+            Self::Bell => "Bell",
         }
     }
 }
@@ -328,6 +331,29 @@ fn collect_shapes(
                     pt(4.6, 3.8),
                     pt(4.6, 1.4),
                 ],
+                stroke,
+            );
+        }
+        Icon::Bell => {
+            push_round_polyline(
+                out,
+                vec![
+                    pt(-4.2, 2.2),
+                    pt(-3.2, 0.8),
+                    pt(-3.2, -1.4),
+                    pt(-2.1, -3.4),
+                    pt(0.0, -4.2),
+                    pt(2.1, -3.4),
+                    pt(3.2, -1.4),
+                    pt(3.2, 0.8),
+                    pt(4.2, 2.2),
+                    pt(-4.2, 2.2),
+                ],
+                stroke,
+            );
+            push_round_polyline(
+                out,
+                vec![pt(-1.2, 3.6), pt(0.0, 4.3), pt(1.2, 3.6)],
                 stroke,
             );
         }

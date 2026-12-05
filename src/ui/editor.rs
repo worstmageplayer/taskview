@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum EditorKind {
     Task,
     Event,
+    Reminder,
     Transaction,
 }
 
@@ -593,6 +594,38 @@ impl Form {
         draft.validate()?;
         Ok(draft)
     }
+
+    pub(super) fn reminder_draft(&self, allow_rule: bool) -> Result<ReminderDraft> {
+        let date = self.due_date()?.ok_or("Reminders require a date.")?;
+        let time = if self.start_time.trim().is_empty() {
+            None
+        } else {
+            Some(parse_time(&self.start_time)?)
+        };
+        let timezone = if self.timezone.trim().is_empty() {
+            None
+        } else {
+            validate_tzid(&self.timezone)?;
+            Some(self.timezone.trim().to_owned())
+        };
+        let location = (!self.location.trim().is_empty()).then(|| self.location.trim().to_owned());
+        let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
+        let rule = (self.repeat && allow_rule)
+            .then(|| self.repeat_rule())
+            .transpose()?;
+        let draft = ReminderDraft {
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            date,
+            time,
+            timezone,
+            location,
+            url,
+            rule,
+        };
+        draft.validate()?;
+        Ok(draft)
+    }
 }
 
 pub(super) fn parse_date(text: &str) -> Result<Date> {
@@ -696,6 +729,47 @@ impl Editor {
         }
     }
 
+    pub(super) fn new_event_at(
+        date: Date,
+        start_time: Time,
+        end_time: Option<Time>,
+        today: Date,
+    ) -> Self {
+        let mut form = Form::new(Some(date), today);
+        form.kind = EditorKind::Event;
+        if date == today {
+            form.choose_date(DateChoice::Today, today);
+        }
+        form.start_time = format_time(start_time);
+        form.end_time = end_time.map(format_time).unwrap_or_default();
+        let due_input = components::DateInput::from_text(&form.due, today);
+        let event_end_input = components::DateInput::from_text(&form.event_end, today);
+        let until_input = components::DateInput::from_text(&form.until, today);
+        let start_time_input = components::TimeInput::from_text(&form.start_time);
+        let end_time_input = components::TimeInput::from_text(&form.end_time);
+        Self {
+            id: None,
+            original_kind: EditorKind::Event,
+            original: form.clone(),
+            form,
+            series_rule: None,
+            future: false,
+            focus: true,
+            delete: false,
+            delete_future: false,
+            error: None,
+            due_input,
+            event_end_input,
+            until_input,
+            start_time_input,
+            end_time_input,
+            repeat_panel_open: false,
+            schedule_draft: None,
+            finance_expanded: false,
+            details_expanded: false,
+        }
+    }
+
     pub(super) fn edit(id: Id, store: &Store, today: Date) -> Self {
         let task = &store.tasks[&id];
         let mut e = Self::new(task.due, today);
@@ -787,6 +861,34 @@ impl Editor {
         e
     }
 
+    pub(super) fn edit_reminder(id: Id, store: &Store, today: Date) -> Self {
+        let rem = &store.reminders[&id];
+        let mut e = Self::new(Some(rem.date), today);
+        e.form = Form::new(Some(rem.date), today);
+        e.form.kind = EditorKind::Reminder;
+        e.id = Some(id);
+        e.original_kind = EditorKind::Reminder;
+        e.form.title = rem.title.clone();
+        e.form.notes = rem.notes.clone();
+        e.form.start_time = rem.time.map(format_time).unwrap_or_default();
+        e.start_time_input = components::TimeInput::from_text(&e.form.start_time);
+        e.form.timezone = rem.timezone.clone().unwrap_or_default();
+        e.form.location = rem.location.clone().unwrap_or_default();
+        e.form.url = rem.url.clone().unwrap_or_default();
+        e.details_expanded = !e.form.timezone.is_empty()
+            || !e.form.location.is_empty()
+            || !e.form.url.is_empty();
+        if let Some(o) = &rem.occurrence {
+            let series = &store.reminder_series[&o.series];
+            let mut rule = series.rule.clone();
+            rule.ending = rule.remaining_ending(series.start, o.index);
+            e.series_rule = Some(rule);
+        }
+        e.due_input = components::DateInput::from_text(&e.form.due, today);
+        e.original = e.form.clone();
+        e
+    }
+
     pub(super) fn changed(&self) -> bool {
         let mut baseline = self.original.clone();
         if self.future
@@ -797,7 +899,7 @@ impl Editor {
         let allow_rule = self.series_rule.is_none() || self.future;
         let has_amount = !self.form.finance_amount.trim().is_empty();
         let baseline_has_amount = !baseline.finance_amount.trim().is_empty();
-        let finance_same = self.form.kind == EditorKind::Event
+        let finance_same = matches!(self.form.kind, EditorKind::Event | EditorKind::Reminder)
             || (has_amount == baseline_has_amount
                 && (!has_amount
                     || (self.form.finance_kind == baseline.finance_kind
@@ -848,14 +950,15 @@ impl Editor {
     pub(super) fn date_controls(&mut self, ui: &mut Ui, today: Date, allow_rule: bool) {
         let is_tx = self.form.kind == EditorKind::Transaction;
         let is_event = self.form.kind == EditorKind::Event;
-        let dated_only = is_tx || is_event;
+        let is_reminder = self.form.kind == EditorKind::Reminder;
+        let dated_only = is_tx || is_event || is_reminder;
         components::field_label(
             ui,
             if self.form.repeat && allow_rule {
                 "Starts On"
             } else if is_event {
                 "Start Date"
-            } else if is_tx {
+            } else if is_tx || is_reminder {
                 "Date"
             } else {
                 "Due Date"
@@ -972,13 +1075,14 @@ impl Editor {
         ui.heading(match self.original_kind {
             EditorKind::Transaction => "Delete Recurring Transaction",
             EditorKind::Event => "Delete Recurring Event",
+            EditorKind::Reminder => "Delete Recurring Reminder",
             EditorKind::Task => "Delete Recurring Task",
         });
         let (_, footer) = components::scroll_dialog_body(ui, "confirmation", |ui| {
             components::balanced_label(
                 ui,
                 match self.original_kind {
-                    EditorKind::Transaction | EditorKind::Event => {
+                    EditorKind::Transaction | EditorKind::Event | EditorKind::Reminder => {
                         "Choose which occurrences to delete. Future deletion preserves individually edited later occurrences."
                     }
                     EditorKind::Task => {
@@ -1002,6 +1106,7 @@ impl Editor {
                             Command::RemoveTransaction(id, self.delete_future)
                         }
                         EditorKind::Event => Command::RemoveEvent(id, self.delete_future),
+                        EditorKind::Reminder => Command::RemoveReminder(id, self.delete_future),
                         EditorKind::Task => Command::Remove(id, self.delete_future),
                     });
                     return;
@@ -1202,6 +1307,13 @@ impl Editor {
             components::field_label(ui, "Due Time");
             self.start_time_input.show(ui, "due_time");
             self.form.start_time = self.start_time_input.storage_text();
+        } else if self.form.kind == EditorKind::Reminder {
+            if self.start_time_input.storage_text() != self.form.start_time {
+                self.start_time_input = components::TimeInput::from_text(&self.form.start_time);
+            }
+            components::field_label(ui, "Time");
+            self.start_time_input.show(ui, "reminder_time");
+            self.form.start_time = self.start_time_input.storage_text();
         }
     }
 
@@ -1278,7 +1390,12 @@ impl Editor {
         let missing_title = self.form.title.trim().is_empty()
             && matches!(
                 self.error.as_deref(),
-                Some("Enter a task title." | "Enter an event title." | "Enter a transaction title.")
+                Some(
+                    "Enter a task title."
+                        | "Enter an event title."
+                        | "Enter a reminder title."
+                        | "Enter a transaction title."
+                )
             );
         if missing_title {
             ui.colored_label(RED, "A title is required to save.");
@@ -1298,7 +1415,7 @@ impl Editor {
         if self.form.kind == EditorKind::Event {
             self.event_color_controls(ui);
         }
-        if self.form.kind != EditorKind::Event {
+        if matches!(self.form.kind, EditorKind::Task | EditorKind::Transaction) {
             self.finance_controls(ui, categories);
         }
         let mut notes_label_id = None;
@@ -1353,8 +1470,12 @@ impl Editor {
                     && self.until_input.value().is_none());
             if !matches!(
                 error.as_str(),
-                "Enter a task title." | "Enter an event title." | "Enter a transaction title."
-            ) && !(self.form.kind != EditorKind::Event && is_amount_error(error))
+                "Enter a task title."
+                    | "Enter an event title."
+                    | "Enter a reminder title."
+                    | "Enter a transaction title."
+            ) && !(matches!(self.form.kind, EditorKind::Task | EditorKind::Transaction)
+                && is_amount_error(error))
                 && !(invalid_date
                     && error == "Enter a valid day, month and year, or choose a date.")
             {
@@ -1388,59 +1509,86 @@ impl Editor {
                     (false, EditorKind::Transaction) => "New Transaction",
                     (true, EditorKind::Event) => "Edit Event",
                     (false, EditorKind::Event) => "New Event",
+                    (true, EditorKind::Reminder) => "Edit Reminder",
+                    (false, EditorKind::Reminder) => "New Reminder",
                     (true, EditorKind::Task) => "Edit Task",
                     (false, EditorKind::Task) => "New Task",
                 });
-                let finance_mode = self.original_kind == EditorKind::Transaction
-                    || self.form.kind == EditorKind::Transaction
-                    || self.finance_expanded;
-                let show_tx_option = finance_mode
-                    || (self.original_kind == EditorKind::Task
-                        && !self.form.finance_amount.trim().is_empty());
-                let show_event_option =
-                    self.original_kind != EditorKind::Transaction && !self.finance_expanded;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if show_event_option
-                        && components::selectable(ui, self.form.kind == EditorKind::Event, "Event")
+                let editing_reminder =
+                    self.id.is_some() && self.original_kind == EditorKind::Reminder;
+                if !editing_reminder {
+                    let finance_mode = self.original_kind == EditorKind::Transaction
+                        || self.form.kind == EditorKind::Transaction
+                        || self.finance_expanded;
+                    let show_tx_option = finance_mode
+                        || (self.original_kind == EditorKind::Task
+                            && !self.form.finance_amount.trim().is_empty());
+                    let show_event_option =
+                        self.original_kind != EditorKind::Transaction && !self.finance_expanded;
+                    let show_reminder_option = self.id.is_none() && show_event_option;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if show_reminder_option
+                            && components::selectable(
+                                ui,
+                                self.form.kind == EditorKind::Reminder,
+                                "Reminder",
+                            )
                             .clicked()
-                        && self.form.kind != EditorKind::Event
-                    {
-                        self.form.kind = EditorKind::Event;
-                        if self.form.date_choice == DateChoice::None {
-                            self.form.choose_date(DateChoice::Today, today);
-                            self.due_input =
-                                components::DateInput::from_text(&self.form.due, today);
+                            && self.form.kind != EditorKind::Reminder
+                        {
+                            self.form.kind = EditorKind::Reminder;
+                            if self.form.date_choice == DateChoice::None {
+                                self.form.choose_date(DateChoice::Today, today);
+                                self.due_input =
+                                    components::DateInput::from_text(&self.form.due, today);
+                            }
                         }
-                        if self.form.event_end.is_empty() {
-                            self.form.event_end = self.form.due.clone();
-                            self.event_end_input =
-                                components::DateInput::from_text(&self.form.event_end, today);
+                        if show_event_option
+                            && components::selectable(
+                                ui,
+                                self.form.kind == EditorKind::Event,
+                                "Event",
+                            )
+                            .clicked()
+                            && self.form.kind != EditorKind::Event
+                        {
+                            self.form.kind = EditorKind::Event;
+                            if self.form.date_choice == DateChoice::None {
+                                self.form.choose_date(DateChoice::Today, today);
+                                self.due_input =
+                                    components::DateInput::from_text(&self.form.due, today);
+                            }
+                            if self.form.event_end.is_empty() {
+                                self.form.event_end = self.form.due.clone();
+                                self.event_end_input =
+                                    components::DateInput::from_text(&self.form.event_end, today);
+                            }
                         }
-                    }
-                    if components::selectable(ui, self.form.kind == EditorKind::Task, "Task")
-                        .clicked()
-                        && self.form.kind != EditorKind::Task
-                    {
-                        self.form.kind = EditorKind::Task;
-                    }
-                    if show_tx_option
-                        && components::selectable(
-                            ui,
-                            self.form.kind == EditorKind::Transaction,
-                            "Transaction",
-                        )
-                        .clicked()
-                        && self.form.kind != EditorKind::Transaction
-                    {
-                        self.form.kind = EditorKind::Transaction;
-                        if self.form.date_choice == DateChoice::None {
-                            self.form.choose_date(DateChoice::Today, today);
-                            self.due_input =
-                                components::DateInput::from_text(&self.form.due, today);
+                        if components::selectable(ui, self.form.kind == EditorKind::Task, "Task")
+                            .clicked()
+                            && self.form.kind != EditorKind::Task
+                        {
+                            self.form.kind = EditorKind::Task;
                         }
-                    }
-                });
+                        if show_tx_option
+                            && components::selectable(
+                                ui,
+                                self.form.kind == EditorKind::Transaction,
+                                "Transaction",
+                            )
+                            .clicked()
+                            && self.form.kind != EditorKind::Transaction
+                        {
+                            self.form.kind = EditorKind::Transaction;
+                            if self.form.date_choice == DateChoice::None {
+                                self.form.choose_date(DateChoice::Today, today);
+                                self.due_input =
+                                    components::DateInput::from_text(&self.form.due, today);
+                            }
+                        }
+                    });
+                }
             });
             let mut title_enter = false;
             let (_, footer) = components::scroll_dialog_body(ui, "editor_fields", |ui| {
@@ -1459,6 +1607,7 @@ impl Editor {
                         (true, _) => "Save Changes",
                         (false, EditorKind::Transaction) => "Add Transaction",
                         (false, EditorKind::Event) => "Add Event",
+                        (false, EditorKind::Reminder) => "Add Reminder",
                         (false, EditorKind::Task) => "Add Task",
                     };
                     save |= ui
@@ -1483,6 +1632,7 @@ impl Editor {
                                             Command::RemoveTransaction(id, false)
                                         }
                                         EditorKind::Event => Command::RemoveEvent(id, false),
+                                        EditorKind::Reminder => Command::RemoveReminder(id, false),
                                         EditorKind::Task => Command::Remove(id, false),
                                     });
                                 }
@@ -1500,6 +1650,10 @@ impl Editor {
                     (None, _, EditorKind::Event) => {
                         self.form.event_draft(allow_rule).map(Command::AddEvent)
                     }
+                    (None, _, EditorKind::Reminder) => self
+                        .form
+                        .reminder_draft(allow_rule)
+                        .map(Command::AddReminder),
                     (None, _, EditorKind::Transaction) => self
                         .form
                         .transaction_draft(allow_rule)
@@ -1512,6 +1666,10 @@ impl Editor {
                         .form
                         .event_draft(allow_rule)
                         .map(|d| Command::EditEvent(id, d, self.future)),
+                    (Some(id), EditorKind::Reminder, EditorKind::Reminder) => self
+                        .form
+                        .reminder_draft(allow_rule)
+                        .map(|d| Command::EditReminder(id, d, self.future)),
                     (Some(id), EditorKind::Transaction, EditorKind::Transaction) => self
                         .form
                         .transaction_draft(allow_rule)
@@ -1532,6 +1690,9 @@ impl Editor {
                         .form
                         .draft(allow_rule)
                         .map(|d| Command::ConvertTransactionToTask(id, d, self.future)),
+                    (Some(_), EditorKind::Reminder, _) | (Some(_), _, EditorKind::Reminder) => {
+                        Err("Reminders cannot be converted to another type.".into())
+                    }
                     (Some(_), EditorKind::Event, EditorKind::Transaction)
                     | (Some(_), EditorKind::Transaction, EditorKind::Event) => {
                         Err("Convert to Task first to change between Event and Transaction.".into())
@@ -1572,7 +1733,10 @@ impl CalendarApp {
         if let Some(command) = command {
             let recover = !matches!(
                 command,
-                Command::Remove(..) | Command::RemoveEvent(..) | Command::RemoveTransaction(..)
+                Command::Remove(..)
+                    | Command::RemoveEvent(..)
+                    | Command::RemoveReminder(..)
+                    | Command::RemoveTransaction(..)
             ) || editor.changed();
             if self.send(command) {
                 if recover {

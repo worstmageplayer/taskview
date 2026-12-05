@@ -1,4 +1,4 @@
-use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -554,6 +554,14 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finance: Option<FinanceEntry>,
 }
+impl Task {
+    pub fn effective_local_time(&self) -> Option<Time> {
+        self.due
+            .zip(self.due_time)
+            .map(|(d, t)| local_date_time(d, t, self.timezone.as_deref()).1)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Series {
     pub id: Id,
@@ -690,6 +698,30 @@ impl Event {
             None
         }
     }
+
+    pub fn day_time_span(&self, date: Date) -> Option<(u16, Option<u16>)> {
+        let start_time = self.start_time?;
+        let end = self.end_date();
+        if date < self.start || date > end {
+            return None;
+        }
+        let local_start = local_date_time(self.start, start_time, self.timezone.as_deref()).1;
+        let local_start_min = (local_start.hour() * 60 + local_start.minute()) as u16;
+        let local_end_min = self.end_time.map(|et| {
+            let local_end = local_date_time(end, et, self.timezone.as_deref()).1;
+            (local_end.hour() * 60 + local_end.minute()) as u16
+        });
+        if !self.is_multi_day() {
+            let clamped_end = local_end_min.map(|em| em.max(local_start_min));
+            Some((local_start_min, clamped_end))
+        } else if date == self.start {
+            Some((local_start_min, Some(24 * 60)))
+        } else if date == end {
+            local_end_min.map(|em| (0, Some(em)))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -721,6 +753,67 @@ pub struct EventSeries {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Reminder {
+    pub id: Id,
+    pub title: String,
+    pub notes: String,
+    pub date: Date,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occurrence: Option<Occurrence>,
+}
+
+impl Reminder {
+    pub fn effective_local_date_time(&self) -> (Date, Option<Time>) {
+        if let Some(time) = self.time {
+            let (d, t) = local_date_time(self.date, time, self.timezone.as_deref());
+            (d, Some(t))
+        } else {
+            (self.date, None)
+        }
+    }
+
+    pub fn effective_date(&self) -> Date {
+        self.effective_local_date_time().0
+    }
+
+    pub fn is_auto_completed(&self, now_date: Date, now_time: Time) -> bool {
+        let (date, time) = self.effective_local_date_time();
+        match time {
+            Some(rt) => date < now_date || (date == now_date && now_time >= rt),
+            None => date < now_date,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReminderSeries {
+    pub id: Id,
+    pub title: String,
+    pub notes: String,
+    pub start: Date,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub rule: Rule,
+    pub next_index: u32,
+    pub stopped_before: Option<u32>,
+    pub excluded: BTreeSet<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Store {
     pub version: u32,
     pub next_id: Id,
@@ -730,6 +823,10 @@ pub struct Store {
     pub events: BTreeMap<Id, Event>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub event_series: BTreeMap<Id, EventSeries>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reminders: BTreeMap<Id, Reminder>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reminder_series: BTreeMap<Id, ReminderSeries>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub transactions: BTreeMap<Id, Transaction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -744,8 +841,56 @@ impl Default for Store {
             series: BTreeMap::new(),
             events: BTreeMap::new(),
             event_series: BTreeMap::new(),
+            reminders: BTreeMap::new(),
+            reminder_series: BTreeMap::new(),
             transactions: BTreeMap::new(),
             transaction_series: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReminderDraft {
+    pub title: String,
+    pub notes: String,
+    pub date: Date,
+    pub time: Option<Time>,
+    pub timezone: Option<String>,
+    pub location: Option<String>,
+    pub url: Option<String>,
+    pub rule: Option<Rule>,
+}
+
+impl ReminderDraft {
+    pub fn validate(&self) -> Result<()> {
+        validate_reminder_fields(&self.title, self.date, self.rule.as_ref())
+    }
+}
+
+fn validate_reminder_fields(title: &str, date: Date, rule: Option<&Rule>) -> Result<()> {
+    if title.trim().is_empty() {
+        return Err("Enter a reminder title.".into());
+    }
+    if !(1..=9999).contains(&date.year()) {
+        return Err("Choose a date between years 1 and 9999.".into());
+    }
+    if let Some(rule) = rule {
+        rule.validate(date)?;
+    }
+    Ok(())
+}
+
+impl From<&Reminder> for ReminderDraft {
+    fn from(r: &Reminder) -> Self {
+        Self {
+            title: r.title.clone(),
+            notes: r.notes.clone(),
+            date: r.date,
+            time: r.time,
+            timezone: r.timezone.clone(),
+            location: r.location.clone(),
+            url: r.url.clone(),
+            rule: None,
         }
     }
 }
@@ -1045,6 +1190,47 @@ impl EventSeries {
     }
 }
 
+impl ReminderSeries {
+    fn next_reminder(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Reminder>> {
+        while self
+            .stopped_before
+            .is_none_or(|stop| self.next_index < stop)
+        {
+            let index = self.next_index;
+            let Some(date) = self.rule.at(self.start, index) else {
+                return Ok(None);
+            };
+            if date > through {
+                break;
+            }
+            if !self.excluded.contains(&index) {
+                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
+                let id = *next_id;
+                *next_id = next;
+                self.next_index += 1;
+                return Ok(Some(Reminder {
+                    id,
+                    title: self.title.clone(),
+                    notes: self.notes.clone(),
+                    date,
+                    time: self.time,
+                    timezone: self.timezone.clone(),
+                    location: self.location.clone(),
+                    url: self.url.clone(),
+                    occurrence: Some(Occurrence {
+                        series: self.id,
+                        index,
+                        original: date,
+                        modified: false,
+                    }),
+                }));
+            }
+            self.next_index += 1;
+        }
+        Ok(None)
+    }
+}
+
 impl TransactionSeries {
     fn next_transaction(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Transaction>> {
         while self
@@ -1159,6 +1345,38 @@ impl Store {
             }
             validate_event_fields(&s.title, s.start, end, Some(&s.rule))?;
         }
+        let mut reminder_slots = BTreeSet::new();
+        for (id, r) in &self.reminders {
+            if *id != r.id
+                || *id >= self.next_id
+                || self.tasks.contains_key(id)
+                || self.series.contains_key(id)
+                || self.events.contains_key(id)
+                || self.event_series.contains_key(id)
+            {
+                return Err("Invalid reminder ID.".into());
+            }
+            validate_reminder_fields(&r.title, r.date, None)?;
+            if let Some(o) = &r.occurrence
+                && (!self.reminder_series.contains_key(&o.series)
+                    || !reminder_slots.insert((o.series, o.index)))
+            {
+                return Err("Invalid or duplicate recurring reminder occurrence.".into());
+            }
+        }
+        for (id, s) in &self.reminder_series {
+            if *id != s.id
+                || *id >= self.next_id
+                || self.tasks.contains_key(id)
+                || self.series.contains_key(id)
+                || self.events.contains_key(id)
+                || self.event_series.contains_key(id)
+                || self.reminders.contains_key(id)
+            {
+                return Err("Invalid reminder series ID.".into());
+            }
+            validate_reminder_fields(&s.title, s.start, Some(&s.rule))?;
+        }
         let mut tx_slots = BTreeSet::new();
         for (id, t) in &self.transactions {
             if *id != t.id
@@ -1167,6 +1385,8 @@ impl Store {
                 || self.series.contains_key(id)
                 || self.events.contains_key(id)
                 || self.event_series.contains_key(id)
+                || self.reminders.contains_key(id)
+                || self.reminder_series.contains_key(id)
             {
                 return Err("Invalid transaction ID.".into());
             }
@@ -1185,6 +1405,8 @@ impl Store {
                 || self.series.contains_key(id)
                 || self.events.contains_key(id)
                 || self.event_series.contains_key(id)
+                || self.reminders.contains_key(id)
+                || self.reminder_series.contains_key(id)
                 || self.transactions.contains_key(id)
             {
                 return Err("Invalid transaction series ID.".into());
@@ -1253,6 +1475,11 @@ impl Store {
                 && s.rule
                     .at(s.start, s.next_index)
                     .is_some_and(|d| d <= through)
+        }) || self.reminder_series.values().any(|s| {
+            !s.stopped_before.is_some_and(|n| s.next_index >= n)
+                && s.rule
+                    .at(s.start, s.next_index)
+                    .is_some_and(|d| d <= through)
         }) || self.transaction_series.values().any(|s| {
             !s.stopped_before.is_some_and(|n| s.next_index >= n)
                 && s.rule
@@ -1273,6 +1500,13 @@ impl Store {
             let cursor = series.next_index;
             while let Some(event) = series.next_event(through, &mut self.next_id)? {
                 self.events.insert(event.id, event);
+            }
+            changed |= cursor != series.next_index;
+        }
+        for series in self.reminder_series.values_mut() {
+            let cursor = series.next_index;
+            while let Some(reminder) = series.next_reminder(through, &mut self.next_id)? {
+                self.reminders.insert(reminder.id, reminder);
             }
             changed |= cursor != series.next_index;
         }
@@ -1347,6 +1581,29 @@ impl Store {
                 while let Some(event) = series.next_event(Date::MAX, &mut self.next_id)? {
                     let upcoming = event.end_date() >= today;
                     self.events.insert(event.id, event);
+                    if upcoming {
+                        break;
+                    }
+                }
+                changed |= cursor != series.next_index;
+            }
+        }
+        if !self.reminder_series.is_empty() {
+            let available: BTreeSet<_> = self
+                .reminders
+                .values()
+                .filter(|r| r.effective_date() > today)
+                .filter_map(|r| r.occurrence.as_ref().map(|o| o.series))
+                .collect();
+            for series in self
+                .reminder_series
+                .values_mut()
+                .filter(|s| !available.contains(&s.id))
+            {
+                let cursor = series.next_index;
+                while let Some(reminder) = series.next_reminder(Date::MAX, &mut self.next_id)? {
+                    let upcoming = reminder.effective_date() > today;
+                    self.reminders.insert(reminder.id, reminder);
                     if upcoming {
                         break;
                     }
@@ -1846,6 +2103,172 @@ impl Store {
         Ok(())
     }
 
+    pub fn add_reminder(&mut self, draft: &ReminderDraft) -> Result<Id> {
+        draft.validate()?;
+        let id = self.id()?;
+        if let Some(rule) = &draft.rule {
+            self.reminder_series.insert(
+                id,
+                ReminderSeries {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    start: draft.date,
+                    time: draft.time,
+                    timezone: draft.timezone.clone(),
+                    location: draft.location.clone(),
+                    url: draft.url.clone(),
+                    rule: rule.clone(),
+                    next_index: 0,
+                    stopped_before: None,
+                    excluded: BTreeSet::new(),
+                },
+            );
+        } else {
+            self.reminders.insert(
+                id,
+                Reminder {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    date: draft.date,
+                    time: draft.time,
+                    timezone: draft.timezone.clone(),
+                    location: draft.location.clone(),
+                    url: draft.url.clone(),
+                    occurrence: None,
+                },
+            );
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn generate_new_reminder_series(&mut self, id: Id, through: Date) -> Result<()> {
+        let Some(series) = self.reminder_series.get_mut(&id) else {
+            return Ok(());
+        };
+        let through = series
+            .rule
+            .at(series.start, 0)
+            .map_or(through, |first| through.max(first));
+        while let Some(reminder) = series.next_reminder(through, &mut self.next_id)? {
+            self.reminders.insert(reminder.id, reminder);
+        }
+        Ok(())
+    }
+
+    pub fn edit_reminder(
+        &mut self,
+        id: Id,
+        draft: &ReminderDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<()> {
+        self.edit_reminder_with_replacement(id, draft, future, through)
+            .map(|_| ())
+    }
+
+    pub(crate) fn edit_reminder_with_replacement(
+        &mut self,
+        id: Id,
+        draft: &ReminderDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<Option<Id>> {
+        draft.validate()?;
+        let occurrence = {
+            let r = self
+                .reminders
+                .get_mut(&id)
+                .ok_or("Reminder no longer exists.")?;
+            match (&mut r.occurrence, future, &draft.rule) {
+                (Some(o), false, _) => {
+                    r.title = draft.title.trim().into();
+                    r.notes = draft.notes.clone();
+                    r.date = draft.date;
+                    r.time = draft.time;
+                    r.timezone = draft.timezone.clone();
+                    r.location = draft.location.clone();
+                    r.url = draft.url.clone();
+                    o.modified = true;
+                    return Ok(None);
+                }
+                (None, _, None) => {
+                    r.title = draft.title.trim().into();
+                    r.notes = draft.notes.clone();
+                    r.date = draft.date;
+                    r.time = draft.time;
+                    r.timezone = draft.timezone.clone();
+                    r.location = draft.location.clone();
+                    r.url = draft.url.clone();
+                    return Ok(None);
+                }
+                (occ, _, _) => occ.clone(),
+            }
+        };
+        if let Some(o) = occurrence {
+            let protected: Vec<_> = self
+                .reminders
+                .values()
+                .filter(|r| {
+                    r.occurrence
+                        .as_ref()
+                        .is_some_and(|x| x.series == o.series && x.index > o.index && x.modified)
+                })
+                .map(|r| r.id)
+                .collect();
+            self.remove_reminder(id, true)?;
+            let replacement = self.add_reminder(draft)?;
+            if draft.rule.is_some() {
+                for rid in protected {
+                    if let Some(r) = self.reminders.get_mut(&rid)
+                        && let Some(previous) = r.occurrence.as_mut()
+                    {
+                        previous.series = replacement;
+                        previous.index -= o.index;
+                        previous.modified = true;
+                        if let Some(series) = self.reminder_series.get_mut(&replacement) {
+                            series.excluded.insert(previous.index);
+                        }
+                    }
+                }
+                self.generate_new_reminder_series(replacement, through)?;
+            }
+            return Ok(Some(replacement));
+        }
+        self.reminders.remove(&id);
+        let series = self.add_reminder(draft)?;
+        self.generate_new_reminder_series(series, through)?;
+        Ok(Some(series))
+    }
+
+    pub fn remove_reminder(&mut self, id: Id, future: bool) -> Result<()> {
+        let occurrence = self
+            .reminders
+            .get(&id)
+            .ok_or("Reminder no longer exists.")?
+            .occurrence
+            .clone();
+        if future && let Some(o) = occurrence {
+            let s = self
+                .reminder_series
+                .get_mut(&o.series)
+                .ok_or("Missing recurring schedule.")?;
+            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
+            self.reminders.retain(|rid, r| {
+                *rid != id
+                    && (!r
+                        .occurrence
+                        .as_ref()
+                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
+                        || r.occurrence.as_ref().is_some_and(|x| x.modified))
+            });
+        } else {
+            self.reminders.remove(&id);
+        }
+        Ok(())
+    }
+
     pub fn convert_task_to_event(
         &mut self,
         id: Id,
@@ -1901,10 +2324,71 @@ pub(crate) fn overdue_position(
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DayItem {
+    Event(Id),
+    Reminder(Id),
+    Task(Id),
+}
+
+pub fn sort_day_items(items: &mut [DayItem], store: &Store, date: Date) {
+    items.sort_by_key(|item| match *item {
+        DayItem::Event(id) => {
+            let e = &store.events[&id];
+            let span = e.day_time_span(date);
+            let start_min = span.map(|(s, _)| s);
+            let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
+            (
+                start_min,
+                0u8,
+                end_min,
+                0u32,
+                e.start,
+                e.end_date(),
+                e.title.to_lowercase(),
+                e.id,
+            )
+        }
+        DayItem::Reminder(id) => {
+            let r = &store.reminders[&id];
+            let (_, t) = r.effective_local_date_time();
+            let start_min = t.map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+            (
+                start_min,
+                1u8,
+                u16::MAX,
+                0u32,
+                Date::MIN,
+                Date::MIN,
+                r.title.to_lowercase(),
+                r.id,
+            )
+        }
+        DayItem::Task(id) => {
+            let t = &store.tasks[&id];
+            let start_min = t
+                .effective_local_time()
+                .map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+            (
+                start_min,
+                2u8,
+                u16::MAX,
+                t.priority,
+                t.due.unwrap_or(Date::MAX),
+                Date::MIN,
+                t.title.to_lowercase(),
+                t.id,
+            )
+        }
+    });
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Index {
     pub dates: BTreeMap<Date, Vec<Id>>,
     pub event_dates: BTreeMap<Date, Vec<Id>>,
+    pub reminder_dates: BTreeMap<Date, Vec<Id>>,
+    pub day_items: BTreeMap<Date, Vec<DayItem>>,
     pub counts: BTreeMap<Date, usize>,
     pub undated: Vec<Id>,
     pub unfinished_undated: usize,
@@ -2005,7 +2489,62 @@ impl Index {
                 d = next;
             }
         }
+        let mut sorted_reminders: Vec<_> = store
+            .reminders
+            .values()
+            .map(|r| {
+                let (d, t) = r.effective_local_date_time();
+                (r, d, t, r.title.to_lowercase())
+            })
+            .collect();
+        sorted_reminders.sort_by(|(a, ad, at, atitle), (b, bd, bt, btitle)| {
+            (ad, at, atitle, a.id).cmp(&(bd, bt, btitle, b.id))
+        });
+        for (r, d, _, _) in sorted_reminders {
+            out.reminder_dates.entry(d).or_default().push(r.id);
+        }
+        for (&date, ids) in &mut out.event_dates {
+            ids.sort_by_key(|id| {
+                let e = &store.events[id];
+                let span = e.day_time_span(date);
+                let start_min = span.map(|(s, _)| s);
+                let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
+                (
+                    start_min,
+                    end_min,
+                    e.start,
+                    e.end_date(),
+                    e.title.to_lowercase(),
+                    e.id,
+                )
+            });
+        }
+        let mut all_dates = BTreeSet::new();
+        all_dates.extend(out.dates.keys().copied());
+        all_dates.extend(out.event_dates.keys().copied());
+        all_dates.extend(out.reminder_dates.keys().copied());
+        for date in all_dates {
+            let events = out.event_dates.get(&date).map(Vec::as_slice).unwrap_or(&[]);
+            let reminders = out
+                .reminder_dates
+                .get(&date)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let tasks = out.dates.get(&date).map(Vec::as_slice).unwrap_or(&[]);
+            let mut items = Vec::with_capacity(events.len() + reminders.len() + tasks.len());
+            items.extend(events.iter().copied().map(DayItem::Event));
+            items.extend(reminders.iter().copied().map(DayItem::Reminder));
+            items.extend(tasks.iter().copied().map(DayItem::Task));
+            sort_day_items(&mut items, store, date);
+            out.day_items.insert(date, items);
+        }
         out
+    }
+    pub fn day_items_on(&self, date: Date) -> &[DayItem] {
+        self.day_items
+            .get(&date)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
     pub fn on(&self, date: Date) -> &[Id] {
         self.dates.get(&date).map(Vec::as_slice).unwrap_or_default()
@@ -2016,8 +2555,52 @@ impl Index {
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
+    pub fn reminders_on(&self, date: Date) -> &[Id] {
+        self.reminder_dates
+            .get(&date)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
     pub fn has_events_on(&self, date: Date) -> bool {
         !self.events_on(date).is_empty()
+    }
+    pub fn has_active_reminders_on(
+        &self,
+        store: &Store,
+        date: Date,
+        now_date: Date,
+        now_time: Time,
+    ) -> bool {
+        self.reminders_on(date).iter().any(|id| {
+            store
+                .reminders
+                .get(id)
+                .is_some_and(|r| !r.is_auto_completed(now_date, now_time))
+        })
+    }
+    pub fn later_reminders(&self, store: &Store, today: Date, now_time: Time) -> Vec<Id> {
+        let mut seen_series = BTreeSet::new();
+        for id in self.reminders_on(today) {
+            if let Some(r) = store.reminders.get(id)
+                && !r.is_auto_completed(today, now_time)
+                && let Some(o) = &r.occurrence
+            {
+                seen_series.insert(o.series);
+            }
+        }
+        self.reminder_dates
+            .range(today.succ_opt().unwrap_or(Date::MAX)..)
+            .flat_map(|(_, ids)| ids.iter().copied())
+            .filter(|id| {
+                let r = &store.reminders[id];
+                if let Some(o) = &r.occurrence
+                    && !seen_series.insert(o.series)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect()
     }
     pub fn event_colors_on(&self, store: &Store, date: Date) -> Vec<EventColor> {
         let mut colors = Vec::new();

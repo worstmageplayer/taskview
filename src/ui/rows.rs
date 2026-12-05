@@ -7,8 +7,8 @@ pub(super) enum Row {
     Today,
     Later,
     Event(Id, Date),
+    Reminder(Id),
     Task(Id),
-    Empty(String),
     Undated,
 }
 
@@ -36,6 +36,19 @@ impl Row {
                     )
                 }) + TASK_GAP
             }
+            Self::Reminder(id) => {
+                snapshot.store.reminders.get(id).map_or(0.0, |r| {
+                    components::reminder_height_in_ctx(
+                        ctx,
+                        r,
+                        width,
+                        today,
+                        view == TaskView::Sidebar && r.effective_date() != today,
+                        details,
+                        view,
+                    )
+                }) + TASK_GAP
+            }
             Self::Task(id) => {
                 snapshot.store.tasks.get(id).map_or(0.0, |t| {
                     components::task_height_in_ctx(
@@ -51,7 +64,6 @@ impl Row {
             }
             Self::Heading(_) | Self::Today | Self::Undated => 45.0,
             Self::Later => 60.0,
-            Self::Empty(_) => 38.0,
         }
     }
 
@@ -153,7 +165,7 @@ impl Rows {
         ))
     }
 
-    fn layout(
+    pub(super) fn layout(
         &mut self,
         ui: &Ui,
         snapshot: &Snapshot,
@@ -174,6 +186,10 @@ impl Rows {
             y += row.height(ui, snapshot, width, today, details, view);
             self.offsets.push(y);
         }
+    }
+
+    pub(super) fn total_height(&self) -> f32 {
+        self.offsets.last().copied().unwrap_or(0.0)
     }
 }
 
@@ -224,6 +240,7 @@ pub(super) fn render_rows(
     rows: &mut Rows,
     snapshot: &Snapshot,
     today: Date,
+    now_time: Time,
     details: bool,
     overdue: usize,
     undated: usize,
@@ -238,6 +255,7 @@ pub(super) fn render_rows(
             rows,
             snapshot,
             today,
+            now_time,
             overdue,
             undated,
             completions,
@@ -290,6 +308,7 @@ pub(super) fn render_rows(
                 rect,
                 snapshot,
                 today,
+                now_time,
                 overdue,
                 undated,
                 false,
@@ -320,6 +339,7 @@ pub(super) fn draw_row(
     rect: Rect,
     snapshot: &Snapshot,
     today: Date,
+    now_time: Time,
     overdue: usize,
     undated: usize,
     show_dates: bool,
@@ -339,6 +359,21 @@ pub(super) fn draw_row(
                     *display_date,
                     today,
                     show_dates && *display_date != today,
+                    details,
+                    view,
+                    actions,
+                );
+            }
+        }
+        Row::Reminder(id) => {
+            if let Some(r) = snapshot.store.reminders.get(id) {
+                draw_reminder(
+                    ui,
+                    r,
+                    rect,
+                    today,
+                    now_time,
+                    show_dates && r.effective_date() != today,
                     details,
                     view,
                     actions,
@@ -423,13 +458,6 @@ pub(super) fn draw_row(
                 format!("Undated · {undated}"),
                 strong_font(13.0),
                 SIDEBAR_UNDATED,
-            );
-        }
-        Row::Empty(s) => {
-            ui.painter().galley(
-                rect.min + vec2(0.0, 5.0),
-                galley(ui, s.clone(), 13.0, MUTED, rect.width()),
-                MUTED,
             );
         }
     }

@@ -9,6 +9,7 @@ mod finance;
 mod layout_perf;
 mod list;
 mod notifications_undo;
+mod reminders;
 mod sidebar;
 mod transitions;
 

@@ -165,7 +165,7 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
 
     assert_eq!(app.list_state.groups.len(), 1);
     assert_eq!(app.list_state.groups[0].date, app.today);
-    assert!(app.list_state.groups[0].tasks.is_empty());
+    assert!(app.list_state.groups[0].items.is_empty());
     assert!(!app.list_state.has_sidebar());
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     label_center(&output, "Today");
@@ -214,7 +214,7 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
         dates,
         vec![overdue_old, overdue_recent, app.today, future_date]
     );
-    assert!(app.list_state.groups[2].tasks.is_empty());
+    assert!(app.list_state.groups[2].items.is_empty());
     assert!(app.list_state.has_sidebar());
     assert_eq!(app.list_state.undated.len(), 1);
 
@@ -370,7 +370,7 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
 
     click_label(&mut app, &ctx, "Complete with flight");
     assert!(app.list_state.has_active_flights());
-    assert_eq!(app.list_state.groups[0].tasks.len(), 1);
+    assert_eq!(app.list_state.groups[0].items.len(), 1);
     timed_frame(&mut app, &ctx, 0.16, vec![], Modifiers::NONE);
     assert!(app.list_state.has_active_flights());
     timed_frame(&mut app, &ctx, 0.30, vec![], Modifiers::NONE);
@@ -381,7 +381,7 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
     timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
     click_label(&mut app, &ctx, "Complete reduced motion");
     assert!(!app.list_state.has_active_flights());
-    assert!(app.list_state.groups[0].tasks.is_empty());
+    assert!(app.list_state.groups[0].items.is_empty());
     ready(&mut app, &ctx);
 
     click_control(&mut app, &ctx, "Completed");
@@ -480,28 +480,23 @@ fn list_view_deduplicates_recurring_events_only() {
         vec![
             DateGroup {
                 date: today,
-                events: vec![fest_first_id],
-                tasks: Vec::new(),
+                items: vec![DayItem::Event(fest_first_id)],
             },
             DateGroup {
                 date: fest_end,
-                events: vec![fest_first_id],
-                tasks: Vec::new(),
+                items: vec![DayItem::Event(fest_first_id)],
             },
             DateGroup {
                 date: task_start,
-                events: Vec::new(),
-                tasks: vec![task_first_id],
+                items: vec![DayItem::Task(task_first_id)],
             },
             DateGroup {
                 date: task_second,
-                events: Vec::new(),
-                tasks: vec![task_second_id],
+                items: vec![DayItem::Task(task_second_id)],
             },
             DateGroup {
                 date: xmas_first,
-                events: vec![xmas_first_id],
-                tasks: Vec::new(),
+                items: vec![DayItem::Event(xmas_first_id)],
             },
         ]
     );

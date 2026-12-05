@@ -382,3 +382,48 @@ fn worker_handles_event_lifecycle_undo_and_conversion() {
     assert_eq!(back_to_event.store.events.len(), 2);
     assert_eq!(back_to_event.index.unfinished, 0);
 }
+
+#[test]
+fn worker_handles_reminder_lifecycle_and_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reminders.json");
+    let today = date("2026-12-05");
+    let worker = Worker::start(path, today, eframe::egui::Context::default());
+    let _ = receive(&worker);
+
+    let after_add = command(
+        &worker,
+        Command::AddReminder(ReminderDraft {
+            time: Some(Time::from_hms_opt(15, 0, 0).unwrap()),
+            ..common::reminder_draft("Dentist Check-in", today)
+        }),
+    );
+    assert_eq!(after_add.store.reminders.len(), 1);
+    assert_eq!(after_add.index.unfinished, 0);
+    let id = *after_add.store.reminders.keys().next().unwrap();
+
+    let after_edit = command(
+        &worker,
+        Command::EditReminder(
+            id,
+            ReminderDraft {
+                time: Some(Time::from_hms_opt(16, 30, 0).unwrap()),
+                notes: "Bring ID".into(),
+                ..common::reminder_draft("Dentist Appointment", today)
+            },
+            false,
+        ),
+    );
+    assert_eq!(after_edit.store.reminders[&id].title, "Dentist Appointment");
+    assert_eq!(
+        after_edit.store.reminders[&id].time,
+        Some(Time::from_hms_opt(16, 30, 0).unwrap())
+    );
+
+    let after_remove = command(&worker, Command::RemoveReminder(id, false));
+    assert!(after_remove.store.reminders.is_empty());
+
+    let after_undo = command(&worker, Command::UndoRemove);
+    assert_eq!(after_undo.store.reminders.len(), 1);
+    assert_eq!(after_undo.store.reminders[&id].title, "Dentist Appointment");
+}

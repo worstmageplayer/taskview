@@ -2068,3 +2068,36 @@ fn escape_blurs_focused_field_before_closing_repeat_popup_or_editor() {
     let (_, close, _) = harness.frame(vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(close);
 }
+
+#[test]
+fn reminder_editor_requires_date_hides_priority_and_finance_and_disallows_conversion_when_editing() {
+    let today = date("2026-12-05");
+    let mut harness = EditorHarness::new(Editor::new(None, today), today);
+    let output = harness.settle();
+    harness.click(label_center(&output, "Reminder"));
+    let output = harness.settle();
+    assert_eq!(harness.editor.form.kind, EditorKind::Reminder);
+    assert!(harness.editor.form.date_choice == DateChoice::Today);
+    assert!(find_label_center(&output, "New Reminder").is_some());
+    assert!(find_label_center(&output, "Add Reminder").is_some());
+    assert!(find_label_center(&output, "Time").is_some());
+    assert!(find_label_center(&output, "Priority").is_none());
+    assert!(find_label_center(&output, "Amount").is_none());
+    assert!(find_label_center(&output, "No Date").is_none());
+
+    harness.editor.form.title = "Water Plants".into();
+    harness.editor.form.start_time = "18:00".into();
+    let _ = harness.settle();
+    let (_, _, command) = harness.frame(vec![key(Key::Enter, Modifiers::CTRL)]);
+    assert!(matches!(command, Some(Command::AddReminder(d)) if d.title == "Water Plants"));
+
+    let mut store = Store::default();
+    let id = store
+        .add_reminder(&crate::test_support::reminder_draft("Water Plants", today))
+        .unwrap();
+    let mut edit_harness = EditorHarness::new(Editor::edit_reminder(id, &store, today), today);
+    let output = edit_harness.settle();
+    assert!(find_label_center(&output, "Edit Reminder").is_some());
+    assert!(find_label_center(&output, "Task").is_none());
+    assert!(find_label_center(&output, "Event").is_none());
+}

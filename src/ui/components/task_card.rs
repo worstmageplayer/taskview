@@ -5,7 +5,7 @@ use super::super::{
     transition::{ElementId, element, task_date},
 };
 use super::focus_radius;
-use crate::model::{Date, Event, FlowKind, Task, compact_date_parts, label};
+use crate::model::{Date, Event, FlowKind, Reminder, Task, Time, compact_date_parts, label};
 use eframe::egui::*;
 
 const CONTENT_INSET: f32 = 10.0;
@@ -23,6 +23,7 @@ const DATE_GAP: f32 = 4.0;
 const NOTES_GAP: f32 = 6.0;
 const EVENT_ACCENT_WIDTH: f32 = 3.0;
 const EVENT_ACCENT_GAP: f32 = 5.0;
+const REMINDER_ICON_SLOT: f32 = 16.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::ui) enum TaskView {
@@ -190,7 +191,21 @@ pub(in crate::ui) fn task_height_in_ctx(
     h + layout.bottom_inset()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DetailLevel {
+    None,
+    TitleOnly,
+    Full,
+}
+
 fn task_day_details(t: &Task) -> String {
+    task_details_for(t, DetailLevel::Full)
+}
+
+fn task_details_for(t: &Task, level: DetailLevel) -> String {
+    if level != DetailLevel::Full {
+        return String::new();
+    }
     let mut lines = Vec::new();
     if let Some(time) = crate::model::format_task_time_label(t.due_time, t.timezone.as_deref()) {
         lines.push(time);
@@ -212,6 +227,13 @@ fn task_day_details(t: &Task) -> String {
 }
 
 fn event_day_details(e: &Event) -> String {
+    event_details_for(e, DetailLevel::Full)
+}
+
+fn event_details_for(e: &Event, level: DetailLevel) -> String {
+    if level != DetailLevel::Full {
+        return String::new();
+    }
     let mut lines = Vec::new();
     if let Some(time) =
         crate::model::format_event_time_label(e.start_time, e.end_time, e.timezone.as_deref())
@@ -364,6 +386,62 @@ pub(in crate::ui) fn draw_event(
     view: TaskView,
     actions: &mut Vec<Action>,
 ) {
+    draw_event_with_detail_level(
+        ui,
+        event,
+        rect,
+        display_date,
+        today,
+        date,
+        if details {
+            DetailLevel::Full
+        } else {
+            DetailLevel::None
+        },
+        view,
+        actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn draw_timeline_event(
+    ui: &mut Ui,
+    event: &Event,
+    rect: Rect,
+    display_date: Date,
+    today: Date,
+    show_extra: bool,
+    actions: &mut Vec<Action>,
+) {
+    draw_event_with_detail_level(
+        ui,
+        event,
+        rect,
+        display_date,
+        today,
+        false,
+        if show_extra {
+            DetailLevel::Full
+        } else {
+            DetailLevel::TitleOnly
+        },
+        TaskView::Day,
+        actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_event_with_detail_level(
+    ui: &mut Ui,
+    event: &Event,
+    rect: Rect,
+    display_date: Date,
+    today: Date,
+    date: bool,
+    detail_level: DetailLevel,
+    view: TaskView,
+    actions: &mut Vec<Action>,
+) {
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -460,8 +538,8 @@ pub(in crate::ui) fn draw_event(
         ui.painter().galley(pos2(pos.x, y), g.clone(), MUTED);
         y += g.size().y;
     }
-    if details {
-        let extra = event_day_details(event);
+    if detail_level != DetailLevel::None {
+        let extra = event_details_for(event, detail_level);
         if !extra.is_empty() {
             y += NOTES_GAP;
             let notes = galley(ui, extra, 13.0, Color32::PLACEHOLDER, text_width);
@@ -474,7 +552,10 @@ pub(in crate::ui) fn draw_event(
             }
         }
     }
-    if layout.has_repeat || layout.has_span {
+    if detail_level != DetailLevel::TitleOnly
+        && (layout.has_repeat || layout.has_span)
+        && footer_top >= pos.y + title.size().y.max(TITLE_MIN_HEIGHT)
+    {
         let meta_y = footer_top + layout.footer_height / 2.0;
         let mut meta_x = rect.min.x + layout.left_inset;
         let meta_right = rect.right() - layout.inset;
@@ -521,6 +602,390 @@ pub(crate) fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32)
     );
 }
 
+fn reminder_day_details(r: &Reminder) -> String {
+    reminder_details_for(r, DetailLevel::Full)
+}
+
+fn reminder_details_for(r: &Reminder, level: DetailLevel) -> String {
+    if level != DetailLevel::Full {
+        return String::new();
+    }
+    let mut lines = Vec::new();
+    let (_, local_time) = r.effective_local_date_time();
+    if let Some(time) = crate::model::format_task_time_label(local_time, r.timezone.as_deref()) {
+        lines.push(time);
+    }
+    if let Some(loc) = &r.location
+        && !loc.trim().is_empty()
+    {
+        lines.push(loc.trim().to_owned());
+    }
+    if let Some(url) = &r.url
+        && !url.trim().is_empty()
+    {
+        lines.push(url.trim().to_owned());
+    }
+    if !r.notes.is_empty() {
+        lines.push(r.notes.clone());
+    }
+    lines.join("\n")
+}
+
+struct ReminderCardLayout {
+    left_inset: f32,
+    text_width: f32,
+    inset: f32,
+    footer_height: f32,
+    has_repeat: bool,
+    has_footer_time: bool,
+}
+
+impl ReminderCardLayout {
+    fn new(width: f32, reminder: &Reminder, details: bool, view: TaskView) -> Self {
+        let inset = if view == TaskView::Month {
+            MONTH_INSET
+        } else {
+            CONTENT_INSET
+        };
+        let left_inset = inset + REMINDER_ICON_SLOT;
+        let has_repeat = reminder.occurrence.is_some();
+        let has_footer_time = view != TaskView::Month && !details && reminder.time.is_some();
+        let footer_height = if has_repeat || has_footer_time {
+            if view == TaskView::Month {
+                MONTH_FOOTER_HEIGHT
+            } else {
+                FOOTER_HEIGHT
+            }
+        } else {
+            0.0
+        };
+        Self {
+            left_inset,
+            text_width: (width - left_inset - inset).max(15.0),
+            inset,
+            footer_height,
+            has_repeat,
+            has_footer_time,
+        }
+    }
+
+    fn bottom_inset(&self) -> f32 {
+        if self.footer_height > 0.0 {
+            FOOTER_GAP + self.footer_height + FOOTER_INSET
+        } else {
+            self.inset
+        }
+    }
+}
+
+fn reminder_date_text(
+    ctx: &Context,
+    reminder: &Reminder,
+    today: Date,
+    view: TaskView,
+    width: f32,
+) -> String {
+    let date = reminder.effective_date();
+    if view == TaskView::Sidebar {
+        let (date_part, relative_part) = compact_date_parts(date, today);
+        let inline = format!("{date_part} · {relative_part}");
+        let fits_one_line = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout(
+                    inline.clone(),
+                    FontId::proportional(11.0),
+                    Color32::PLACEHOLDER,
+                    width.max(15.0),
+                )
+                .rows
+                .len()
+                <= 1
+        });
+        if fits_one_line {
+            inline
+        } else {
+            format!("{date_part}\n{relative_part}")
+        }
+    } else {
+        label(date, today)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn reminder_height(
+    ui: &Ui,
+    reminder: &Reminder,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    reminder_height_in_ctx(ui.ctx(), reminder, width, today, date, details, view)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn reminder_height_in_ctx(
+    ctx: &Context,
+    reminder: &Reminder,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    let layout = ReminderCardLayout::new(width, reminder, details, view);
+    let text_width = layout.text_width;
+    let title_size = if view == TaskView::Month { 13.0 } else { 14.0 };
+    let mut h = layout.inset
+        + text_height(ctx, reminder.title.clone(), title_size, text_width).max(TITLE_MIN_HEIGHT);
+    if date {
+        h += text_height(
+            ctx,
+            reminder_date_text(ctx, reminder, today, view, text_width),
+            11.0,
+            text_width,
+        ) + DATE_GAP;
+    }
+    if details {
+        let extra = reminder_day_details(reminder);
+        if !extra.is_empty() {
+            h += text_height(ctx, extra, 13.0, text_width) + NOTES_GAP;
+        }
+    }
+    h + layout.bottom_inset()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn draw_reminder(
+    ui: &mut Ui,
+    reminder: &Reminder,
+    rect: Rect,
+    today: Date,
+    now_time: Time,
+    date: bool,
+    details: bool,
+    view: TaskView,
+    actions: &mut Vec<Action>,
+) {
+    draw_reminder_with_detail_level(
+        ui,
+        reminder,
+        rect,
+        today,
+        now_time,
+        date,
+        if details {
+            DetailLevel::Full
+        } else {
+            DetailLevel::None
+        },
+        view,
+        actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn draw_timeline_reminder(
+    ui: &mut Ui,
+    reminder: &Reminder,
+    rect: Rect,
+    today: Date,
+    now_time: Time,
+    show_extra: bool,
+    actions: &mut Vec<Action>,
+) {
+    draw_reminder_with_detail_level(
+        ui,
+        reminder,
+        rect,
+        today,
+        now_time,
+        false,
+        if show_extra {
+            DetailLevel::Full
+        } else {
+            DetailLevel::TitleOnly
+        },
+        TaskView::Day,
+        actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_reminder_with_detail_level(
+    ui: &mut Ui,
+    reminder: &Reminder,
+    rect: Rect,
+    today: Date,
+    now_time: Time,
+    date: bool,
+    detail_level: DetailLevel,
+    view: TaskView,
+    actions: &mut Vec<Action>,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let done = reminder.is_auto_completed(today, now_time);
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with((view.salt(), "reminder", reminder.id)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let card_radius = if view == TaskView::Month {
+        MONTH_CARD_RADIUS
+    } else {
+        CARD_RADIUS
+    };
+    if response.has_focus() {
+        focus_radius(ui.ctx(), response.id, card_radius);
+    }
+    let (_, local_time) = reminder.effective_local_date_time();
+    let time_label = local_time.map(crate::model::format_time);
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            Role::Button,
+            ui.is_enabled(),
+            format!(
+                "{}; Reminder{}{}{}",
+                reminder.title,
+                time_label
+                    .as_deref()
+                    .map_or_else(String::new, |s| format!("; {s}")),
+                if done { "; Auto-completed" } else { "" },
+                if reminder.occurrence.is_some() {
+                    "; Repeating"
+                } else {
+                    ""
+                }
+            ),
+        )
+    });
+    let (rest, hover, pressed) = if done {
+        (COMPLETED, COMPLETED_HOVER, COMPLETED_PRESSED)
+    } else {
+        (BASE, HOVER, PRESSED)
+    };
+    let fill = motion::background(ui, &response, rest, hover, pressed);
+    let border_color = if response.hovered() || response.has_focus() {
+        if done { MUTED } else { ACCENT }
+    } else {
+        LINE
+    };
+    fill.paint(ui.painter(), rect, card_radius);
+    ui.painter().rect_stroke(
+        rect,
+        card_radius,
+        Stroke::new(1.0, border_color),
+        StrokeKind::Inside,
+    );
+    let layout = ReminderCardLayout::new(
+        rect.width(),
+        reminder,
+        detail_level != DetailLevel::None,
+        view,
+    );
+    let text_width = layout.text_width;
+    let title_size = if view == TaskView::Month { 13.0 } else { 14.0 };
+    let title = galley(
+        ui,
+        reminder.title.clone(),
+        title_size,
+        Color32::PLACEHOLDER,
+        text_width,
+    );
+    let pos = pos2(rect.min.x + layout.left_inset, rect.min.y + layout.inset);
+    let first_line_h = title
+        .rows
+        .first()
+        .map_or(TITLE_MIN_HEIGHT, |row| row.size.y);
+    let bell_center = pos2(
+        rect.min.x + layout.inset + 5.5,
+        pos.y + first_line_h * 0.52,
+    );
+    super::icons::paint_scaled(
+        ui.painter(),
+        super::Icon::Bell,
+        bell_center,
+        if view == TaskView::Month { 0.85 } else { 0.95 },
+        super::IconWeight::Caption,
+        if done { MUTED } else { ACCENT },
+    );
+    let title_color = if done { MUTED } else { INK };
+    ui.painter().galley(pos, title.clone(), title_color);
+    if done {
+        for row in &title.rows {
+            let y = pos.y + row.pos.y + row.size.y * 0.55;
+            ui.painter().line_segment(
+                [pos2(pos.x, y), pos2(pos.x + row.size.x, y)],
+                Stroke::new(1.0, MUTED),
+            );
+        }
+    }
+    let footer_top = rect.bottom() - FOOTER_INSET - layout.footer_height;
+    let content_bottom = rect.bottom() - layout.bottom_inset();
+    let mut y = pos.y + title.size().y.max(TITLE_MIN_HEIGHT);
+    if date {
+        y += DATE_GAP;
+        let text = reminder_date_text(ui.ctx(), reminder, today, view, text_width);
+        let g = galley(ui, text, 11.0, Color32::PLACEHOLDER, text_width);
+        ui.painter().galley(pos2(pos.x, y), g.clone(), MUTED);
+        y += g.size().y;
+    }
+    if detail_level != DetailLevel::None {
+        let extra = reminder_details_for(reminder, detail_level);
+        if !extra.is_empty() {
+            y += NOTES_GAP;
+            let notes = galley(ui, extra, 13.0, Color32::PLACEHOLDER, text_width);
+            let bottom = (y + notes.size().y).min(content_bottom);
+            let clip = Rect::from_min_max(pos2(pos.x, y), pos2(pos.x + text_width, bottom));
+            if clip.is_positive() {
+                ui.painter()
+                    .with_clip_rect(clip)
+                    .galley(pos2(pos.x, y), notes, MUTED);
+            }
+        }
+    }
+    if detail_level != DetailLevel::TitleOnly
+        && (layout.has_repeat || layout.has_footer_time)
+        && footer_top >= pos.y + title.size().y.max(TITLE_MIN_HEIGHT)
+    {
+        let meta_y = footer_top + layout.footer_height / 2.0;
+        let mut meta_x = rect.min.x + layout.left_inset;
+        let meta_right = rect.right() - layout.inset;
+        if layout.has_repeat {
+            paint_repeat_icon(ui.painter(), pos2(meta_x + 5.0, meta_y), MUTED);
+            meta_x += 16.0;
+        }
+        if layout.has_footer_time
+            && let Some(time_text) = &time_label
+        {
+            let g = ui
+                .painter()
+                .layout_no_wrap(time_text.clone(), FontId::proportional(11.5), MUTED);
+            let clip = Rect::from_min_max(
+                pos2(meta_x, footer_top),
+                pos2(meta_right.max(meta_x), footer_top + layout.footer_height),
+            );
+            ui.painter()
+                .with_clip_rect(clip)
+                .galley(pos2(meta_x, meta_y - g.size().y * 0.5), g, MUTED);
+        }
+    }
+    if response.clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::F2))) {
+        actions.push(Action::EditReminder(reminder.id));
+    }
+    let feedback = "Click to edit reminder";
+    let response = response.on_hover_text(feedback);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        let date_desc = label(reminder.effective_date(), today);
+        node.set_description(format!("{date_desc}. {feedback}"));
+    });
+}
+
 fn paint_pencil(painter: &Painter, center: Pos2, color: Color32) {
     super::icons::paint_scaled(
         painter,
@@ -540,6 +1005,62 @@ pub(in crate::ui) fn draw_task(
     today: Date,
     date: bool,
     details: bool,
+    view: TaskView,
+    completion: TaskCompletion,
+    actions: &mut Vec<Action>,
+) {
+    draw_task_with_detail_level(
+        ui,
+        t,
+        rect,
+        today,
+        date,
+        if details {
+            DetailLevel::Full
+        } else {
+            DetailLevel::None
+        },
+        view,
+        completion,
+        actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ui) fn draw_timeline_task(
+    ui: &mut Ui,
+    t: &Task,
+    rect: Rect,
+    today: Date,
+    show_extra: bool,
+    completion: TaskCompletion,
+    actions: &mut Vec<Action>,
+) {
+    draw_task_with_detail_level(
+        ui,
+        t,
+        rect,
+        today,
+        false,
+        if show_extra {
+            DetailLevel::Full
+        } else {
+            DetailLevel::TitleOnly
+        },
+        TaskView::Day,
+        completion,
+        actions,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_task_with_detail_level(
+    ui: &mut Ui,
+    t: &Task,
+    rect: Rect,
+    today: Date,
+    date: bool,
+    detail_level: DetailLevel,
     view: TaskView,
     completion: TaskCompletion,
     actions: &mut Vec<Action>,
@@ -650,8 +1171,8 @@ pub(in crate::ui) fn draw_task(
             ui.painter().galley(pos2(pos.x, y), g.clone(), date_color);
             y += g.size().y;
         }
-        if details {
-            let extra = task_day_details(t);
+        if detail_level != DetailLevel::None {
+            let extra = task_details_for(t, detail_level);
             if !extra.is_empty() {
                 y += NOTES_GAP;
                 let notes = galley(ui, extra, 13.0, Color32::PLACEHOLDER, width);
@@ -684,7 +1205,10 @@ pub(in crate::ui) fn draw_task(
         })
         .clicked()
     });
-    if layout.has_repeat || layout.has_finance {
+    if detail_level != DetailLevel::TitleOnly
+        && (layout.has_repeat || layout.has_finance)
+        && footer_top >= pos.y + title.size().y.max(TITLE_MIN_HEIGHT)
+    {
         let meta_y = footer_top + layout.footer_height / 2.0;
         let mut meta_x = rect.min.x + layout.inset;
         let meta_right = if layout.edit_in_footer {
