@@ -1,13 +1,10 @@
 use super::{
-    ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, HoverStepper, INK, MUTED, PAPER,
-    RED, StepDelta, action, digits_only, focus_radius, text_selection,
+    ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, MUTED, PAPER, RED, StepDelta, action,
+    segmented_input::{SegmentSpec, focus_segment, segment_stepper, show_segment},
 };
 use crate::model::{format_time, parse_time};
 use chrono::{NaiveTime, Timelike};
-use eframe::egui::{
-    text::{CCursor, CCursorRange},
-    *,
-};
+use eframe::egui::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TimeInput {
@@ -26,8 +23,8 @@ impl TimeInput {
         }
         if let Ok(time) = parse_time(trimmed) {
             return Self {
-                hour: format!("{:02}", time.hour()),
-                minute: format!("{:02}", time.minute()),
+                hour: format_time_segment(time.hour()),
+                minute: format_time_segment(time.minute()),
             };
         }
         if let Some((h, m)) = trimmed.split_once(':') {
@@ -117,18 +114,43 @@ impl TimeInput {
                             });
                         }
 
-                        let hour_response =
-                            segment(ui, hour_id, "Hour", &mut self.hour, "HH", 44.0);
+                        let hour_response = show_segment(
+                            ui,
+                            &mut self.hour,
+                            SegmentSpec {
+                                id: hour_id,
+                                label: "Hour",
+                                hint: "HH",
+                                width: 44.0,
+                                numeric_only: true,
+                                char_limit: Some(2),
+                                normalize: normalize_hour,
+                            },
+                        );
                         ui.colored_label(MUTED, ":");
-                        let minute_response =
-                            segment(ui, minute_id, "Minute", &mut self.minute, "MM", 44.0);
+                        let minute_response = show_segment(
+                            ui,
+                            &mut self.minute,
+                            SegmentSpec {
+                                id: minute_id,
+                                label: "Minute",
+                                hint: "MM",
+                                width: 44.0,
+                                numeric_only: true,
+                                char_limit: Some(2),
+                                normalize: normalize_minute,
+                            },
+                        );
 
                         match segment_stepper(
                             ui,
                             hour_id,
                             &hour_response,
+                            true,
+                            true,
                             "Increase Hour",
                             "Decrease Hour",
+                            false,
                         ) {
                             StepDelta::Up => self.step_hour(1),
                             StepDelta::Down => self.step_hour(-1),
@@ -139,29 +161,43 @@ impl TimeInput {
                             ui,
                             minute_id,
                             &minute_response,
+                            true,
+                            true,
                             "Increase Minute",
                             "Decrease Minute",
+                            false,
                         ) {
                             StepDelta::Up => self.step_minute(1),
                             StepDelta::Down => self.step_minute(-1),
                             StepDelta::None => {}
                         }
 
-                        if (colon_pressed || right_pressed)
+                        if ((colon_pressed || right_pressed)
                             && focused_before == Some(hour_id)
-                            && parse_hour(&self.hour).is_some()
+                            && parse_hour(&self.hour).is_some())
+                            || (hour_response.changed()
+                                && has_text_input
+                                && should_advance_hour(&self.hour))
                         {
-                            focus_segment(ui.ctx(), minute_id, &self.minute);
-                        } else if hour_response.changed()
-                            && has_text_input
-                            && should_advance_hour(&self.hour)
-                        {
+                            normalize_hour(&mut self.hour);
                             focus_segment(ui.ctx(), minute_id, &self.minute);
                         } else if backspace_pressed
                             && focused_before == Some(minute_id)
                             && minute_was_empty
                         {
                             focus_segment(ui.ctx(), hour_id, &self.hour);
+                        }
+
+                        let focused_after = ui.ctx().memory(|m| m.focused());
+                        let focus_left_time = (hour_response.lost_focus()
+                            || minute_response.lost_focus())
+                            && focused_after != Some(hour_id)
+                            && focused_after != Some(minute_id);
+                        if focus_left_time
+                            && parse_hour(&self.hour).is_some()
+                            && self.minute.trim().is_empty()
+                        {
+                            self.minute = format_time_segment(0);
                         }
 
                         if !self.is_empty() {
@@ -184,44 +220,24 @@ impl TimeInput {
     fn step_hour(&mut self, dir: i32) {
         let current = parse_hour(&self.hour).unwrap_or(0);
         let next = (current as i32 + dir).rem_euclid(24) as u32;
-        self.hour = format!("{next:02}");
+        self.hour = format_time_segment(next);
         if self.minute.trim().is_empty() {
-            self.minute = "00".to_owned();
+            self.minute = format_time_segment(0);
         }
     }
 
     fn step_minute(&mut self, dir: i32) {
         let current = parse_minute(&self.minute).unwrap_or(0);
         let next = (current as i32 + dir).rem_euclid(60) as u32;
-        self.minute = format!("{next:02}");
+        self.minute = format_time_segment(next);
         if self.hour.trim().is_empty() {
-            self.hour = "00".to_owned();
+            self.hour = format_time_segment(0);
         }
     }
 }
 
-fn segment_stepper(
-    ui: &mut Ui,
-    id: Id,
-    response: &WidgetAtomResponse,
-    up_label: &str,
-    down_label: &str,
-) -> StepDelta {
-    let anchor = Rect::from_min_max(
-        pos2(response.rect.left(), response.rect.top() - 4.0),
-        pos2(response.rect.right(), response.rect.bottom() + 4.0),
-    );
-    HoverStepper::new(
-        id,
-        anchor,
-        true,
-        true,
-        up_label,
-        down_label,
-        response.has_focus(),
-        false,
-    )
-    .show(ui)
+fn format_time_segment(value: u32) -> String {
+    format!("{value:02}")
 }
 
 fn parse_hour(raw: &str) -> Option<u32> {
@@ -232,12 +248,24 @@ fn parse_hour(raw: &str) -> Option<u32> {
     trimmed.parse::<u32>().ok().filter(|&h| h <= 23)
 }
 
+fn normalize_hour(hour: &mut String) {
+    if let Some(h) = parse_hour(hour) {
+        *hour = format_time_segment(h);
+    }
+}
+
 fn parse_minute(raw: &str) -> Option<u32> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 2 {
         return None;
     }
     trimmed.parse::<u32>().ok().filter(|&m| m <= 59)
+}
+
+fn normalize_minute(minute: &mut String) {
+    if let Some(m) = parse_minute(minute) {
+        *minute = format_time_segment(m);
+    }
 }
 
 fn should_advance_hour(raw: &str) -> bool {
@@ -249,58 +277,6 @@ fn should_advance_hour(raw: &str) -> bool {
         return matches!(trimmed.as_bytes()[0], b'3'..=b'9');
     }
     false
-}
-
-fn focus_segment(ctx: &Context, id: Id, text: &str) {
-    ctx.memory_mut(|memory| memory.request_focus(id));
-    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
-    state.cursor.set_char_range(Some(CCursorRange::two(
-        CCursor::new(0),
-        CCursor::new(text.chars().count()),
-    )));
-    state.store(ctx, id);
-}
-
-fn segment(
-    ui: &mut Ui,
-    widget_id: Id,
-    label: &str,
-    value: &mut String,
-    hint: &str,
-    width: f32,
-) -> WidgetAtomResponse {
-    digits_only(ui, widget_id);
-    let segment_radius = CONTROL_RADIUS.saturating_sub(4).max(2);
-    let output = ui
-        .scope(|ui| {
-            ui.visuals_mut().selection.bg_fill = text_selection();
-            ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
-            TextEdit::singleline(value)
-                .id(widget_id)
-                .frame(Frame::NONE)
-                .align(Align2::CENTER_CENTER)
-                .hint_text(hint)
-                .char_limit(2)
-                .desired_width(width)
-                .margin(vec2(6.0, 9.0))
-                .show(ui)
-        })
-        .inner;
-    focus_radius(ui.ctx(), output.response.id, segment_radius);
-    if output.response.has_focus() && ui.is_rect_visible(output.response.rect) {
-        ui.painter().rect_stroke(
-            output.response.rect,
-            segment_radius,
-            Stroke::new(1.5, FOCUS),
-            StrokeKind::Inside,
-        );
-    }
-    output.response.widget_info(|| {
-        let mut info = WidgetInfo::text_edit(ui.is_enabled(), &*value, &*value, hint);
-        info.label = Some(label.to_owned());
-        info
-    });
-    output.response
 }
 
 #[cfg(test)]
@@ -521,5 +497,73 @@ mod tests {
 
         run(&mut input, vec![key_event(Key::ArrowDown, Modifiers::NONE)]);
         assert_eq!(input.storage_text(), "09:00");
+    }
+
+    #[test]
+    fn time_segments_normalize_on_blur_and_fill_empty_minute_when_leaving_field() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = TimeInput::from_text("");
+        let key_event = |key: Key| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let run = |input: &mut TimeInput, events: Vec<Event>| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    input.show(ui, "time_norm");
+                    let _ = ui.button("Outside");
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![]);
+        run(&mut input, vec![Event::Text("1".into())]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![]);
+        assert_eq!(input.hour, "01");
+        assert_eq!(input.minute, "");
+
+        run(&mut input, vec![Event::Text("5".into())]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![]);
+        assert_eq!(input.hour, "01");
+        assert_eq!(input.minute, "05");
+
+        input = TimeInput::from_text("");
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![]);
+        run(&mut input, vec![Event::Text("9".into())]);
+        run(&mut input, vec![]);
+        assert_eq!(input.hour, "09");
+        assert_eq!(input.minute, "");
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![]);
+        assert_eq!(input.hour, "09");
+        assert_eq!(input.minute, "00");
+
+        input = TimeInput {
+            hour: "25".into(),
+            minute: "75".into(),
+        };
+        run(&mut input, vec![]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![key_event(Key::Tab)]);
+        run(&mut input, vec![]);
+        assert_eq!(input.hour, "25");
+        assert_eq!(input.minute, "75");
     }
 }

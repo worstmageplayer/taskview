@@ -724,6 +724,9 @@ fn segmented_due_date_preserves_invalid_input_on_cancel() {
         editor_frame(&mut editor, &ctx, vec![key(Key::Enter, Modifiers::CTRL)]);
     assert!(!close && command.is_none());
     let (_, close, _) = editor_frame(&mut editor, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!close);
+    assert!(ctx.memory(|m| m.focused()).is_none());
+    let (_, close, _) = editor_frame(&mut editor, &ctx, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(close);
     assert_eq!(editor.form.due, "31/Nov/2026");
     for _ in 0..3 {
@@ -1836,6 +1839,34 @@ fn amount_input_leading_sign_switches_expense_and_income() {
 }
 
 #[test]
+fn amount_input_normalizes_valid_values_on_blur_and_keeps_invalid_text() {
+    let today = date("2026-11-25");
+    let mut task_editor = Editor::new(Some(today), today);
+    task_editor.focus = false;
+    let mut harness = EditorHarness::new(task_editor, today);
+    let output = harness.settle();
+
+    let expense_rect = control_rect(&output, "Expense");
+    let amount_rect = row_text_input_rect(&output, expense_rect.center().y);
+
+    for (raw, expected) in [
+        ("12.5", "12.50"),
+        ("12.00", "12"),
+        ("005", "5"),
+        (".5", "0.50"),
+        ("12.", "12"),
+        ("0", "0"),
+        ("12.345", "12.345"),
+    ] {
+        harness.editor.form.finance_amount = raw.into();
+        harness.click(amount_rect.center());
+        harness.frame(vec![key(Key::Tab, Modifiers::NONE)]);
+        harness.frame(vec![]);
+        assert_eq!(harness.editor.form.finance_amount, expected);
+    }
+}
+
+#[test]
 fn editor_amount_validation_renders_inline_below_amount_field() {
     let today = date("2026-11-25");
     let mut editor = Editor::new_transaction(today, today);
@@ -1992,4 +2023,48 @@ fn details_toggle_auto_expands_only_when_populated_and_filters_timezones() {
         })
         .unwrap();
     assert!(Editor::edit(loc_id, &store, today).details_expanded);
+}
+
+#[test]
+fn escape_blurs_focused_field_before_closing_repeat_popup_or_editor() {
+    let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
+    let mut editor = Editor::new(Some(today), today);
+    editor.form.title = "Budget".into();
+    let mut harness = EditorHarness::new(editor, today);
+    let output = harness.settle();
+    assert!(harness.ctx.memory(|m| m.focused()).is_some());
+
+    let (_, close, _) = harness.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!close);
+    assert!(harness.ctx.memory(|m| m.focused()).is_none());
+
+    let amount_rect = row_text_input_rect(&output, control_rect(&output, "Expense").center().y);
+    harness.click(amount_rect.center());
+    harness.frame(vec![Event::Text("12.5".into())]);
+    assert!(harness.ctx.memory(|m| m.focused()).is_some());
+
+    let (_, close, _) = harness.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!close);
+    assert!(harness.ctx.memory(|m| m.focused()).is_none());
+    assert_eq!(harness.editor.form.finance_amount, "12.50");
+
+    let (output, _, _) = harness.frame(vec![]);
+    harness.click(label_center(&output, "Off"));
+    assert!(harness.editor.repeat_panel_open);
+    let (output, _, _) = harness.frame(vec![]);
+    let every_pos = label_center(&output, "1");
+    harness.click(every_pos);
+    assert!(harness.ctx.memory(|m| m.focused()).is_some());
+
+    let (_, close, _) = harness.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!close);
+    assert!(harness.editor.repeat_panel_open);
+    assert!(harness.ctx.memory(|m| m.focused()).is_none());
+
+    let (_, close, _) = harness.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!close);
+    assert!(!harness.editor.repeat_panel_open);
+
+    let (_, close, _) = harness.frame(vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(close);
 }

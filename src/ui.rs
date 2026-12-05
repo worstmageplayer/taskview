@@ -1479,7 +1479,7 @@ impl CalendarApp {
         self.set_stage(stage);
     }
     fn act(&mut self, action: Action) {
-        if self.editor.is_some() || self.snapshot.is_none() {
+        if self.editor.is_some() || self.ics_import.is_some() || self.snapshot.is_none() {
             return;
         }
         let previous_focus = self.context.memory(|m| m.focused());
@@ -1685,7 +1685,7 @@ impl CalendarApp {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
         }
-        if self.editor.is_none() && self.snapshot.is_some() {
+        if self.editor.is_none() && self.ics_import.is_none() && self.snapshot.is_some() {
             let wheel = ctx.input(|i| {
                 if self.is_calendar()
                     && i.modifiers.alt
@@ -1733,7 +1733,7 @@ impl CalendarApp {
                 self.navigate(1);
             }
         }
-        let blocked = self.editor.is_some() || self.snapshot.is_none();
+        let blocked = self.editor.is_some() || self.ics_import.is_some() || self.snapshot.is_none();
         let mut actions = Vec::new();
         let mut prepare_next = None;
         let (_, overdue, undated) = self.snapshot.as_ref().map_or((0, 0, 0), |s| {
@@ -2524,7 +2524,9 @@ impl CalendarApp {
         let mut keep_open = true;
         let mut confirmed = false;
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if self.editor.is_none()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
             keep_open = false;
         }
 

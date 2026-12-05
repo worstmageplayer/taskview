@@ -1096,13 +1096,14 @@ impl Editor {
                 &self.form.finance_amount,
                 &mut self.form.finance_kind,
             );
-            components::inline_text_input_with_prefix_and_id(
+            components::formatted_text_input_with_prefix_and_id(
                 ui,
                 amount_id,
                 "$",
                 &mut self.form.finance_amount,
-                components::TextField::SingleLine { hint: amount_hint },
+                amount_hint,
                 136.0,
+                normalize_amount_input,
             )
             .labelled_by(label.id);
             ui.add_space(6.0);
@@ -1271,7 +1272,7 @@ impl Editor {
             components::TextField::SingleLine { hint: "Required" },
         );
         if self.focus {
-            title.request_focus();
+            components::focus_input(ui.ctx(), title.id);
             self.focus = false;
         }
         let missing_title = self.form.title.trim().is_empty()
@@ -1680,13 +1681,17 @@ fn clean_pasted_amount(raw: &str, kind: &mut FlowKind) -> String {
     s.chars().filter(|&c| c != ',' && !c.is_whitespace()).collect()
 }
 
+fn normalize_amount_input(raw: &mut String) {
+    if let Ok(cents) = parse_amount_cents(raw) {
+        *raw = format_amount_input(cents);
+    }
+}
+
 fn filter_amount_input(ui: &Ui, id: egui::Id, amount: &str, kind: &mut FlowKind) {
     if !ui.memory(|m| m.has_focus(id)) {
         return;
     }
-    let has_selection = egui::TextEdit::load_state(ui.ctx(), id)
-        .and_then(|s| s.cursor.char_range())
-        .is_some_and(|r| r.primary.index != r.secondary.index);
+    let has_selection = components::text_has_selection(ui.ctx(), id);
     let mut has_dot = !has_selection && amount.contains('.');
     ui.input_mut(|input| {
         input.events.retain_mut(|event| match event {

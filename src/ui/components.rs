@@ -5,6 +5,7 @@ mod date_input;
 mod hover_stepper;
 pub(super) mod icons;
 mod notification;
+mod segmented_input;
 mod task_card;
 mod time_input;
 pub(super) use date_input::DateInput;
@@ -321,6 +322,7 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
                 integer_input(DragValue::new(priority).range(1..=u32::MAX)),
             )
             .labelled_by(label_id);
+        consume_escape_on_blur(ui, &input);
         ui.ctx()
             .data_mut(|d| d.insert_temp(prev_id_key, input.id));
         let rect = input.rect;
@@ -515,6 +517,7 @@ pub(super) fn repeat_panel(
         (RectAlign::TOP_START, above)
     };
     let nested_popup_open = Popup::is_any_open(ui.ctx());
+    let escape_before = ui.input(|input| input.key_pressed(Key::Escape));
     let popup = Popup::from_response(&button)
         .gap(PICKER_GAP)
         .align(align)
@@ -563,9 +566,11 @@ pub(super) fn repeat_panel(
             })
             .inner
     }) {
+        let escape_consumed =
+            escape_before && !ui.input(|input| input.key_pressed(Key::Escape));
         if close_from_trigger
             || popup.inner.is_some()
-            || (!nested_popup_open && popup.response.should_close())
+            || (!nested_popup_open && !escape_consumed && popup.response.should_close())
         {
             *open = false;
             if popup.inner.is_some() || ui.input(|input| input.key_pressed(Key::Escape)) {
@@ -709,6 +714,7 @@ fn number_field(
         });
         ui.ctx()
             .data_mut(|d| d.insert_temp(prev_id_key, response.id));
+        consume_escape_on_blur(ui, &response);
         if key_changed {
             response.mark_changed();
         }
@@ -1031,17 +1037,61 @@ pub(super) fn inline_text_input(
     inline_text_input_inner(ui, None, None, text, field, desired_width)
 }
 
-pub(super) fn inline_text_input_with_prefix_and_id(
+pub(super) fn formatted_text_input_with_prefix_and_id(
     ui: &mut Ui,
     id: Id,
     prefix: &str,
     text: &mut String,
-    field: TextField<'_>,
+    hint: &str,
     desired_width: f32,
+    normalize: fn(&mut String),
 ) -> Response {
-    inline_text_input_inner(ui, Some(id), Some(prefix), text, field, desired_width)
+    let response = inline_text_input_inner(
+        ui,
+        Some(id),
+        Some(prefix),
+        text,
+        TextField::SingleLine { hint },
+        desired_width,
+    );
+    if response.lost_focus() {
+        normalize(text);
+    }
+    response
 }
 
+pub(super) fn focus_input(ctx: &Context, id: Id) {
+    ctx.memory_mut(|memory| memory.request_focus(id));
+    ctx.data_mut(|data| data.insert_temp(id.with("was_focused_input"), true));
+}
+
+pub(super) fn consume_escape_on_blur(ui: &mut Ui, response: &Response) {
+    let key = response.id.with("was_focused_input");
+    let was_focused = ui
+        .ctx()
+        .data(|data| data.get_temp::<bool>(key))
+        .unwrap_or(false);
+    if was_focused
+        && (response.lost_focus() || response.has_focus())
+        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        ui.ctx()
+            .memory_mut(|memory| memory.surrender_focus(response.id));
+    }
+    let is_focused = ui
+        .ctx()
+        .memory(|memory| memory.focused() == Some(response.id));
+    ui.ctx().data_mut(|data| data.insert_temp(key, is_focused));
+}
+
+#[allow(clippy::disallowed_types)]
+pub(super) fn text_has_selection(ctx: &Context, id: Id) -> bool {
+    TextEdit::load_state(ctx, id)
+        .and_then(|state| state.cursor.char_range())
+        .is_some_and(|range| range.primary.index != range.secondary.index)
+}
+
+#[allow(clippy::disallowed_types)]
 fn inline_text_input_inner(
     ui: &mut Ui,
     id: Option<Id>,
@@ -1077,6 +1127,7 @@ fn inline_text_input_inner(
             top: 11,
             bottom: 11,
         }));
+        consume_escape_on_blur(ui, &response);
         focus_radius(ui.ctx(), response.id, CONTROL_RADIUS);
         if ui.is_rect_visible(response.rect) {
             if let Some(galley) = prefix_galley {
@@ -1215,6 +1266,7 @@ fn menu_with_width(
             ui.ctx()
                 .data_mut(|data| data.insert_temp(highlight_id, Some(*selected)));
         }
+        let escape_pressed = ui.input(|input| input.key_pressed(Key::Escape));
         let popup = Popup::menu(&button)
             .id(popup_id)
             .gap(6.0)
@@ -1285,8 +1337,11 @@ fn menu_with_width(
                 );
                 scroll.inner
             });
-        if popup.is_some() {
+        if let Some(popup) = &popup {
             keep_popup_above_modal(ui, popup_id);
+            if popup.response.should_close() && escape_pressed {
+                button.request_focus();
+            }
         }
         InnerResponse {
             inner: popup.map(|popup| popup.inner),
@@ -2030,13 +2085,14 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                input_rect = inline_text_input_with_prefix_and_id(
+                input_rect = formatted_text_input_with_prefix_and_id(
                     ui,
                     input_id,
                     "$",
                     &mut text,
-                    TextField::SingleLine { hint: "" },
+                    "",
                     120.0,
+                    |_| {},
                 )
                 .rect;
             },
@@ -2063,13 +2119,14 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                inline_text_input_with_prefix_and_id(
+                formatted_text_input_with_prefix_and_id(
                     ui,
                     input_id,
                     "$",
                     &mut text,
-                    TextField::SingleLine { hint: "" },
+                    "",
                     120.0,
+                    |_| {},
                 );
             },
         );
@@ -2088,13 +2145,14 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
-                inline_text_input_with_prefix_and_id(
+                formatted_text_input_with_prefix_and_id(
                     ui,
                     input_id,
                     "$",
                     &mut text,
-                    TextField::SingleLine { hint: "" },
+                    "",
                     120.0,
+                    |_| {},
                 );
             },
         );
@@ -2242,5 +2300,71 @@ mod tests {
             assert_eq!(off_rect, on_rect);
             assert!(off_rect.width() >= wider_rect.width());
         }
+    }
+
+    #[test]
+    fn menu_escape_closes_popup_and_returns_focus_to_trigger() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut selected = 0usize;
+        let options = ["Days", "Weeks", "Months"];
+        let render = |selected: &mut usize, events: Vec<Event>| {
+            let mut button_id = Id::NULL;
+            let mut button_rect = Rect::NOTHING;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = menu(ui, "unit_menu", selected, &options).response;
+                    button_id = response.id;
+                    button_rect = response.rect;
+                },
+            );
+            out.textures_delta.clear();
+            (button_id, button_rect)
+        };
+
+        let (button_id, button_rect) = render(&mut selected, vec![]);
+        let center = button_rect.center();
+        render(
+            &mut selected,
+            vec![
+                Event::PointerMoved(center),
+                Event::PointerButton {
+                    pos: center,
+                    pressed: true,
+                    button: PointerButton::Primary,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        render(
+            &mut selected,
+            vec![Event::PointerButton {
+                pos: center,
+                pressed: false,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        render(&mut selected, vec![]);
+        assert!(Popup::is_any_open(&ctx));
+
+        render(
+            &mut selected,
+            vec![Event::Key {
+                key: Key::Escape,
+                physical_key: Some(Key::Escape),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        render(&mut selected, vec![]);
+        assert!(!Popup::is_any_open(&ctx));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(button_id));
     }
 }

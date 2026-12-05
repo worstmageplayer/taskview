@@ -92,6 +92,14 @@ fn year_blocks_task_creation_and_modal_blocks_navigation() {
         vec![key(Key::Escape, Modifiers::NONE)],
         Modifiers::NONE,
     );
+    assert!(app.editor.is_some());
+    assert!(ctx.memory(|m| m.focused()).is_none());
+    frame(
+        &mut app,
+        &ctx,
+        vec![key(Key::Escape, Modifiers::NONE)],
+        Modifiers::NONE,
+    );
     assert!(app.editor.is_none());
     click_label(&mut app, &ctx, "Undo");
     assert_eq!(app.editor.as_ref().unwrap().form.title, "Draft");

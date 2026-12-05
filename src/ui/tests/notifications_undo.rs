@@ -353,6 +353,12 @@ fn undo_timeout_reveals_the_earlier_action_with_its_remaining_time() {
         vec![key(Key::Escape, Modifiers::NONE)],
         Modifiers::NONE,
     );
+    frame(
+        &mut app,
+        &ctx,
+        vec![key(Key::Escape, Modifiers::NONE)],
+        Modifiers::NONE,
+    );
     let newest = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     assert!(find_label_center(&newest, "Draft Discarded").is_some());
     assert!(find_label_center(&newest, "Deleted “Earlier task”").is_none());
@@ -385,6 +391,12 @@ fn a_flying_draft_waits_to_expire_and_can_be_caught_and_undone() {
         app.act(Action::New(None));
         app.editor.as_mut().unwrap().form.title = "Catch this draft".into();
         frame(&mut app, &ctx, vec![], Modifiers::NONE);
+        frame(
+            &mut app,
+            &ctx,
+            vec![key(Key::Escape, Modifiers::NONE)],
+            Modifiers::NONE,
+        );
         frame(
             &mut app,
             &ctx,

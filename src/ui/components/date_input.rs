@@ -1,14 +1,13 @@
 use super::{
-    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, HoverStepper, INK, LINE,
-    MUTED, ON_ACCENT, PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, StepDelta, action,
-    digits_only, focus_radius, period_action, picker_frame, strong_text, surface, text_selection,
+    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, INK, LINE, MUTED, ON_ACCENT,
+    PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, StepDelta, action, period_action,
+    picker_frame,
+    segmented_input::{SegmentSpec, focus_segment, segment_stepper, show_segment},
+    strong_text, surface,
 };
 use crate::ui::motion;
 use chrono::{Datelike, Duration, Local, Months, NaiveDate};
-use eframe::egui::{
-    text::{CCursor, CCursorRange},
-    *,
-};
+use eframe::egui::*;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -68,29 +67,19 @@ impl DateInput {
 
     pub(crate) fn value(&self) -> Option<NaiveDate> {
         let month = parse_month(&self.month)?;
-        let year = self
-            .year
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|year| (1..=9999).contains(year))?;
-        NaiveDate::from_ymd_opt(year, month, self.day.trim().parse().ok()?)
+        let year = parse_year(&self.year)?;
+        NaiveDate::from_ymd_opt(year, month, parse_day(&self.day)?)
     }
 
     fn set(&mut self, date: NaiveDate) {
-        self.day = date.day().to_string();
-        self.month = MONTHS[date.month0() as usize].into();
-        self.year = date.year().to_string();
+        self.day = format_day(date.day());
+        self.month = format_month(date.month());
+        self.year = format_year(date.year());
         self.viewed_month = crate::model::month(date);
     }
 
     fn resolved_year(&self, today: NaiveDate) -> i32 {
-        self.year
-            .trim()
-            .parse::<i32>()
-            .ok()
-            .filter(|year| (1..=9999).contains(year))
-            .unwrap_or_else(|| today.year())
+        parse_year(&self.year).unwrap_or_else(|| today.year())
     }
 
     fn resolved_month(&self, today: NaiveDate) -> u32 {
@@ -113,9 +102,9 @@ impl DateInput {
         let max_day = days_in_month(year, month);
         let current = self.clamped_day(max_day, today);
         let next = ((current as i32 - 1 + dir).rem_euclid(max_day as i32) + 1) as u32;
-        self.day = next.to_string();
-        self.month = MONTHS[(month - 1) as usize].into();
-        self.year = year.to_string();
+        self.day = format_day(next);
+        self.month = format_month(month);
+        self.year = format_year(year);
     }
 
     fn step_month(&mut self, dir: i32, today: NaiveDate) {
@@ -123,9 +112,9 @@ impl DateInput {
         let current = self.resolved_month(today);
         let next = ((current as i32 - 1 + dir).rem_euclid(12) + 1) as u32;
         let max_day = days_in_month(year, next);
-        self.day = self.clamped_day(max_day, today).to_string();
-        self.month = MONTHS[(next - 1) as usize].into();
-        self.year = year.to_string();
+        self.day = format_day(self.clamped_day(max_day, today));
+        self.month = format_month(next);
+        self.year = format_year(year);
     }
 
     fn step_year(&mut self, dir: i32, today: NaiveDate) {
@@ -133,9 +122,9 @@ impl DateInput {
         let next = (current + dir).clamp(1, 9999);
         let month = self.resolved_month(today);
         let max_day = days_in_month(next, month);
-        self.day = self.clamped_day(max_day, today).to_string();
-        self.month = MONTHS[(month - 1) as usize].into();
-        self.year = next.to_string();
+        self.day = format_day(self.clamped_day(max_day, today));
+        self.month = format_month(month);
+        self.year = format_year(next);
     }
 
     pub(crate) fn show(&mut self, ui: &mut Ui, id: &str, today: NaiveDate) {
@@ -194,14 +183,47 @@ impl DateInput {
                         }
 
                         let popup_open = Popup::is_id_open(ui.ctx(), popup_id);
-                        let day_response =
-                            segment(ui, day_id, true, "Day", &mut self.day, "DD", 44.0);
+                        let day_response = show_segment(
+                            ui,
+                            &mut self.day,
+                            SegmentSpec {
+                                id: day_id,
+                                label: "Day",
+                                hint: "DD",
+                                width: 44.0,
+                                numeric_only: true,
+                                char_limit: None,
+                                normalize: normalize_day,
+                            },
+                        );
                         ui.colored_label(MUTED, "/");
-                        let month_response =
-                            segment(ui, month_id, false, "Month", &mut self.month, "MMM", 64.0);
+                        let month_response = show_segment(
+                            ui,
+                            &mut self.month,
+                            SegmentSpec {
+                                id: month_id,
+                                label: "Month",
+                                hint: "MMM",
+                                width: 64.0,
+                                numeric_only: false,
+                                char_limit: None,
+                                normalize: normalize_month,
+                            },
+                        );
                         ui.colored_label(MUTED, "/");
-                        let year_response =
-                            segment(ui, year_id, true, "Year", &mut self.year, "YYYY", 70.0);
+                        let year_response = show_segment(
+                            ui,
+                            &mut self.year,
+                            SegmentSpec {
+                                id: year_id,
+                                label: "Year",
+                                hint: "YYYY",
+                                width: 70.0,
+                                numeric_only: true,
+                                char_limit: None,
+                                normalize: normalize_year,
+                            },
+                        );
 
                         match segment_stepper(
                             ui,
@@ -253,6 +275,7 @@ impl DateInput {
                             && focused_before == Some(day_id)
                             && is_valid_day(&self.day)
                         {
+                            normalize_day(&mut self.day);
                             focus_segment(ui.ctx(), month_id, &self.month);
                         } else if slash_pressed
                             && focused_before == Some(month_id)
@@ -264,6 +287,7 @@ impl DateInput {
                             && has_text_input
                             && should_advance_day(&self.day)
                         {
+                            normalize_day(&mut self.day);
                             focus_segment(ui.ctx(), month_id, &self.month);
                         } else if month_response.changed()
                             && has_text_input
@@ -281,8 +305,6 @@ impl DateInput {
                             && month_was_empty
                         {
                             focus_segment(ui.ctx(), day_id, &self.day);
-                        } else if month_response.lost_focus() {
-                            normalize_month(&mut self.month);
                         }
 
                         let button = action(ui, "  ", ButtonKind::Quiet)
@@ -465,44 +487,6 @@ impl DateInput {
     }
 }
 
-fn focus_segment(ctx: &Context, id: Id, text: &str) {
-    ctx.memory_mut(|memory| memory.request_focus(id));
-    let mut state = TextEdit::load_state(ctx, id).unwrap_or_default();
-    state.cursor.set_char_range(Some(CCursorRange::two(
-        CCursor::new(0),
-        CCursor::new(text.chars().count()),
-    )));
-    state.store(ctx, id);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn segment_stepper(
-    ui: &mut Ui,
-    id: Id,
-    response: &WidgetAtomResponse,
-    up_enabled: bool,
-    down_enabled: bool,
-    up_label: &str,
-    down_label: &str,
-    suppressed: bool,
-) -> StepDelta {
-    let anchor = Rect::from_min_max(
-        pos2(response.rect.left(), response.rect.top() - 4.0),
-        pos2(response.rect.right(), response.rect.bottom() + 4.0),
-    );
-    HoverStepper::new(
-        id,
-        anchor,
-        up_enabled,
-        down_enabled,
-        up_label,
-        down_label,
-        response.has_focus(),
-        suppressed,
-    )
-    .show(ui)
-}
-
 fn days_in_month(year: i32, month: u32) -> u32 {
     let (next_year, next_month) = if month == 12 {
         (year + 1, 1)
@@ -515,11 +499,33 @@ fn days_in_month(year: i32, month: u32) -> u32 {
         .unwrap_or(31)
 }
 
-fn is_valid_day(day: &str) -> bool {
+fn format_day(day: u32) -> String {
+    format!("{day:02}")
+}
+
+fn format_month(month: u32) -> String {
+    MONTHS[(month - 1) as usize].into()
+}
+
+fn format_year(year: i32) -> String {
+    format!("{year:04}")
+}
+
+fn parse_day(day: &str) -> Option<u32> {
     day.trim()
         .parse::<u32>()
         .ok()
-        .is_some_and(|day| (1..=31).contains(&day))
+        .filter(|day| (1..=31).contains(day))
+}
+
+fn normalize_day(day: &mut String) {
+    if let Some(d) = parse_day(day) {
+        *day = format_day(d);
+    }
+}
+
+fn is_valid_day(day: &str) -> bool {
+    parse_day(day).is_some()
 }
 
 fn should_advance_day(day: &str) -> bool {
@@ -543,7 +549,7 @@ fn parse_month(month: &str) -> Option<u32> {
 
 fn normalize_month(month: &mut String) {
     if let Some(m) = parse_month(month) {
-        *month = MONTHS[(m - 1) as usize].into();
+        *month = format_month(m);
     }
 }
 
@@ -563,55 +569,17 @@ fn should_advance_month(month: &str) -> bool {
     is_two_digit_numeric || is_three_letter_name
 }
 
-fn segment(
-    ui: &mut Ui,
-    widget_id: Id,
-    numeric_only: bool,
-    label: &str,
-    value: &mut String,
-    hint: &str,
-    width: f32,
-) -> WidgetAtomResponse {
-    if numeric_only {
-        digits_only(ui, widget_id);
+fn parse_year(year: &str) -> Option<i32> {
+    year.trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|year| (1..=9999).contains(year))
+}
+
+fn normalize_year(year: &mut String) {
+    if let Some(y) = parse_year(year) {
+        *year = format_year(y);
     }
-    let segment_radius = CONTROL_RADIUS.saturating_sub(4).max(2);
-    let mut output = ui
-        .scope(|ui| {
-            ui.visuals_mut().selection.bg_fill = text_selection();
-            ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
-            TextEdit::singleline(value)
-                .id(widget_id)
-                .frame(Frame::NONE)
-                .align(Align2::CENTER_CENTER)
-                .hint_text(hint)
-                .desired_width(width)
-                .margin(vec2(6.0, 9.0))
-                .show(ui)
-        })
-        .inner;
-    focus_radius(ui.ctx(), output.response.id, segment_radius);
-    if output.response.has_focus() && ui.is_rect_visible(output.response.rect) {
-        ui.painter().rect_stroke(
-            output.response.rect,
-            segment_radius,
-            Stroke::new(1.5, FOCUS),
-            StrokeKind::Inside,
-        );
-    }
-    output.response.widget_info(|| {
-        let mut info = WidgetInfo::text_edit(ui.is_enabled(), &*value, &*value, hint);
-        info.label = Some(label.to_owned());
-        info
-    });
-    if output.response.gained_focus() {
-        output.state.cursor.set_char_range(Some(CCursorRange::two(
-            CCursor::new(0),
-            CCursor::new(value.chars().count()),
-        )));
-        output.state.store(ui.ctx(), output.response.id);
-    }
-    output.response
 }
 
 #[cfg(test)]
@@ -865,7 +833,7 @@ mod tests {
             .memory(|m| m.focused())
             .expect("month should be focused");
         assert_ne!(month_id, day_id);
-        assert_eq!(input.day, "4");
+        assert_eq!(input.day, "04");
 
         frame(&mut input, &ctx, vec![Event::Text("2".into())]);
         frame(&mut input, &ctx, vec![]);
@@ -1148,5 +1116,49 @@ mod tests {
 
         run(&mut input, vec![key_event(Key::ArrowUp, Modifiers::NONE)]);
         assert_eq!(input.value(), NaiveDate::from_ymd_opt(2026, 2, 2));
+        assert_eq!(input.day, "02");
+    }
+
+    #[test]
+    fn date_segments_normalize_valid_values_on_blur_and_keep_invalid_text() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let mut input = DateInput::new(NaiveDate::from_ymd_opt(2026, 3, 5).unwrap());
+        assert_eq!(
+            (&*input.day, &*input.month, &*input.year),
+            ("05", "Mar", "2026")
+        );
+
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![Event::Text("7".into())]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(input.day, "07");
+
+        frame(&mut input, &ctx, vec![Event::Text("4".into())]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(input.month, "Apr");
+
+        frame(&mut input, &ctx, vec![Event::Text("9".into())]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(input.year, "0009");
+
+        input.day = "35".into();
+        input.month = "13".into();
+        input.year = "0".into();
+        frame(&mut input, &ctx, vec![]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![key(Key::Tab)]);
+        frame(&mut input, &ctx, vec![]);
+        assert_eq!(
+            (&*input.day, &*input.month, &*input.year),
+            ("35", "13", "0")
+        );
     }
 }

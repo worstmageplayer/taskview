@@ -85,3 +85,34 @@ fn events_pin_above_tasks_across_day_sidebar_and_list_and_open_editor_on_click()
     harness.app.rebuild_list();
     assert!(harness.app.list_state.groups.is_empty());
 }
+
+#[test]
+fn ics_import_modal_closes_on_escape_without_zooming_calendar() {
+    let today = Local::now().date_naive();
+    let mut harness = AppHarness::sample(Store::default(), today);
+    harness.app.stage = Stage::Day;
+    harness.app.reset_calendar();
+    harness.app.ics_import = Some(IcsImportDialog {
+        preview: crate::ics::IcsPreview {
+            file_name: "sample.ics".into(),
+            events: Vec::new(),
+            tasks: Vec::new(),
+            cancelled_skipped: 0,
+            warnings: Vec::new(),
+        },
+        duplicate_mode: crate::ics::DuplicateMode::Skip,
+        event_color: EventColor::default(),
+    });
+
+    harness.frame(vec![], Modifiers::NONE);
+    assert!(harness.app.ics_import.is_some());
+    assert!(harness.app.stage == Stage::Day);
+
+    harness.frame(vec![key(Key::Escape, Modifiers::NONE)], Modifiers::NONE);
+    assert!(harness.app.ics_import.is_none());
+    assert!(harness.app.stage == Stage::Day);
+    assert!(harness.app.stage_zoom.is_none());
+
+    harness.frame(vec![key(Key::Escape, Modifiers::NONE)], Modifiers::NONE);
+    assert!(harness.app.target_stage.unwrap_or(harness.app.stage) == Stage::Month);
+}
