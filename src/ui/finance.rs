@@ -639,39 +639,12 @@ impl FinanceState {
                 self.cashflow_period = CashflowPeriod::Weekly;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let font = ui
-                    .style()
-                    .text_styles
-                    .get(&TextStyle::Button)
-                    .cloned()
-                    .unwrap_or_else(|| FontId::proportional(15.0));
-                let pad_x = ui.spacing().button_padding.x * 2.0 + 4.0;
-                let max_text_w = ui.fonts_mut(|f| {
-                    let include_w = f
-                        .layout_no_wrap("Include Forecast".to_owned(), font.clone(), INK)
-                        .size()
-                        .x;
-                    let hide_w = f
-                        .layout_no_wrap("Hide Forecast".to_owned(), font, INK)
-                        .size()
-                        .x;
-                    include_w.max(hide_w)
-                });
-                let label = if self.show_forecast {
-                    "Hide Forecast"
-                } else {
-                    "Include Forecast"
-                };
-                if components::selectable_with_min_width(
+                components::toggle_button(
                     ui,
-                    self.show_forecast,
-                    label,
-                    max_text_w + pad_x,
-                )
-                .clicked()
-                {
-                    self.show_forecast = !self.show_forecast;
-                }
+                    &mut self.show_forecast,
+                    "Include Forecast",
+                    "Hide Forecast",
+                );
             });
         });
         ui.add_space(10.0);
@@ -1358,14 +1331,8 @@ fn render_cashflow_table(
 
             if let Some((total, expanded)) = collapse_toggle {
                 ui.add_space(6.0);
-                let label = if *expanded {
-                    "Show Fewer".to_owned()
-                } else {
-                    format!("Show All {total} Weeks")
-                };
-                if components::action(ui, &label, components::ButtonKind::Secondary).clicked() {
-                    *expanded = !*expanded;
-                }
+                let show_all_label = format!("Show All {total} Weeks");
+                components::toggle_button(ui, expanded, &show_all_label, "Show Fewer");
             }
         });
 }

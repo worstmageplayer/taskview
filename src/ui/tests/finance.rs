@@ -224,6 +224,7 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
     let out = harness.frame(vec![], Modifiers::NONE);
     let texts = collect_texts(&out);
     let hide_rect = crate::test_support::control_rect(&out, "Hide Forecast");
+    let show_all_rect = crate::test_support::control_rect(&out, "Show All 10 Weeks");
     assert_eq!(hide_rect, include_rect);
     assert!(texts.iter().any(|t| t == "Hide Forecast"));
     assert!(texts.iter().any(|t| t.contains("· Est.")));
@@ -233,6 +234,9 @@ fn finance_weekly_cashflow_collapses_beyond_eight_weeks_with_toggle() {
     harness.app.finance_state.weekly_expanded = true;
     let expanded_out = harness.frame(vec![], Modifiers::NONE);
     let expanded_texts = collect_texts(&expanded_out);
+    let show_fewer_rect = crate::test_support::control_rect(&expanded_out, "Show Fewer");
+    assert_eq!(show_fewer_rect.size(), show_all_rect.size());
+    assert_eq!(show_fewer_rect.left(), show_all_rect.left());
     assert!(expanded_texts.iter().any(|t| t == "Show Fewer"));
     assert!(expanded_texts.iter().any(|t| t == "2 Nov – 8 Nov '26"));
 }

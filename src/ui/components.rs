@@ -1467,6 +1467,39 @@ pub(super) fn selectable_with_min_width<'a>(
     })
 }
 
+pub(super) fn toggle_button(
+    ui: &mut Ui,
+    on: &mut bool,
+    off_label: &str,
+    on_label: &str,
+) -> Response {
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(15.0));
+    let pad_x = ui.spacing().button_padding.x * 2.0 + 4.0;
+    let max_text_w = ui.fonts_mut(|fonts| {
+        let off_w = fonts
+            .layout_no_wrap(off_label.to_owned(), font.clone(), INK)
+            .size()
+            .x;
+        let on_w = fonts
+            .layout_no_wrap(on_label.to_owned(), font, INK)
+            .size()
+            .x;
+        off_w.max(on_w)
+    });
+    let label = if *on { on_label } else { off_label };
+    let mut response = selectable_with_min_width(ui, *on, label, max_text_w + pad_x);
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response
+}
+
 pub(super) fn focus_feedback(ctx: &Context) {
     let id = Id::unique("shared_keyboard_focus");
     let mut keyboard = ctx.data_mut(|data| data.get_temp::<bool>(id).unwrap_or(false));
@@ -2110,5 +2143,104 @@ mod tests {
             selected_glyphs_visible = true;
         }
         assert!(selected_glyphs_visible);
+    }
+
+    #[test]
+    fn toggle_button_click_flips_state_and_swaps_label() {
+        let ctx = Context::default();
+        configure(&ctx);
+        ctx.enable_accesskit();
+        let mut on = false;
+        let mut time = 0.0;
+
+        let mut render = |on: &mut bool, events: Vec<Event>| {
+            time += 0.1;
+            let mut rect = Rect::NOTHING;
+            let mut changed = false;
+            let mut out = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 120.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = toggle_button(ui, on, "Include Forecast", "Hide Forecast");
+                    rect = response.rect;
+                    changed = response.changed();
+                },
+            );
+            out.textures_delta.clear();
+            (out, rect, changed)
+        };
+
+        let (initial_out, rect, changed) = render(&mut on, vec![]);
+        assert!(!on);
+        assert!(!changed);
+        assert!(crate::test_support::has_label(
+            &initial_out,
+            "Include Forecast"
+        ));
+
+        let click = vec![
+            Event::PointerMoved(rect.center()),
+            crate::test_support::pointer_button(rect.center(), true),
+            crate::test_support::pointer_button(rect.center(), false),
+        ];
+        let (_, _, changed_on) = render(&mut on, click.clone());
+        assert!(on);
+        assert!(changed_on);
+
+        let (on_out, _, _) = render(&mut on, vec![]);
+        assert!(crate::test_support::has_label(&on_out, "Hide Forecast"));
+
+        let (_, _, changed_off) = render(&mut on, click);
+        assert!(!on);
+        assert!(changed_off);
+
+        let (off_out, _, _) = render(&mut on, vec![]);
+        assert!(crate::test_support::has_label(&off_out, "Include Forecast"));
+    }
+
+    #[test]
+    fn toggle_button_locks_width_to_wider_label_across_both_states() {
+        let ctx = Context::default();
+        configure(&ctx);
+        let mut time = 0.0;
+
+        for (off_label, on_label) in [
+            ("Include Forecast", "Hide"),
+            ("Show", "Hide Detailed Forecast"),
+        ] {
+            let mut render = |on_flag: bool| {
+                time += 0.1;
+                let mut toggle_rect = Rect::NOTHING;
+                let mut wider_rect = Rect::NOTHING;
+                let wider_label = if off_label.len() >= on_label.len() {
+                    off_label
+                } else {
+                    on_label
+                };
+                let mut on = on_flag;
+                let mut out = ctx.run_ui(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                        time: Some(time),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        toggle_rect = toggle_button(ui, &mut on, off_label, on_label).rect;
+                        wider_rect = selectable(ui, false, wider_label).rect;
+                    },
+                );
+                out.textures_delta.clear();
+                (toggle_rect, wider_rect)
+            };
+
+            let (off_rect, wider_rect) = render(false);
+            let (on_rect, _) = render(true);
+            assert_eq!(off_rect, on_rect);
+            assert!(off_rect.width() >= wider_rect.width());
+        }
     }
 }
