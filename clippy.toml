@@ -1,0 +1,3 @@
+disallowed-types = [
+    { path = "eframe::egui::TextEdit", reason = "Route text and segmented inputs through the shared helpers in src/ui/components/ so formatting and unfocus normalization stay consistent." },
+]

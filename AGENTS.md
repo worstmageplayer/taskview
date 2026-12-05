@@ -21,6 +21,7 @@ Linux desktop calendar in Rust (`egui`/`eframe`).
 - Strictly no comments in code (no `//`, `///`, `//!`, or `/* */` comments).
 - Keep changes small and focused; avoid speculative features, unnecessary abstractions, or unapproved stack/dependency changes.
 - Follow `docs/DESIGN.md`: honour the single-signal rule, make shared UI changes in the owning component family (passing view variations as inputs), and verify all affected views.
+- Route all text and segmented inputs through the shared helpers in `src/ui/components/` (never raw `egui::TextEdit`); structured/formatted inputs must normalize valid values to their canonical displayed format on unfocus (leaving invalid raw text untouched) and share one formatter across init, stepping, and blur.
 - Do not invent colors (no new RGB/hex/HSL values, `tint()`, or alpha variants, including in gallery/fallback UI); reuse existing color tokens and roles in `src/ui/theme.rs` (only existing transition interpolations between them are allowed). If no existing token fits, propose the color value and role for explicit user approval first, then define approved colors in `src/ui/theme.rs` and document them in `docs/DESIGN.md`.
 - Keep local JSON storage only (no sync, migration, backups, or exports); reject unsupported formats without overwriting them.
 - Avoid repeated full-data scans, unbounded rendering, and blocking disk I/O in interaction paths; measure representative workloads before claiming performance gains.
