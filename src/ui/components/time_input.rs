@@ -1,6 +1,9 @@
 use super::{
-    ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, MUTED, PAPER, RED, StepDelta, action,
-    segmented_input::{SegmentSpec, focus_segment, segment_stepper, show_segment},
+    ButtonKind, MUTED, StepDelta, action,
+    segmented_input::{
+        SegmentKeyEvents, SegmentSpec, focus_segment, segment_key_events, segment_stepper,
+        segmented_frame, show_segment, strip_separator_text,
+    },
 };
 use crate::model::{format_time, parse_time};
 use chrono::{NaiveTime, Timelike};
@@ -74,146 +77,122 @@ impl TimeInput {
     pub(crate) fn show(&mut self, ui: &mut Ui, id: &str) {
         ui.push_id(id, |ui| {
             let invalid = self.is_invalid();
-            Frame::new()
-                .fill(if invalid { ERROR_FILL } else { PAPER })
-                .stroke(Stroke::new(1.0, if invalid { RED } else { FIELD_STROKE }))
-                .corner_radius(CONTROL_RADIUS)
-                .inner_margin(4)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let hour_id = ui.make_persistent_id("hour");
-                        let minute_id = ui.make_persistent_id("minute");
-                        let focused_before = ui.ctx().memory(|m| m.focused());
-                        let (has_text_input, colon_pressed, right_pressed, backspace_pressed) =
-                            ui.input(|input| {
-                                let has_text = input.events.iter().any(|event| {
-                                    matches!(
-                                        event,
-                                        Event::Text(_)
-                                            | Event::Paste(_)
-                                            | Event::Ime(ImeEvent::Commit(_))
-                                    )
-                                });
-                                let colon = input
-                                    .events
-                                    .iter()
-                                    .any(|event| matches!(event, Event::Text(t) if t == ":"))
-                                    || input.key_pressed(Key::Colon);
-                                let right = input.key_pressed(Key::ArrowRight);
-                                let backspace = input.key_pressed(Key::Backspace);
-                                (has_text, colon, right, backspace)
-                            });
-                        let minute_was_empty = self.minute.is_empty();
+            segmented_frame(invalid).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let hour_id = ui.make_persistent_id("hour");
+                    let minute_id = ui.make_persistent_id("minute");
+                    let focused_before = ui.ctx().memory(|m| m.focused());
+                    let SegmentKeyEvents {
+                        has_text_input,
+                        separator_pressed: colon_pressed,
+                        backspace_pressed,
+                        right_pressed,
+                    } = segment_key_events(ui, ":", Key::Colon);
+                    let minute_was_empty = self.minute.is_empty();
 
-                        if colon_pressed && focused_before == Some(hour_id) {
-                            ui.input_mut(|input| {
-                                input.events.retain(
-                                    |event| !matches!(event, Event::Text(t) if t == ":"),
-                                );
-                            });
+                    if colon_pressed && focused_before == Some(hour_id) {
+                        strip_separator_text(ui, ":");
+                    }
+
+                    let hour_response = show_segment(
+                        ui,
+                        &mut self.hour,
+                        SegmentSpec {
+                            id: hour_id,
+                            label: "Hour",
+                            hint: "HH",
+                            width: 44.0,
+                            numeric_only: true,
+                            char_limit: Some(2),
+                            normalize: normalize_hour,
+                        },
+                    );
+                    ui.colored_label(MUTED, ":");
+                    let minute_response = show_segment(
+                        ui,
+                        &mut self.minute,
+                        SegmentSpec {
+                            id: minute_id,
+                            label: "Minute",
+                            hint: "MM",
+                            width: 44.0,
+                            numeric_only: true,
+                            char_limit: Some(2),
+                            normalize: normalize_minute,
+                        },
+                    );
+
+                    match segment_stepper(
+                        ui,
+                        &hour_response,
+                        true,
+                        true,
+                        "Increase Hour",
+                        "Decrease Hour",
+                        false,
+                    ) {
+                        StepDelta::Up => self.step_hour(1),
+                        StepDelta::Down => self.step_hour(-1),
+                        StepDelta::None => {}
+                    }
+
+                    match segment_stepper(
+                        ui,
+                        &minute_response,
+                        true,
+                        true,
+                        "Increase Minute",
+                        "Decrease Minute",
+                        false,
+                    ) {
+                        StepDelta::Up => self.step_minute(1),
+                        StepDelta::Down => self.step_minute(-1),
+                        StepDelta::None => {}
+                    }
+
+                    if ((colon_pressed || right_pressed)
+                        && focused_before == Some(hour_id)
+                        && parse_hour(&self.hour).is_some())
+                        || (hour_response.changed()
+                            && has_text_input
+                            && should_advance_hour(&self.hour))
+                    {
+                        normalize_hour(&mut self.hour);
+                        focus_segment(ui.ctx(), minute_id, &self.minute);
+                    } else if backspace_pressed
+                        && focused_before == Some(minute_id)
+                        && minute_was_empty
+                    {
+                        focus_segment(ui.ctx(), hour_id, &self.hour);
+                    }
+
+                    let focused_after = ui.ctx().memory(|m| m.focused());
+                    let focus_left_time = (hour_response.lost_focus()
+                        || minute_response.lost_focus())
+                        && focused_after != Some(hour_id)
+                        && focused_after != Some(minute_id);
+                    if focus_left_time
+                        && parse_hour(&self.hour).is_some()
+                        && self.minute.trim().is_empty()
+                    {
+                        self.minute = format_time_segment(0);
+                    }
+
+                    if !self.is_empty() {
+                        let clear = action(ui, "×", ButtonKind::Quiet)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Clear Time");
+                        clear.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, ui.is_enabled(), "Clear Time")
+                        });
+                        if clear.clicked() {
+                            self.hour.clear();
+                            self.minute.clear();
                         }
-
-                        let hour_response = show_segment(
-                            ui,
-                            &mut self.hour,
-                            SegmentSpec {
-                                id: hour_id,
-                                label: "Hour",
-                                hint: "HH",
-                                width: 44.0,
-                                numeric_only: true,
-                                char_limit: Some(2),
-                                normalize: normalize_hour,
-                            },
-                        );
-                        ui.colored_label(MUTED, ":");
-                        let minute_response = show_segment(
-                            ui,
-                            &mut self.minute,
-                            SegmentSpec {
-                                id: minute_id,
-                                label: "Minute",
-                                hint: "MM",
-                                width: 44.0,
-                                numeric_only: true,
-                                char_limit: Some(2),
-                                normalize: normalize_minute,
-                            },
-                        );
-
-                        match segment_stepper(
-                            ui,
-                            hour_id,
-                            &hour_response,
-                            true,
-                            true,
-                            "Increase Hour",
-                            "Decrease Hour",
-                            false,
-                        ) {
-                            StepDelta::Up => self.step_hour(1),
-                            StepDelta::Down => self.step_hour(-1),
-                            StepDelta::None => {}
-                        }
-
-                        match segment_stepper(
-                            ui,
-                            minute_id,
-                            &minute_response,
-                            true,
-                            true,
-                            "Increase Minute",
-                            "Decrease Minute",
-                            false,
-                        ) {
-                            StepDelta::Up => self.step_minute(1),
-                            StepDelta::Down => self.step_minute(-1),
-                            StepDelta::None => {}
-                        }
-
-                        if ((colon_pressed || right_pressed)
-                            && focused_before == Some(hour_id)
-                            && parse_hour(&self.hour).is_some())
-                            || (hour_response.changed()
-                                && has_text_input
-                                && should_advance_hour(&self.hour))
-                        {
-                            normalize_hour(&mut self.hour);
-                            focus_segment(ui.ctx(), minute_id, &self.minute);
-                        } else if backspace_pressed
-                            && focused_before == Some(minute_id)
-                            && minute_was_empty
-                        {
-                            focus_segment(ui.ctx(), hour_id, &self.hour);
-                        }
-
-                        let focused_after = ui.ctx().memory(|m| m.focused());
-                        let focus_left_time = (hour_response.lost_focus()
-                            || minute_response.lost_focus())
-                            && focused_after != Some(hour_id)
-                            && focused_after != Some(minute_id);
-                        if focus_left_time
-                            && parse_hour(&self.hour).is_some()
-                            && self.minute.trim().is_empty()
-                        {
-                            self.minute = format_time_segment(0);
-                        }
-
-                        if !self.is_empty() {
-                            let clear = action(ui, "×", ButtonKind::Quiet)
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text("Clear Time");
-                            clear.widget_info(|| {
-                                WidgetInfo::labeled(Role::Button, ui.is_enabled(), "Clear Time")
-                            });
-                            if clear.clicked() {
-                                self.hour.clear();
-                                self.minute.clear();
-                            }
-                        }
-                    });
+                    }
                 });
+            });
         });
     }
 

@@ -67,15 +67,30 @@ pub enum SavedChange {
 }
 
 #[derive(Clone)]
-struct Deletion {
-    tasks: Vec<Task>,
-    schedule: Option<(Id, Option<u32>)>,
-    events: Vec<Event>,
-    event_schedule: Option<(Id, Option<u32>)>,
-    reminders: Vec<Reminder>,
-    reminder_schedule: Option<(Id, Option<u32>)>,
-    transactions: Vec<Transaction>,
-    transaction_schedule: Option<(Id, Option<u32>)>,
+enum Deletion {
+    Tasks {
+        items: Vec<Task>,
+        schedule: Option<(Id, Option<u32>)>,
+    },
+    Events {
+        items: Vec<Event>,
+        schedule: Option<(Id, Option<u32>)>,
+    },
+    Reminders {
+        items: Vec<Reminder>,
+        schedule: Option<(Id, Option<u32>)>,
+    },
+    Transactions {
+        items: Vec<Transaction>,
+        schedule: Option<(Id, Option<u32>)>,
+    },
+}
+
+enum LaterEdit {
+    Task(Occurrence),
+    Event(Occurrence),
+    Reminder(Occurrence),
+    Transaction(Occurrence),
 }
 
 struct SavedMove {
@@ -87,8 +102,8 @@ struct SavedMove {
 
 enum MoveUndo {
     Date {
-        before: Task,
-        after: Task,
+        before: Box<Task>,
+        after: Box<Task>,
     },
     Schedule {
         tasks: Vec<(Id, Option<Task>, Option<Task>)>,
@@ -103,8 +118,8 @@ impl MoveUndo {
         let original = &before.tasks[&id];
         let Some(replacement) = replacement else {
             return Self::Date {
-                before: original.clone(),
-                after: after.tasks[&id].clone(),
+                before: Box::new(original.clone()),
+                after: Box::new(after.tasks[&id].clone()),
             };
         };
         let previous_stop = original.occurrence.as_ref().map(|occurrence| {
@@ -180,7 +195,7 @@ impl MoveUndo {
             } => {
                 if deletion.is_some_and(|entry| {
                     entry
-                        .tasks
+                        .deleted_tasks()
                         .iter()
                         .any(|task| task.id == *replacement || Self::in_series(task, *replacement))
                 }) {
@@ -256,225 +271,207 @@ impl MoveUndo {
     }
 }
 
-impl Deletion {
-    fn between(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let schedule = if future {
-            before.tasks[&id].occurrence.as_ref().map(|occurrence| {
-                let series = &before.series[&occurrence.series];
-                (series.id, series.stopped_before)
+fn diff_deleted<T: Clone, S>(
+    before: &std::collections::BTreeMap<Id, T>,
+    after: &std::collections::BTreeMap<Id, T>,
+    series: &std::collections::BTreeMap<Id, S>,
+    id: Id,
+    future: bool,
+    occurrence: impl Fn(&T) -> Option<&Occurrence>,
+    series_stop: impl Fn(&S) -> (Id, Option<u32>),
+) -> (Vec<T>, Option<(Id, Option<u32>)>) {
+    let schedule = if future {
+        occurrence(&before[&id]).map(|o| series_stop(&series[&o.series]))
+    } else {
+        None
+    };
+    let items = if schedule.is_some() {
+        before
+            .iter()
+            .filter(|(item_id, _)| !after.contains_key(item_id))
+            .map(|(_, item)| item.clone())
+            .collect()
+    } else {
+        vec![before[&id].clone()]
+    };
+    (items, schedule)
+}
+
+fn clamp_schedule_and_retain<T>(
+    schedule: &mut Option<(Id, Option<u32>)>,
+    items: &mut Vec<T>,
+    occurrence: &Occurrence,
+    keep_extra: impl Fn(&T) -> bool,
+    item_occurrence: impl Fn(&T) -> Option<&Occurrence>,
+) {
+    if let Some((id, stop)) = schedule
+        && *id == occurrence.series
+    {
+        *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+    }
+    items.retain(|item| {
+        keep_extra(item)
+            || item_occurrence(item).is_none_or(|deleted| {
+                deleted.modified
+                    || deleted.series != occurrence.series
+                    || deleted.index < occurrence.index
             })
-        } else {
-            None
-        };
-        let tasks = if schedule.is_some() {
-            before
-                .tasks
-                .iter()
-                .filter(|(id, _)| !after.tasks.contains_key(id))
-                .map(|(_, task)| task.clone())
-                .collect()
-        } else {
-            vec![before.tasks[&id].clone()]
-        };
-        Self {
-            tasks,
-            schedule,
-            events: Vec::new(),
-            event_schedule: None,
-            reminders: Vec::new(),
-            reminder_schedule: None,
-            transactions: Vec::new(),
-            transaction_schedule: None,
+    });
+}
+
+fn restore_deleted<T: Clone, S>(
+    items: &[T],
+    schedule: Option<(Id, Option<u32>)>,
+    map: &mut std::collections::BTreeMap<Id, T>,
+    series_map: &mut std::collections::BTreeMap<Id, S>,
+    item_id: impl Fn(&T) -> Id,
+    set_stop: impl Fn(&mut S, Option<u32>),
+) {
+    if let Some((id, stopped_before)) = schedule
+        && let Some(series) = series_map.get_mut(&id)
+    {
+        set_stop(series, stopped_before);
+    }
+    map.extend(items.iter().map(|item| (item_id(item), item.clone())));
+}
+
+impl Deletion {
+    fn deleted_tasks(&self) -> &[Task] {
+        match self {
+            Self::Tasks { items, .. } => items,
+            _ => &[],
         }
+    }
+
+    fn between(before: &Store, after: &Store, id: Id, future: bool) -> Self {
+        let (items, schedule) = diff_deleted(
+            &before.tasks,
+            &after.tasks,
+            &before.series,
+            id,
+            future,
+            |t| t.occurrence.as_ref(),
+            |s| (s.id, s.stopped_before),
+        );
+        Self::Tasks { items, schedule }
     }
 
     fn between_event(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let event_schedule = if future {
-            before.events[&id].occurrence.as_ref().map(|o| {
-                let series = &before.event_series[&o.series];
-                (series.id, series.stopped_before)
-            })
-        } else {
-            None
-        };
-        let events = if event_schedule.is_some() {
-            before
-                .events
-                .iter()
-                .filter(|(eid, _)| !after.events.contains_key(eid))
-                .map(|(_, ev)| ev.clone())
-                .collect()
-        } else {
-            vec![before.events[&id].clone()]
-        };
-        Self {
-            tasks: Vec::new(),
-            schedule: None,
-            events,
-            event_schedule,
-            reminders: Vec::new(),
-            reminder_schedule: None,
-            transactions: Vec::new(),
-            transaction_schedule: None,
-        }
+        let (items, schedule) = diff_deleted(
+            &before.events,
+            &after.events,
+            &before.event_series,
+            id,
+            future,
+            |e| e.occurrence.as_ref(),
+            |s| (s.id, s.stopped_before),
+        );
+        Self::Events { items, schedule }
     }
 
     fn between_reminder(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let reminder_schedule = if future {
-            before.reminders[&id].occurrence.as_ref().map(|o| {
-                let series = &before.reminder_series[&o.series];
-                (series.id, series.stopped_before)
-            })
-        } else {
-            None
-        };
-        let reminders = if reminder_schedule.is_some() {
-            before
-                .reminders
-                .iter()
-                .filter(|(rid, _)| !after.reminders.contains_key(rid))
-                .map(|(_, rem)| rem.clone())
-                .collect()
-        } else {
-            vec![before.reminders[&id].clone()]
-        };
-        Self {
-            tasks: Vec::new(),
-            schedule: None,
-            events: Vec::new(),
-            event_schedule: None,
-            reminders,
-            reminder_schedule,
-            transactions: Vec::new(),
-            transaction_schedule: None,
-        }
+        let (items, schedule) = diff_deleted(
+            &before.reminders,
+            &after.reminders,
+            &before.reminder_series,
+            id,
+            future,
+            |r| r.occurrence.as_ref(),
+            |s| (s.id, s.stopped_before),
+        );
+        Self::Reminders { items, schedule }
     }
 
     fn between_transaction(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let transaction_schedule = if future {
-            before.transactions[&id].occurrence.as_ref().map(|o| {
-                let series = &before.transaction_series[&o.series];
-                (series.id, series.stopped_before)
-            })
-        } else {
-            None
-        };
-        let transactions = if transaction_schedule.is_some() {
-            before
-                .transactions
-                .iter()
-                .filter(|(tid, _)| !after.transactions.contains_key(tid))
-                .map(|(_, tx)| tx.clone())
-                .collect()
-        } else {
-            vec![before.transactions[&id].clone()]
-        };
-        Self {
-            tasks: Vec::new(),
-            schedule: None,
-            events: Vec::new(),
-            event_schedule: None,
-            reminders: Vec::new(),
-            reminder_schedule: None,
-            transactions,
-            transaction_schedule,
-        }
+        let (items, schedule) = diff_deleted(
+            &before.transactions,
+            &after.transactions,
+            &before.transaction_series,
+            id,
+            future,
+            |t| t.occurrence.as_ref(),
+            |s| (s.id, s.stopped_before),
+        );
+        Self::Transactions { items, schedule }
     }
 
     fn restore(&self, store: &mut Store) {
-        if let Some((id, stopped_before)) = self.schedule
-            && let Some(series) = store.series.get_mut(&id)
-        {
-            series.stopped_before = stopped_before;
+        match self {
+            Self::Tasks { items, schedule } => restore_deleted(
+                items,
+                *schedule,
+                &mut store.tasks,
+                &mut store.series,
+                |t| t.id,
+                |s, stop| s.stopped_before = stop,
+            ),
+            Self::Events { items, schedule } => restore_deleted(
+                items,
+                *schedule,
+                &mut store.events,
+                &mut store.event_series,
+                |e| e.id,
+                |s, stop| s.stopped_before = stop,
+            ),
+            Self::Reminders { items, schedule } => restore_deleted(
+                items,
+                *schedule,
+                &mut store.reminders,
+                &mut store.reminder_series,
+                |r| r.id,
+                |s, stop| s.stopped_before = stop,
+            ),
+            Self::Transactions { items, schedule } => restore_deleted(
+                items,
+                *schedule,
+                &mut store.transactions,
+                &mut store.transaction_series,
+                |t| t.id,
+                |s, stop| s.stopped_before = stop,
+            ),
         }
-        store
-            .tasks
-            .extend(self.tasks.iter().map(|task| (task.id, task.clone())));
-        if let Some((id, stopped_before)) = self.event_schedule
-            && let Some(series) = store.event_series.get_mut(&id)
-        {
-            series.stopped_before = stopped_before;
-        }
-        store
-            .events
-            .extend(self.events.iter().map(|ev| (ev.id, ev.clone())));
-        if let Some((id, stopped_before)) = self.reminder_schedule
-            && let Some(series) = store.reminder_series.get_mut(&id)
-        {
-            series.stopped_before = stopped_before;
-        }
-        store
-            .reminders
-            .extend(self.reminders.iter().map(|rem| (rem.id, rem.clone())));
-        if let Some((id, stopped_before)) = self.transaction_schedule
-            && let Some(series) = store.transaction_series.get_mut(&id)
-        {
-            series.stopped_before = stopped_before;
-        }
-        store
-            .transactions
-            .extend(self.transactions.iter().map(|tx| (tx.id, tx.clone())));
     }
 
-    fn preserve_later_edit(&mut self, occurrence: &Occurrence) {
-        if let Some((id, stop)) = &mut self.schedule
-            && *id == occurrence.series
-        {
-            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+    fn preserve_later(&mut self, edit: &LaterEdit) {
+        match (self, edit) {
+            (Self::Tasks { items, schedule }, LaterEdit::Task(occurrence)) => {
+                clamp_schedule_and_retain(
+                    schedule,
+                    items,
+                    occurrence,
+                    |t| t.done,
+                    |t| t.occurrence.as_ref(),
+                );
+            }
+            (Self::Events { items, schedule }, LaterEdit::Event(occurrence)) => {
+                clamp_schedule_and_retain(
+                    schedule,
+                    items,
+                    occurrence,
+                    |_| false,
+                    |e| e.occurrence.as_ref(),
+                );
+            }
+            (Self::Reminders { items, schedule }, LaterEdit::Reminder(occurrence)) => {
+                clamp_schedule_and_retain(
+                    schedule,
+                    items,
+                    occurrence,
+                    |_| false,
+                    |r| r.occurrence.as_ref(),
+                );
+            }
+            (Self::Transactions { items, schedule }, LaterEdit::Transaction(occurrence)) => {
+                clamp_schedule_and_retain(
+                    schedule,
+                    items,
+                    occurrence,
+                    |_| false,
+                    |t| t.occurrence.as_ref(),
+                );
+            }
+            _ => {}
         }
-        self.tasks.retain(|task| {
-            task.done
-                || task.occurrence.as_ref().is_none_or(|deleted| {
-                    deleted.modified
-                        || deleted.series != occurrence.series
-                        || deleted.index < occurrence.index
-                })
-        });
-    }
-
-    fn preserve_later_event_edit(&mut self, occurrence: &Occurrence) {
-        if let Some((id, stop)) = &mut self.event_schedule
-            && *id == occurrence.series
-        {
-            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
-        }
-        self.events.retain(|ev| {
-            ev.occurrence.as_ref().is_none_or(|deleted| {
-                deleted.modified
-                    || deleted.series != occurrence.series
-                    || deleted.index < occurrence.index
-            })
-        });
-    }
-
-    fn preserve_later_reminder_edit(&mut self, occurrence: &Occurrence) {
-        if let Some((id, stop)) = &mut self.reminder_schedule
-            && *id == occurrence.series
-        {
-            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
-        }
-        self.reminders.retain(|rem| {
-            rem.occurrence.as_ref().is_none_or(|deleted| {
-                deleted.modified
-                    || deleted.series != occurrence.series
-                    || deleted.index < occurrence.index
-            })
-        });
-    }
-
-    fn preserve_later_transaction_edit(&mut self, occurrence: &Occurrence) {
-        if let Some((id, stop)) = &mut self.transaction_schedule
-            && *id == occurrence.series
-        {
-            *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
-        }
-        self.transactions.retain(|tx| {
-            tx.occurrence.as_ref().is_none_or(|deleted| {
-                deleted.modified
-                    || deleted.series != occurrence.series
-                    || deleted.index < occurrence.index
-            })
-        });
     }
 }
 pub struct Worker {
@@ -606,9 +603,6 @@ impl Worker {
                 let mut candidate = current.store.clone();
                 let mut removed = None;
                 let mut later_edit = None;
-                let mut later_event_edit = None;
-                let mut later_reminder_edit = None;
-                let mut later_tx_edit = None;
                 let mut added = None;
                 let mut moved = None;
                 let mut saved_change = None;
@@ -633,7 +627,8 @@ impl Worker {
                                 .store
                                 .tasks
                                 .get(&id)
-                                .and_then(|task| task.occurrence.clone());
+                                .and_then(|task| task.occurrence.clone())
+                                .map(LaterEdit::Task);
                         }
                         candidate
                             .edit_with_replacement(id, &d, future, through)
@@ -665,15 +660,14 @@ impl Worker {
                     }
                     Command::EditEvent(id, d, future) => {
                         if future {
-                            later_event_edit = current
+                            later_edit = current
                                 .store
                                 .events
                                 .get(&id)
-                                .and_then(|ev| ev.occurrence.clone());
+                                .and_then(|ev| ev.occurrence.clone())
+                                .map(LaterEdit::Event);
                         }
-                        candidate
-                            .edit_event_with_replacement(id, &d, future, through)
-                            .map(|_| ())
+                        candidate.edit_event(id, &d, future, through)
                     }
                     Command::RemoveEvent(id, future) => {
                         candidate.remove_event(id, future).map(|()| {
@@ -693,15 +687,14 @@ impl Worker {
                     }),
                     Command::EditReminder(id, d, future) => {
                         if future {
-                            later_reminder_edit = current
+                            later_edit = current
                                 .store
                                 .reminders
                                 .get(&id)
-                                .and_then(|rem| rem.occurrence.clone());
+                                .and_then(|rem| rem.occurrence.clone())
+                                .map(LaterEdit::Reminder);
                         }
-                        candidate
-                            .edit_reminder_with_replacement(id, &d, future, through)
-                            .map(|_| ())
+                        candidate.edit_reminder(id, &d, future, through)
                     }
                     Command::RemoveReminder(id, future) => {
                         candidate.remove_reminder(id, future).map(|()| {
@@ -719,7 +712,8 @@ impl Worker {
                                 .store
                                 .tasks
                                 .get(&id)
-                                .and_then(|task| task.occurrence.clone());
+                                .and_then(|task| task.occurrence.clone())
+                                .map(LaterEdit::Task);
                         }
                         candidate
                             .convert_task_to_event(id, &d, future, through)
@@ -727,11 +721,12 @@ impl Worker {
                     }
                     Command::ConvertEventToTask(id, d, future) => {
                         if future {
-                            later_event_edit = current
+                            later_edit = current
                                 .store
                                 .events
                                 .get(&id)
-                                .and_then(|ev| ev.occurrence.clone());
+                                .and_then(|ev| ev.occurrence.clone())
+                                .map(LaterEdit::Event);
                         }
                         candidate
                             .convert_event_to_task(id, &d, future, through)
@@ -745,15 +740,14 @@ impl Worker {
                     }),
                     Command::EditTransaction(id, d, future) => {
                         if future {
-                            later_tx_edit = current
+                            later_edit = current
                                 .store
                                 .transactions
                                 .get(&id)
-                                .and_then(|tx| tx.occurrence.clone());
+                                .and_then(|tx| tx.occurrence.clone())
+                                .map(LaterEdit::Transaction);
                         }
-                        candidate
-                            .edit_transaction_with_replacement(id, &d, future, through)
-                            .map(|_| ())
+                        candidate.edit_transaction(id, &d, future, through)
                     }
                     Command::RemoveTransaction(id, future) => {
                         candidate.remove_transaction(id, future).map(|()| {
@@ -771,7 +765,8 @@ impl Worker {
                                 .store
                                 .tasks
                                 .get(&id)
-                                .and_then(|task| task.occurrence.clone());
+                                .and_then(|task| task.occurrence.clone())
+                                .map(LaterEdit::Task);
                         }
                         candidate
                             .convert_task_to_transaction(id, &d, future, through)
@@ -779,11 +774,12 @@ impl Worker {
                     }
                     Command::ConvertTransactionToTask(id, d, future) => {
                         if future {
-                            later_tx_edit = current
+                            later_edit = current
                                 .store
                                 .transactions
                                 .get(&id)
-                                .and_then(|tx| tx.occurrence.clone());
+                                .and_then(|tx| tx.occurrence.clone())
+                                .map(LaterEdit::Transaction);
                         }
                         candidate
                             .convert_transaction_to_task(id, &d, future, through)
@@ -851,22 +847,11 @@ impl Worker {
                         {
                             deletion = entry.deletion_before;
                         }
-                    } else if let (Some(deleted), Some(occurrence)) = (&mut deletion, later_edit) {
-                        if moved.is_some() {
+                    } else if let (Some(deleted), Some(edit)) = (&mut deletion, later_edit) {
+                        if moved.is_some() && matches!(edit, LaterEdit::Task(_)) {
                             deletion_before_edit = Some(deleted.clone());
                         }
-                        Arc::make_mut(deleted).preserve_later_edit(&occurrence);
-                    } else if let (Some(deleted), Some(occurrence)) =
-                        (&mut deletion, later_event_edit)
-                    {
-                        Arc::make_mut(deleted).preserve_later_event_edit(&occurrence);
-                    } else if let (Some(deleted), Some(occurrence)) =
-                        (&mut deletion, later_reminder_edit)
-                    {
-                        Arc::make_mut(deleted).preserve_later_reminder_edit(&occurrence);
-                    } else if let (Some(deleted), Some(occurrence)) = (&mut deletion, later_tx_edit)
-                    {
-                        Arc::make_mut(deleted).preserve_later_transaction_edit(&occurrence);
+                        Arc::make_mut(deleted).preserve_later(&edit);
                     }
                     if let Some((id, date)) = added {
                         let id = date.map_or(Some(id), |date| {
@@ -883,9 +868,11 @@ impl Worker {
                         last_move = Some(SavedMove {
                             token: move_sequence,
                             change: MoveUndo::between(&current.store, &next.store, id, replacement),
-                            deletion_after: deletion_before_edit
-                                .as_ref()
-                                .and_then(|_| deletion.clone()),
+                            deletion_after: if deletion_before_edit.is_some() {
+                                deletion.clone()
+                            } else {
+                                None
+                            },
                             deletion_before: deletion_before_edit,
                         });
                         saved_change = Some(SavedChange::Moved {

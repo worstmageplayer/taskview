@@ -51,13 +51,13 @@ pub(super) const ERROR_PRESSED: Color32 = Color32::from_rgb(241, 207, 213);
 pub(super) const SIDEBAR_TODAY: Color32 = Color32::from_rgb(100, 82, 155);
 pub(super) const SIDEBAR_UNDATED: Color32 = Color32::from_rgb(23, 110, 106);
 pub(super) const SIDEBAR_LATER: Color32 = Color32::from_rgb(65, 94, 156);
-pub(super) const EVENT_LAVENDER: Color32 = Color32::from_rgb(122, 102, 178);
-pub(super) const EVENT_SKY: Color32 = Color32::from_rgb(78, 121, 178);
-pub(super) const EVENT_SAGE: Color32 = Color32::from_rgb(76, 134, 106);
-pub(super) const EVENT_AMBER: Color32 = Color32::from_rgb(184, 128, 48);
-pub(super) const EVENT_CORAL: Color32 = Color32::from_rgb(191, 100, 86);
-pub(super) const EVENT_PLUM: Color32 = Color32::from_rgb(148, 86, 128);
-pub(super) const MODAL_BACKDROP: Color32 = Color32::from_black_alpha(100);
+const EVENT_LAVENDER: Color32 = Color32::from_rgb(122, 102, 178);
+const EVENT_SKY: Color32 = Color32::from_rgb(78, 121, 178);
+const EVENT_SAGE: Color32 = Color32::from_rgb(76, 134, 106);
+const EVENT_AMBER: Color32 = Color32::from_rgb(184, 128, 48);
+const EVENT_CORAL: Color32 = Color32::from_rgb(191, 100, 86);
+const EVENT_PLUM: Color32 = Color32::from_rgb(148, 86, 128);
+const MODAL_BACKDROP: Color32 = Color32::from_black_alpha(100);
 
 pub(super) fn event_color(color: EventColor) -> Color32 {
     match color {
@@ -70,15 +70,20 @@ pub(super) fn event_color(color: EventColor) -> Color32 {
     }
 }
 
+pub(super) fn event_card_colors(color: EventColor) -> (Color32, Color32, Color32) {
+    let accent = event_color(color);
+    (accent, tint(BASE, accent, 0.10), tint(BASE, accent, 0.18))
+}
+
 pub(super) fn modal_backdrop(opacity: f32) -> Color32 {
     Color32::from_black_alpha((f32::from(MODAL_BACKDROP.a()) * opacity.clamp(0.0, 1.0)) as u8)
 }
 
-pub(super) fn shadow_popup_color() -> Color32 {
+fn shadow_popup_color() -> Color32 {
     INK.gamma_multiply(0.09)
 }
 
-pub(super) fn shadow_window_color() -> Color32 {
+fn shadow_window_color() -> Color32 {
     INK.gamma_multiply(0.15)
 }
 
@@ -549,7 +554,7 @@ mod tests {
                             (true, "Month"),
                             (false, "Day"),
                         ] {
-                            rects.push(selectable(ui, selected, name).rect);
+                            rects.push(components::selectable(ui, selected, name).rect);
                         }
                     });
                 },

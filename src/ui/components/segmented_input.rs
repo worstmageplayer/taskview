@@ -1,5 +1,6 @@
 use super::{
-    CONTROL_RADIUS, FOCUS, HoverStepper, INK, StepDelta, digits_only, focus_radius, text_selection,
+    CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, FOCUS, HoverStepper, INK, PAPER, RED, StepDelta,
+    digits_only, focus_radius, text_selection,
 };
 use eframe::egui::{
     text::{CCursor, CCursorRange},
@@ -82,10 +83,53 @@ pub(super) fn focus_segment(ctx: &Context, id: Id, text: &str) {
     state.store(ctx, id);
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct SegmentKeyEvents {
+    pub(super) has_text_input: bool,
+    pub(super) separator_pressed: bool,
+    pub(super) backspace_pressed: bool,
+    pub(super) right_pressed: bool,
+}
+
+pub(super) fn segmented_frame(invalid: bool) -> Frame {
+    Frame::new()
+        .fill(if invalid { ERROR_FILL } else { PAPER })
+        .stroke(Stroke::new(1.0, if invalid { RED } else { FIELD_STROKE }))
+        .corner_radius(CONTROL_RADIUS)
+        .inner_margin(4)
+}
+
+pub(super) fn segment_key_events(
+    ui: &Ui,
+    separator_text: &str,
+    separator_key: Key,
+) -> SegmentKeyEvents {
+    ui.input(|input| SegmentKeyEvents {
+        has_text_input: input.events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Text(_) | Event::Paste(_) | Event::Ime(ImeEvent::Commit(_))
+            )
+        }),
+        separator_pressed: input
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Text(text) if text == separator_text))
+            || input.key_pressed(separator_key),
+        backspace_pressed: input.key_pressed(Key::Backspace),
+        right_pressed: input.key_pressed(Key::ArrowRight),
+    })
+}
+
+pub(super) fn strip_separator_text(ui: &mut Ui, separator_text: &str) {
+    ui.input_mut(|input| {
+        input
+            .events
+            .retain(|event| !matches!(event, Event::Text(text) if text == separator_text));
+    });
+}
+
 pub(super) fn segment_stepper(
     ui: &mut Ui,
-    id: Id,
     response: &WidgetAtomResponse,
     up_enabled: bool,
     down_enabled: bool,
@@ -98,14 +142,13 @@ pub(super) fn segment_stepper(
         pos2(response.rect.right(), response.rect.bottom() + 4.0),
     );
     HoverStepper::new(
-        id,
+        response.id,
         anchor,
         up_enabled,
         down_enabled,
         up_label,
         down_label,
-        response.has_focus(),
-        suppressed,
     )
+    .with_focus(response.has_focus(), suppressed)
     .show(ui)
 }

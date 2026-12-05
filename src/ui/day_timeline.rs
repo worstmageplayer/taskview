@@ -1,8 +1,8 @@
 use super::theme::*;
 use super::{
-    Action, Row, Rows, TASK_GAP, TaskCompletions, TaskView, components, draw_event, draw_reminder,
-    draw_task, draw_timeline_event, draw_timeline_reminder, draw_timeline_task, event_height,
-    motion, paint_aligned_text, reminder_height, render_rows, task_height,
+    Action, Row, Rows, TASK_GAP, TaskCompletions, TaskView, components, draw_row,
+    draw_timeline_event, draw_timeline_reminder, draw_timeline_task, event_height, motion,
+    paint_aligned_text, reminder_height, render_rows, task_height,
 };
 use crate::model::{Date, DayItem, Store, Time};
 use crate::worker::Snapshot;
@@ -21,6 +21,14 @@ const GUTTER_WIDTH: f32 = 52.0;
 const COLUMN_GAP: f32 = 4.0;
 const PINNED_TOGGLE_HEIGHT: f32 = 28.0;
 const PINNED_DIVIDER_GAP: f32 = 8.0;
+
+pub(super) struct DayRenderCtx<'a> {
+    pub(super) selected: Date,
+    pub(super) today: Date,
+    pub(super) now_time: Time,
+    pub(super) snapshot: &'a Snapshot,
+    pub(super) completions: &'a TaskCompletions,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TimelineInput {
@@ -332,32 +340,17 @@ impl DayTimelineState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        selected: Date,
-        today: Date,
-        now_time: Time,
-        snapshot: &Snapshot,
+        ctx: &DayRenderCtx<'_>,
         day_rows: &mut Rows,
-        completions: &TaskCompletions,
         actions: &mut Vec<Action>,
     ) {
         let mut timeline_top = rect.top();
         if !day_rows.values.is_empty() {
-            let pinned_bottom = self.render_pinned_strip(
-                ui,
-                rect,
-                selected,
-                today,
-                now_time,
-                snapshot,
-                day_rows,
-                completions,
-                actions,
-            );
+            let pinned_bottom = self.render_pinned_strip(ui, rect, ctx, day_rows, actions);
             let divider_y = pinned_bottom + PINNED_DIVIDER_GAP * 0.5;
             ui.painter().line_segment(
                 [pos2(rect.left(), divider_y), pos2(rect.right(), divider_y)],
@@ -369,29 +362,15 @@ impl DayTimelineState {
         if timeline_rect.height() <= 1.0 {
             return;
         }
-        self.render_timeline(
-            ui,
-            timeline_rect,
-            selected,
-            today,
-            now_time,
-            snapshot,
-            completions,
-            actions,
-        );
+        self.render_timeline(ui, timeline_rect, ctx, actions);
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_pinned_strip(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        selected: Date,
-        today: Date,
-        now_time: Time,
-        snapshot: &Snapshot,
+        ctx: &DayRenderCtx<'_>,
         day_rows: &mut Rows,
-        completions: &TaskCompletions,
         actions: &mut Vec<Action>,
     ) -> f32 {
         let total = day_rows.values.len();
@@ -404,56 +383,32 @@ impl DayTimelineState {
             let width = rect.width();
             let mut y = rect.top();
             for row in &day_rows.values[..PINNED_COLLAPSED_LIMIT] {
-                match *row {
-                    Row::Event(id, date) => {
-                        let Some(e) = snapshot.store.events.get(&id) else {
-                            continue;
-                        };
-                        let h = event_height(ui, e, width, today, false, true, TaskView::Day);
-                        let item_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(width, h));
-                        draw_event(ui, e, item_rect, date, today, false, true, TaskView::Day, actions);
-                        y += h + TASK_GAP;
-                    }
-                    Row::Reminder(id) => {
-                        let Some(r) = snapshot.store.reminders.get(&id) else {
-                            continue;
-                        };
-                        let h = reminder_height(ui, r, width, today, false, true, TaskView::Day);
-                        let item_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(width, h));
-                        draw_reminder(
-                            ui,
-                            r,
-                            item_rect,
-                            today,
-                            now_time,
-                            false,
-                            true,
-                            TaskView::Day,
-                            actions,
-                        );
-                        y += h + TASK_GAP;
-                    }
-                    Row::Task(id) => {
-                        let Some(t) = snapshot.store.tasks.get(&id) else {
-                            continue;
-                        };
-                        let h = task_height(ui, t, width, today, false, true, TaskView::Day);
-                        let item_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(width, h));
-                        draw_task(
-                            ui,
-                            t,
-                            item_rect,
-                            today,
-                            false,
-                            true,
-                            TaskView::Day,
-                            completions.state(id),
-                            actions,
-                        );
-                        y += h + TASK_GAP;
-                    }
-                    _ => {}
+                if !matches!(row, Row::Event(..) | Row::Reminder(_) | Row::Task(_)) {
+                    continue;
                 }
+                let h =
+                    row.height(ui, ctx.snapshot, width, ctx.today, true, TaskView::Day) - TASK_GAP;
+                if h <= 0.0 {
+                    continue;
+                }
+                let item_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(width, h));
+                draw_row(
+                    ui,
+                    row,
+                    item_rect,
+                    ctx.snapshot,
+                    ctx.today,
+                    ctx.now_time,
+                    0,
+                    0,
+                    false,
+                    true,
+                    TaskView::Day,
+                    None,
+                    ctx.completions,
+                    actions,
+                );
+                y += h + TASK_GAP;
             }
             let hidden = total - PINNED_COLLAPSED_LIMIT;
             let toggle_rect =
@@ -462,7 +417,7 @@ impl DayTimelineState {
                 ui,
                 toggle_rect,
                 &format!("+{hidden} more untimed"),
-                selected,
+                ctx.selected,
             ) {
                 self.pinned_expanded = true;
             }
@@ -474,7 +429,14 @@ impl DayTimelineState {
             0.0
         };
         let rows_budget = (max_strip_height - toggle_space).max(48.0);
-        day_rows.layout(ui, snapshot, rect.width(), today, true, TaskView::Day);
+        day_rows.layout(
+            ui,
+            ctx.snapshot,
+            rect.width(),
+            ctx.today,
+            true,
+            TaskView::Day,
+        );
         let natural_height = day_rows.total_height().max(0.0);
         let rows_height = natural_height.min(rows_budget);
         let rows_rect = Rect::from_min_size(rect.min, vec2(rect.width(), rows_height));
@@ -484,13 +446,13 @@ impl DayTimelineState {
                 ui,
                 TaskView::Day,
                 day_rows,
-                snapshot,
-                today,
-                now_time,
+                ctx.snapshot,
+                ctx.today,
+                ctx.now_time,
                 true,
                 0,
                 0,
-                completions,
+                ctx.completions,
                 actions,
             );
         });
@@ -500,7 +462,7 @@ impl DayTimelineState {
                 pos2(rect.left(), bottom + TASK_GAP * 0.5),
                 vec2(rect.width(), PINNED_TOGGLE_HEIGHT),
             );
-            if self.paint_pinned_toggle(ui, toggle_rect, "Show fewer untimed", selected) {
+            if self.paint_pinned_toggle(ui, toggle_rect, "Show fewer untimed", ctx.selected) {
                 self.pinned_expanded = false;
             }
             bottom = toggle_rect.bottom();
@@ -530,18 +492,20 @@ impl DayTimelineState {
         response.clicked()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_timeline(
         &mut self,
         ui: &mut Ui,
         rect: Rect,
-        selected: Date,
-        today: Date,
-        now_time: Time,
-        snapshot: &Snapshot,
-        completions: &TaskCompletions,
+        ctx: &DayRenderCtx<'_>,
         actions: &mut Vec<Action>,
     ) {
+        let DayRenderCtx {
+            selected,
+            today,
+            now_time,
+            snapshot,
+            completions,
+        } = *ctx;
         let now = ui.input(|i| i.time);
         let reduced = motion::reduced(ui.ctx());
         self.step_animation(ui.ctx(), now, reduced);

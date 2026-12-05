@@ -352,7 +352,6 @@ impl ListState {
         self.painted_cards.clear();
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sidebar(
         &mut self,
         ui: &mut Ui,

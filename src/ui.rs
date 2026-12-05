@@ -537,42 +537,34 @@ impl CalendarApp {
             | Command::RemoveTransaction(_, true) => {
                 Some("This and Future Occurrences Deleted".to_owned())
             }
-            Command::Remove(id, false) => Some(
+            Command::Remove(id, false) => Some(deleted_msg(
                 self.snapshot
                     .as_ref()
-                    .and_then(|snapshot| snapshot.store.tasks.get(id))
-                    .map_or_else(
-                        || "Task Deleted".to_owned(),
-                        |task| format!("Deleted “{}”", notice_title(&task.title)),
-                    ),
-            ),
-            Command::RemoveEvent(id, false) => Some(
+                    .and_then(|s| s.store.tasks.get(id))
+                    .map(|t| t.title.as_str()),
+                "Task Deleted",
+            )),
+            Command::RemoveEvent(id, false) => Some(deleted_msg(
                 self.snapshot
                     .as_ref()
-                    .and_then(|snapshot| snapshot.store.events.get(id))
-                    .map_or_else(
-                        || "Event Deleted".to_owned(),
-                        |ev| format!("Deleted “{}”", notice_title(&ev.title)),
-                    ),
-            ),
-            Command::RemoveReminder(id, false) => Some(
+                    .and_then(|s| s.store.events.get(id))
+                    .map(|e| e.title.as_str()),
+                "Event Deleted",
+            )),
+            Command::RemoveReminder(id, false) => Some(deleted_msg(
                 self.snapshot
                     .as_ref()
-                    .and_then(|snapshot| snapshot.store.reminders.get(id))
-                    .map_or_else(
-                        || "Reminder Deleted".to_owned(),
-                        |rem| format!("Deleted “{}”", notice_title(&rem.title)),
-                    ),
-            ),
-            Command::RemoveTransaction(id, false) => Some(
+                    .and_then(|s| s.store.reminders.get(id))
+                    .map(|r| r.title.as_str()),
+                "Reminder Deleted",
+            )),
+            Command::RemoveTransaction(id, false) => Some(deleted_msg(
                 self.snapshot
                     .as_ref()
-                    .and_then(|snapshot| snapshot.store.transactions.get(id))
-                    .map_or_else(
-                        || "Transaction Deleted".to_owned(),
-                        |tx| format!("Deleted “{}”", notice_title(&tx.title)),
-                    ),
-            ),
+                    .and_then(|s| s.store.transactions.get(id))
+                    .map(|tx| tx.title.as_str()),
+                "Transaction Deleted",
+            )),
             _ => None,
         };
         let restoring = matches!(command, Command::UndoRemove);
@@ -644,33 +636,29 @@ impl CalendarApp {
         }
     }
 
-    fn discard_recoverable_draft(&mut self, index: usize) {
-        if index < self.recoverable_drafts.len() {
-            self.recoverable_drafts.remove(index);
-            self.task_notices.retain_mut(|entry| {
-                if let TaskNoticeAction::RecoverDraft(target) = &mut entry.action {
-                    if *target == index {
-                        return false;
-                    }
-                    *target -= usize::from(*target > index);
-                }
-                true
-            });
+    fn take_recoverable_draft(&mut self, index: usize) -> Option<Editor> {
+        if index >= self.recoverable_drafts.len() {
+            return None;
         }
+        let editor = self.recoverable_drafts.remove(index);
+        self.task_notices.retain_mut(|entry| {
+            if let TaskNoticeAction::RecoverDraft(target) = &mut entry.action {
+                if *target == index {
+                    return false;
+                }
+                *target -= usize::from(*target > index);
+            }
+            true
+        });
+        Some(editor)
+    }
+
+    fn discard_recoverable_draft(&mut self, index: usize) {
+        self.take_recoverable_draft(index);
     }
 
     fn recover_draft_at(&mut self, index: usize) {
-        if index < self.recoverable_drafts.len() {
-            let editor = self.recoverable_drafts.remove(index);
-            self.task_notices.retain_mut(|entry| {
-                if let TaskNoticeAction::RecoverDraft(target) = &mut entry.action {
-                    if *target == index {
-                        return false;
-                    }
-                    *target -= usize::from(*target > index);
-                }
-                true
-            });
+        if let Some(editor) = self.take_recoverable_draft(index) {
             let focus = self.context.memory(|memory| memory.focused());
             self.reopen_draft(editor, focus);
         }
@@ -1617,47 +1605,23 @@ impl CalendarApp {
                 self.editor = Some(Editor::new_event_at(date, start, end, self.today));
             }
             Action::Edit(id) => {
-                if let Some(s) = &self.snapshot
-                    && s.store.tasks.contains_key(&id)
-                    && self
-                        .rollback_snapshot
-                        .as_ref()
-                        .is_none_or(|old| old.store.tasks.contains_key(&id))
-                {
-                    self.editor = Some(Editor::edit(id, &s.store, self.today));
+                if let Some(store) = self.editable_store(|s| s.tasks.contains_key(&id)) {
+                    self.editor = Some(Editor::edit(id, store, self.today));
                 }
             }
             Action::EditEvent(id) => {
-                if let Some(s) = &self.snapshot
-                    && s.store.events.contains_key(&id)
-                    && self
-                        .rollback_snapshot
-                        .as_ref()
-                        .is_none_or(|old| old.store.events.contains_key(&id))
-                {
-                    self.editor = Some(Editor::edit_event(id, &s.store, self.today));
+                if let Some(store) = self.editable_store(|s| s.events.contains_key(&id)) {
+                    self.editor = Some(Editor::edit_event(id, store, self.today));
                 }
             }
             Action::EditReminder(id) => {
-                if let Some(s) = &self.snapshot
-                    && s.store.reminders.contains_key(&id)
-                    && self
-                        .rollback_snapshot
-                        .as_ref()
-                        .is_none_or(|old| old.store.reminders.contains_key(&id))
-                {
-                    self.editor = Some(Editor::edit_reminder(id, &s.store, self.today));
+                if let Some(store) = self.editable_store(|s| s.reminders.contains_key(&id)) {
+                    self.editor = Some(Editor::edit_reminder(id, store, self.today));
                 }
             }
             Action::EditTransaction(id) => {
-                if let Some(s) = &self.snapshot
-                    && s.store.transactions.contains_key(&id)
-                    && self
-                        .rollback_snapshot
-                        .as_ref()
-                        .is_none_or(|old| old.store.transactions.contains_key(&id))
-                {
-                    self.editor = Some(Editor::edit_transaction(id, &s.store, self.today));
+                if let Some(store) = self.editable_store(|s| s.transactions.contains_key(&id)) {
+                    self.editor = Some(Editor::edit_transaction(id, store, self.today));
                 }
             }
             Action::Toggle(id) => {
@@ -2073,41 +2037,27 @@ impl CalendarApp {
                 && !report.undated_ids.is_empty()
             {
                 let sidebar_width = self.list_sidebar_width(ui.available_width());
-                Panel::right("sidebar_rail")
-                    .exact_size(sidebar_width)
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(Frame::new().fill(RAIL).inner_margin(16))
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!blocked, |ui| {
-                            self.finance_state.render_sidebar(
-                                ui,
-                                &snapshot.store,
-                                report,
-                                &mut finance_actions,
-                            );
-                        });
-                    });
+                show_sidebar_rail(ui, sidebar_width, blocked, |ui| {
+                    self.finance_state.render_sidebar(
+                        ui,
+                        &snapshot.store,
+                        report,
+                        &mut finance_actions,
+                    );
+                });
             }
             if self.list && self.list_state.has_sidebar() {
                 let sidebar_width = self.list_sidebar_width(ui.available_width());
-                Panel::right("sidebar_rail")
-                    .exact_size(sidebar_width)
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(Frame::new().fill(RAIL).inner_margin(16))
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!blocked, |ui| {
-                            self.list_state.render_sidebar(
-                                ui,
-                                &snapshot,
-                                self.today,
-                                self.list_view,
-                                &self.completions,
-                                &mut actions,
-                            );
-                        });
-                    });
+                show_sidebar_rail(ui, sidebar_width, blocked, |ui| {
+                    self.list_state.render_sidebar(
+                        ui,
+                        &snapshot,
+                        self.today,
+                        self.list_view,
+                        &self.completions,
+                        &mut actions,
+                    );
+                });
             }
             let is_calendar = self.is_calendar();
             let sidebar = &mut self.calendar_sidebar;
@@ -2122,28 +2072,21 @@ impl CalendarApp {
             }
             if is_calendar && show_sidebar {
                 let sidebar_width = self.list_sidebar_width(ui.available_width());
-                Panel::right("sidebar_rail")
-                    .exact_size(sidebar_width)
-                    .resizable(false)
-                    .show_separator_line(false)
-                    .frame(Frame::new().fill(RAIL).inner_margin(16))
-                    .show(ui, |ui| {
-                        ui.add_enabled_ui(!blocked, |ui| {
-                            render_rows(
-                                ui,
-                                TaskView::Sidebar,
-                                &mut self.calendar_sidebar,
-                                &snapshot,
-                                self.today,
-                                self.now_time,
-                                false,
-                                overdue,
-                                undated,
-                                &self.completions,
-                                &mut actions,
-                            );
-                        });
-                    });
+                show_sidebar_rail(ui, sidebar_width, blocked, |ui| {
+                    render_rows(
+                        ui,
+                        TaskView::Sidebar,
+                        &mut self.calendar_sidebar,
+                        &snapshot,
+                        self.today,
+                        self.now_time,
+                        false,
+                        overdue,
+                        undated,
+                        &self.completions,
+                        &mut actions,
+                    );
+                });
             }
             CentralPanel::default()
                 .frame(
@@ -2284,10 +2227,8 @@ impl CalendarApp {
             if self.is_calendar() {
                 self.day_flights.finish_frame(
                     ui,
-                    &ctx,
                     &snapshot,
-                    self.today,
-                    frame_time,
+                    (self.today, frame_time),
                     &mut self.calendar_sidebar,
                     &self.day_rows,
                     &self.completions,
@@ -2316,24 +2257,13 @@ impl CalendarApp {
                     series,
                     index,
                     date,
-                } => {
-                    self.finance_state.pending_projected =
-                        Some(PendingProjected::Task { series, index });
-                    let target = self.ensured.max(date);
-                    self.ensured = target;
-                    self.send(Command::Ensure(target, self.today));
-                }
+                } => self.schedule_projected_edit(PendingProjected::Task { series, index }, date),
                 FinanceAction::EditProjectedTransaction {
                     series,
                     index,
                     date,
-                } => {
-                    self.finance_state.pending_projected =
-                        Some(PendingProjected::Transaction { series, index });
-                    let target = self.ensured.max(date);
-                    self.ensured = target;
-                    self.send(Command::Ensure(target, self.today));
-                }
+                } => self
+                    .schedule_projected_edit(PendingProjected::Transaction { series, index }, date),
                 FinanceAction::ToggleTask(id) => actions.push(Action::Toggle(id)),
             }
         }
@@ -2486,12 +2416,14 @@ impl CalendarApp {
             self.day_timeline.render(
                 ui,
                 content,
-                self.selected,
-                self.today,
-                self.now_time,
-                snapshot,
+                &day_timeline::DayRenderCtx {
+                    selected: self.selected,
+                    today: self.today,
+                    now_time: self.now_time,
+                    snapshot,
+                    completions: &self.completions,
+                },
                 &mut self.day_rows,
-                &self.completions,
                 actions,
             );
         });
@@ -2723,8 +2655,7 @@ impl CalendarApp {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha(100));
+                ui.painter().rect_filled(rect, 0.0, modal_backdrop(1.0));
             });
 
         #[allow(deprecated)]
@@ -2848,6 +2779,44 @@ impl CalendarApp {
             self.ics_import = Some(dialog);
         }
     }
+    fn editable_store(&self, exists: impl Fn(&Store) -> bool) -> Option<&Store> {
+        let snapshot = self.snapshot.as_ref()?;
+        if exists(&snapshot.store)
+            && self
+                .rollback_snapshot
+                .as_ref()
+                .is_none_or(|old| exists(&old.store))
+        {
+            Some(&snapshot.store)
+        } else {
+            None
+        }
+    }
+
+    fn schedule_projected_edit(&mut self, pending: PendingProjected, date: Date) {
+        self.finance_state.pending_projected = Some(pending);
+        let target = self.ensured.max(date);
+        self.ensured = target;
+        self.send(Command::Ensure(target, self.today));
+    }
+}
+
+fn deleted_msg(title: Option<&str>, fallback: &str) -> String {
+    title.map_or_else(
+        || fallback.to_owned(),
+        |title| format!("Deleted “{}”", notice_title(title)),
+    )
+}
+
+fn show_sidebar_rail(ui: &mut Ui, width: f32, blocked: bool, add_contents: impl FnOnce(&mut Ui)) {
+    Panel::right("sidebar_rail")
+        .exact_size(width)
+        .resizable(false)
+        .show_separator_line(false)
+        .frame(Frame::new().fill(RAIL).inner_margin(16))
+        .show(ui, |ui| {
+            ui.add_enabled_ui(!blocked, add_contents);
+        });
 }
 
 impl eframe::App for CalendarApp {
@@ -2859,16 +2828,13 @@ impl eframe::App for CalendarApp {
 pub(crate) fn style(ctx: &Context) {
     components::configure(ctx);
 }
-fn selectable<'a>(ui: &mut Ui, selected: bool, text: impl IntoAtoms<'a>) -> Response {
-    components::selectable(ui, selected, text)
-}
 fn selectable_value<'a, T: PartialEq>(
     ui: &mut Ui,
     current: &mut T,
     value: T,
     text: impl IntoAtoms<'a>,
 ) -> Response {
-    let mut response = selectable(ui, *current == value, text);
+    let mut response = components::selectable(ui, *current == value, text);
     if response.clicked() && *current != value {
         *current = value;
         response.mark_changed();

@@ -54,17 +54,7 @@ impl CalendarApp {
             if grid_changed {
                 self.month_layouts.clear();
             }
-            self.month_heights = (0..7)
-                .filter_map(|n| shift_month(self.month_start, n))
-                .map(|m| {
-                    self.month_layouts
-                        .entry(m)
-                        .or_insert_with(|| month_layout(ui, snapshot, m, left, width, self.today))
-                        .height()
-                })
-                .collect();
-            self.month_layouts
-                .retain(|d, _| months_between(self.month_start, *d).abs() <= 9);
+            self.refresh_month_window(ui, snapshot, left, width);
             self.month_width = width;
             self.month_left = left;
             self.month_ppp = ppp;
@@ -174,21 +164,9 @@ impl CalendarApp {
                     }
                 }
                 ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
-                    draw_month(
-                        ui,
-                        snapshot,
-                        date,
-                        self.selected,
-                        self.today,
-                        self.now_time,
-                        width,
-                        &self.month_layouts[&date],
-                        &self.completions,
-                        actions,
-                    )
+                    self.draw_month(ui, snapshot, date, &col_edges, &row_edges, actions)
                 });
             }
-            viewport
         });
         month_weekday_geometry(ui, header);
         let top = result.state.clamped_offset().y;
@@ -208,20 +186,31 @@ impl CalendarApp {
         if top < 150.0
             && let Some(start) = shift_month(self.month_start, -2)
         {
-            let extra: f32 = (0..2)
-                .filter_map(|n| shift_month(start, n))
-                .map(|m| month_layout(ui, snapshot, m, left, width, self.today).height())
-                .sum();
             self.month_start = start;
-            self.month_width = 0.0;
+            self.refresh_month_window(ui, snapshot, left, width);
+            let extra: f32 = self.month_heights.iter().take(2).sum();
             self.calendar_offset = Some(top + extra);
         } else if top + result.inner_rect.height() > total - 150.0
             && let Some(start) = shift_month(self.month_start, 2)
         {
             self.month_start = start;
-            self.month_width = 0.0;
+            self.refresh_month_window(ui, snapshot, left, width);
             self.calendar_offset = Some((top - offsets[2]).max(0.0));
         }
+    }
+
+    fn refresh_month_window(&mut self, ui: &Ui, snapshot: &Snapshot, left: f32, width: f32) {
+        self.month_heights = (0..7)
+            .filter_map(|n| shift_month(self.month_start, n))
+            .map(|m| {
+                self.month_layouts
+                    .entry(m)
+                    .or_insert_with(|| month_layout(ui, snapshot, m, left, width, self.today))
+                    .height()
+            })
+            .collect();
+        self.month_layouts
+            .retain(|d, _| months_between(self.month_start, *d).abs() <= 9);
     }
 }
 
@@ -351,180 +340,185 @@ fn month_row_edges(top: f32, rows: &[f32], ppp: f32) -> Vec<(f32, f32)> {
     edges
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_month(
-    ui: &mut Ui,
-    snapshot: &Snapshot,
-    month: Date,
-    selected: Date,
-    today: Date,
-    now_time: Time,
-    width: f32,
-    layout: &MonthLayout,
-    completions: &TaskCompletions,
-    actions: &mut Vec<Action>,
-) {
-    let origin = ui.min_rect().min;
-    let name = ui
-        .painter()
-        .layout_no_wrap(month.format("%B").to_string(), strong_font(27.0), INK);
-    let heading = origin + vec2(0.0, 27.0);
-    element(ui, ElementId::MonthName(month), |ui| {
-        ui.painter().add(aligned_galley(
-            heading,
+impl CalendarApp {
+    fn draw_month(
+        &self,
+        ui: &mut Ui,
+        snapshot: &Snapshot,
+        month: Date,
+        col_edges: &[(f32, f32); 7],
+        row_edges: &[(f32, f32)],
+        actions: &mut Vec<Action>,
+    ) {
+        let selected = self.selected;
+        let today = self.today;
+        let now_time = self.now_time;
+        let completions = &self.completions;
+        let layout = &self.month_layouts[&month];
+        let origin = ui.min_rect().min;
+        let name =
+            ui.painter()
+                .layout_no_wrap(month.format("%B").to_string(), strong_font(27.0), INK);
+        let heading = origin + vec2(0.0, 27.0);
+        element(ui, ElementId::MonthName(month), |ui| {
+            ui.painter().add(aligned_galley(
+                heading,
+                Align2::LEFT_CENTER,
+                name.clone(),
+                INK,
+            ));
+        });
+        paint_aligned_text(
+            ui,
+            heading + vec2(name.size().x + 8.0, 0.0),
             Align2::LEFT_CENTER,
-            name.clone(),
+            month.year().to_string(),
+            strong_font(27.0),
             INK,
-        ));
-    });
-    paint_aligned_text(
-        ui,
-        heading + vec2(name.size().x + 8.0, 0.0),
-        Align2::LEFT_CENTER,
-        month.year().to_string(),
-        strong_font(27.0),
-        INK,
-    );
-    let ppp = ui.ctx().pixels_per_point();
-    let col_edges = month_column_edges(origin.x, width, ppp);
-    let row_edges = month_row_edges(origin.y + PERIOD_HEADING, &layout.rows, ppp);
-    let offset = month.weekday().num_days_from_monday();
-    for (r, &(row_top, row_bottom)) in row_edges.iter().enumerate() {
-        for (c, &(col_left, col_right)) in col_edges.iter().enumerate() {
-            let number = r as i32 * 7 + c as i32 - offset as i32 + 1;
-            let Some(day) = u32::try_from(number).ok().and_then(|n| month.with_day(n)) else {
-                continue;
-            };
-            let rect = Rect::from_min_max(pos2(col_left, row_top), pos2(col_right, row_bottom));
-            let date_rect = Rect::from_min_size(
-                rect.min + vec2(DAY_PADDING, DAY_PADDING),
-                DateMarker::MONTH.size,
-            );
-            date_geometry(ui, day, date_rect, Some(rect), today);
-            if !ui.is_rect_visible(rect) {
-                continue;
-            }
-            let response = ui.interact(
-                rect,
-                ui.scope_id().with(("day_background", day)),
-                Sense::click(),
-            );
-            if response.has_focus() {
-                components::focus_radius(ui.ctx(), response.id, 0);
-            }
-            response.widget_info(|| {
-                WidgetInfo::labeled(
-                    Role::Button,
-                    ui.is_enabled(),
-                    format!("Add Task on {}", day.format("%A %-d %B %Y")),
-                )
-            });
-            let fill = motion::background(ui, &response, month_day_fill(day), HOVER, PRESSED);
-            element(ui, ElementId::DaySurface(day), |ui| {
-                ui.painter().add(day_surface(rect, fill.base, Stage::Month));
-                if let Some(overlay) = fill.overlay {
-                    ui.painter().add(day_surface(rect, overlay, Stage::Month));
-                }
-            });
-            let date_response = ui
-                .interact(
-                    date_rect,
-                    ui.scope_id().with(("date_number", day)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if date_response.has_focus() {
-                components::focus_radius(ui.ctx(), date_response.id, DATE_MARKER_RADIUS);
-            }
-            date_response.widget_info(|| {
-                WidgetInfo::labeled(
-                    Role::Button,
-                    ui.is_enabled(),
-                    format!("Open {}", day.format("%A %-d %B %Y")),
-                )
-            });
-            if day != today && day != selected {
-                let marker_fill =
-                    motion::background(ui, &date_response, Color32::TRANSPARENT, HOVER, PRESSED);
-                marker_fill.paint(ui.painter(), date_rect, DATE_MARKER_RADIUS);
-            }
-            DateMarker::MONTH.paint(ui, day, date_rect, day == today, day == selected);
-            if date_response.clicked() {
-                actions.push(Action::Day(day));
-            }
-            let date_response =
-                date_response.on_hover_text(format!("Open {}", day.format("%A, %-d %B")));
-            let task_y = rect.min.y + MONTH_TASK_TOP;
-            let mut child_hit = date_response.hovered();
-            let offsets = &layout.days[&day];
-            let day_items = snapshot.index.day_items_on(day);
-            let first = offsets
-                .partition_point(|y| *y + task_y < ui.clip_rect().min.y)
-                .saturating_sub(1);
-            for (n, item) in day_items.iter().enumerate().skip(first) {
-                if task_y + offsets[n] > ui.clip_rect().max.y {
-                    break;
-                }
-                let h = offsets[n + 1] - offsets[n] - TASK_GAP;
-                let item_rect = Rect::from_min_size(
-                    pos2(rect.min.x + DAY_PADDING, task_y + offsets[n]),
-                    vec2(rect.width() - 2.0 * DAY_PADDING, h),
+        );
+        let offset = month.weekday().num_days_from_monday();
+        for (r, &(row_top, row_bottom)) in row_edges.iter().enumerate() {
+            for (c, &(col_left, col_right)) in col_edges.iter().enumerate() {
+                let number = r as i32 * 7 + c as i32 - offset as i32 + 1;
+                let Some(day) = u32::try_from(number).ok().and_then(|n| month.with_day(n)) else {
+                    continue;
+                };
+                let rect = Rect::from_min_max(pos2(col_left, row_top), pos2(col_right, row_bottom));
+                let date_rect = Rect::from_min_size(
+                    rect.min + vec2(DAY_PADDING, DAY_PADDING),
+                    DateMarker::MONTH.size,
                 );
-                child_hit |= ui.input(|i| {
-                    i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| item_rect.contains(p))
+                date_geometry(ui, day, date_rect, Some(rect), today);
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let response = ui.interact(
+                    rect,
+                    ui.scope_id().with(("day_background", day)),
+                    Sense::click(),
+                );
+                if response.has_focus() {
+                    components::focus_radius(ui.ctx(), response.id, 0);
+                }
+                response.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Button,
+                        ui.is_enabled(),
+                        format!("Add Task on {}", day.format("%A %-d %B %Y")),
+                    )
                 });
-                match *item {
-                    DayItem::Event(id) => {
-                        let e = &snapshot.store.events[&id];
-                        draw_event(
-                            ui,
-                            e,
-                            item_rect,
-                            day,
-                            today,
-                            false,
-                            false,
-                            TaskView::Month,
-                            actions,
-                        );
+                let fill = motion::background(ui, &response, month_day_fill(day), HOVER, PRESSED);
+                element(ui, ElementId::DaySurface(day), |ui| {
+                    ui.painter().add(day_surface(rect, fill.base, Stage::Month));
+                    if let Some(overlay) = fill.overlay {
+                        ui.painter().add(day_surface(rect, overlay, Stage::Month));
                     }
-                    DayItem::Reminder(id) => {
-                        let r = &snapshot.store.reminders[&id];
-                        draw_reminder(
-                            ui,
-                            r,
-                            item_rect,
-                            today,
-                            now_time,
-                            false,
-                            false,
-                            TaskView::Month,
-                            actions,
-                        );
+                });
+                let date_response = ui
+                    .interact(
+                        date_rect,
+                        ui.scope_id().with(("date_number", day)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if date_response.has_focus() {
+                    components::focus_radius(ui.ctx(), date_response.id, DATE_MARKER_RADIUS);
+                }
+                date_response.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::Button,
+                        ui.is_enabled(),
+                        format!("Open {}", day.format("%A %-d %B %Y")),
+                    )
+                });
+                if day != today && day != selected {
+                    let marker_fill = motion::background(
+                        ui,
+                        &date_response,
+                        Color32::TRANSPARENT,
+                        HOVER,
+                        PRESSED,
+                    );
+                    marker_fill.paint(ui.painter(), date_rect, DATE_MARKER_RADIUS);
+                }
+                DateMarker::MONTH.paint(ui, day, date_rect, day == today, day == selected);
+                if date_response.clicked() {
+                    actions.push(Action::Day(day));
+                }
+                let date_response =
+                    date_response.on_hover_text(format!("Open {}", day.format("%A, %-d %B")));
+                let task_y = rect.min.y + MONTH_TASK_TOP;
+                let mut child_hit = date_response.hovered();
+                let offsets = &layout.days[&day];
+                let day_items = snapshot.index.day_items_on(day);
+                let first = offsets
+                    .partition_point(|y| *y + task_y < ui.clip_rect().min.y)
+                    .saturating_sub(1);
+                for (n, item) in day_items.iter().enumerate().skip(first) {
+                    if task_y + offsets[n] > ui.clip_rect().max.y {
+                        break;
                     }
-                    DayItem::Task(id) => {
-                        let t = &snapshot.store.tasks[&id];
-                        draw_task(
-                            ui,
-                            t,
-                            item_rect,
-                            today,
-                            false,
-                            false,
-                            TaskView::Month,
-                            completions.state(id),
-                            actions,
-                        );
+                    let h = offsets[n + 1] - offsets[n] - TASK_GAP;
+                    let item_rect = Rect::from_min_size(
+                        pos2(rect.min.x + DAY_PADDING, task_y + offsets[n]),
+                        vec2(rect.width() - 2.0 * DAY_PADDING, h),
+                    );
+                    child_hit |= ui.input(|i| {
+                        i.pointer
+                            .interact_pos()
+                            .is_some_and(|p| item_rect.contains(p))
+                    });
+                    match *item {
+                        DayItem::Event(id) => {
+                            let e = &snapshot.store.events[&id];
+                            draw_event(
+                                ui,
+                                e,
+                                item_rect,
+                                day,
+                                today,
+                                false,
+                                false,
+                                TaskView::Month,
+                                actions,
+                            );
+                        }
+                        DayItem::Reminder(id) => {
+                            let r = &snapshot.store.reminders[&id];
+                            draw_reminder(
+                                ui,
+                                r,
+                                item_rect,
+                                today,
+                                now_time,
+                                false,
+                                false,
+                                TaskView::Month,
+                                actions,
+                            );
+                        }
+                        DayItem::Task(id) => {
+                            let t = &snapshot.store.tasks[&id];
+                            draw_task(
+                                ui,
+                                t,
+                                item_rect,
+                                today,
+                                false,
+                                false,
+                                TaskView::Month,
+                                completions.state(id),
+                                actions,
+                            );
+                        }
                     }
                 }
-            }
-            if response.clicked() && !child_hit
-                || response.has_focus()
-                    && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))
-            {
-                actions.push(Action::New(Some(day)));
+                if response.clicked() && !child_hit
+                    || response.has_focus()
+                        && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space))
+                {
+                    actions.push(Action::New(Some(day)));
+                }
             }
         }
     }
@@ -545,11 +539,11 @@ mod tests {
             notes: String::new(),
             priority: 3,
             due: Some(today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
+            due_time: None,
+            timezone: None,
+            location: None,
+            url: None,
+            ics_uid: None,
             done: false,
             occurrence: None,
             finance: None,

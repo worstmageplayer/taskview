@@ -417,13 +417,10 @@ impl StageZoom {
         }
     }
     pub fn progress(&self, now: f64) -> f32 {
-        Self::progress_at(self.from_stage, self.to_stage, self.started, now)
-    }
-    pub fn progress_at(from: Stage, to: Stage, started: Option<f64>, now: f64) -> f32 {
-        let Some(start) = started else {
+        let Some(start) = self.started else {
             return 0.0;
         };
-        ease_out(((now - start) / Self::duration_between(from, to)) as f32)
+        ease_out(((now - start) / Self::duration_between(self.from_stage, self.to_stage)) as f32)
     }
     pub fn prepare(&mut self, stage: Stage, scene: &CalendarPaint, frame: u64) -> bool {
         if self.prepared_frame.is_some() {
@@ -448,21 +445,26 @@ impl StageZoom {
         }
         scenes
     }
-    pub fn scroll_stage(&self, target: &CalendarPaint, now: f64) -> Stage {
-        let base = if (self.from_stage as u8) < (self.to_stage as u8) {
+    fn path_state<'a>(
+        &'a self,
+        target: &'a CalendarPaint,
+        progress: f32,
+    ) -> (Vec<&'a CalendarPaint>, Stage, bool, CameraPath, f32) {
+        let inward = (self.from_stage as u8) < (self.to_stage as u8);
+        let base = if inward {
             self.from_stage
         } else {
             self.to_stage
         };
         let scenes = self.scenes(target);
         let path = CameraPath::new(&scenes, base, self.date);
-        let inward = (self.from_stage as u8) < (self.to_stage as u8);
-        let along = if inward {
-            self.progress(now)
-        } else {
-            1.0 - self.progress(now)
-        };
-        let (leg, _) = path.leg(along * path.distance());
+        let along = if inward { progress } else { 1.0 - progress };
+        let distance = along * path.distance();
+        (scenes, base, inward, path, distance)
+    }
+    pub fn scroll_stage(&self, target: &CalendarPaint, now: f64) -> Stage {
+        let (_, base, inward, path, distance) = self.path_state(target, self.progress(now));
+        let (leg, _) = path.leg(distance);
         match base as usize + leg + usize::from(inward) {
             0 => Stage::Year,
             1 => Stage::Month,
@@ -488,21 +490,9 @@ impl StageZoom {
         } else if progress >= 1.0 {
             target.raw.clone()
         } else {
-            let scenes = self.scenes(target);
-            let base = if (self.from_stage as u8) < (self.to_stage as u8) {
-                self.from_stage
-            } else {
-                self.to_stage
-            };
-            let path = CameraPath::new(&scenes, base, self.date);
-            let along = if (self.from_stage as u8) < (self.to_stage as u8) {
-                progress
-            } else {
-                1.0 - progress
-            };
-            let distance = along * path.distance();
+            let (scenes, _, _, path, distance) = self.path_state(target, progress);
             let (leg, t) = path.leg(distance);
-            let camera = path.camera(distance, clip.center());
+            let camera = path.camera(distance);
             render_leg(
                 scenes[leg],
                 scenes[leg + 1],
@@ -583,7 +573,7 @@ impl CameraPath {
                 .clamp(0.0, 1.0),
         )
     }
-    pub fn camera(&self, distance: f32, _screen_center: Pos2) -> emath::TSTransform {
+    fn camera(&self, distance: f32) -> emath::TSTransform {
         let (i, _) = self.leg(distance);
         let scale = distance.exp();
         let s0 = self.distance[i].exp();
@@ -620,7 +610,6 @@ fn surface(key: &ElementId) -> bool {
             | ElementId::Highlight(_)
     )
 }
-#[allow(clippy::too_many_arguments)]
 fn render_leg(
     a: &CalendarPaint,
     b: &CalendarPaint,
@@ -641,7 +630,7 @@ fn render_leg(
         .chain(b.elements.keys())
         .copied()
         .collect();
-    let (task_groups, grouped) = badge_tasks(
+    let (mut task_groups, grouped) = badge_tasks(
         a,
         b,
         at,
@@ -653,7 +642,7 @@ fn render_leg(
     let mut shapes = Vec::new();
     for surfaces in [true, false] {
         if !surfaces {
-            shapes.extend(task_groups.clone());
+            shapes.append(&mut task_groups);
             shapes.extend(transformed(&a.background, at, clip, outgoing));
             shapes.extend(transformed(&b.background, bt, clip, incoming));
         }
@@ -763,7 +752,6 @@ fn element_month(key: &ElementId, a: &CalendarPaint, b: &CalendarPaint) -> Optio
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn badge_tasks(
     a: &CalendarPaint,
     b: &CalendarPaint,
@@ -1177,15 +1165,15 @@ mod tests {
         let day = scene(view, BTreeMap::new());
         let path = CameraPath::new(&[&year, &month_scene, &day], Stage::Year, date);
         let join = path.distance[1];
-        let at = path.camera(join, view.center());
+        let at = path.camera(join);
         let identity = at * path.embedding[1];
         assert!((identity.scaling - 1.0).abs() < 0.0001);
         assert!(identity.translation.length() < 0.001);
         let point = pos2(300.0, 280.0);
         let epsilon = 0.001;
         let position = at * point;
-        let before = path.camera(join - epsilon, view.center()) * point;
-        let after = path.camera(join + epsilon, view.center()) * point;
+        let before = path.camera(join - epsilon) * point;
+        let after = path.camera(join + epsilon) * point;
         let incoming = (position - before) / epsilon;
         let outgoing = (after - position) / epsilon;
         assert!(
@@ -1199,7 +1187,7 @@ mod tests {
 
         let u = join / path.distance();
         assert!((ease_out(u + 0.0001) - ease_out(u - 0.0001)) / 0.0002 > 0.1);
-        let end = path.camera(path.distance(), view.center()) * path.embedding[2];
+        let end = path.camera(path.distance()) * path.embedding[2];
         assert!((end.scaling - 1.0).abs() < 0.0001);
         assert!(end.translation.length() < 0.001);
     }

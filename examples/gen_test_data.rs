@@ -78,7 +78,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
 
     let salary_start = shift_days(today, -90);
     let salary_dow = salary_start.weekday().num_days_from_monday();
-    let salary_series = store.add(&draft(
+    store.add(&draft(
         "Salary",
         "Net bi-weekly payroll deposit.",
         Some(salary_start),
@@ -94,7 +94,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     ))?;
 
     let streaming_start = shift_days(today, -95);
-    let streaming_series = store.add(&draft(
+    store.add(&draft(
         "Streaming Bundle",
         "Music + video subscription.",
         Some(streaming_start),
@@ -125,7 +125,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     ))?;
 
     let gym_start = shift_days(today, -65);
-    let _gym_series = store.add(&draft(
+    store.add(&draft(
         "Gym Membership",
         "12-month contract renewal.",
         Some(gym_start),
@@ -138,7 +138,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         expense(5_500, Some("Health")),
     ))?;
 
-    let _vitamins = store.add(&draft(
+    store.add(&draft(
         "Take Vitamins",
         "Vitamin D + Magnesium after breakfast.",
         Some(shift_days(today, -5)),
@@ -155,7 +155,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     while standup_start.weekday().num_days_from_monday() >= 5 {
         standup_start = shift_days(standup_start, -1);
     }
-    let _standup = store.add(&draft(
+    store.add(&draft(
         "Morning Standup",
         "15-minute sync with team; review blockers.",
         Some(standup_start),
@@ -174,7 +174,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     while weekend_start.weekday().num_days_from_monday() < 5 {
         weekend_start = shift_days(weekend_start, 1);
     }
-    let _meal_prep = store.add(&draft(
+    store.add(&draft(
         "Weekend Meal Prep",
         "Cook lunches for the week and clean fridge.",
         Some(weekend_start),
@@ -189,7 +189,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    let _plants = store.add(&draft(
+    store.add(&draft(
         "Water Plants",
         "Check monstera and balcony herbs.",
         Some(shift_days(today, -6)),
@@ -202,7 +202,7 @@ fn build_test_store(today: Date) -> Result<Store, String> {
         None,
     ))?;
 
-    let _backup = store.add(&draft(
+    store.add(&draft(
         "Back Up Laptop",
         "Verify encrypted external drive snapshot.",
         Some(shift_days(today, -32)),
@@ -236,13 +236,12 @@ fn build_test_store(today: Date) -> Result<Store, String> {
                 .is_some_and(|o| o.series == rent_series && o.index == 2)
         })
         .map(|t| t.id)
+        && let Some(existing) = store.tasks.get(&mod_rent_id).cloned()
     {
-        if let Some(existing) = store.tasks.get(&mod_rent_id).cloned() {
-            let mut edited = Draft::from(&existing);
-            edited.notes = "Included one-off garage fob replacement ($50).".to_owned();
-            edited.finance = expense(190_000, Some("Housing"));
-            store.edit(mod_rent_id, &edited, false, materialize_through)?;
-        }
+        let mut edited = Draft::from(&existing);
+        edited.notes = "Included one-off garage fob replacement ($50).".to_owned();
+        edited.finance = expense(190_000, Some("Housing"));
+        store.edit(mod_rent_id, &edited, false, materialize_through)?;
     }
 
     if let Some(skip_grocery_id) = store
@@ -257,8 +256,6 @@ fn build_test_store(today: Date) -> Result<Store, String> {
     {
         store.remove(skip_grocery_id, false)?;
     }
-
-    let _ = (salary_series, streaming_series);
 
     let car_repair = store.add(&draft(
         "Car Brake & Service Repair",

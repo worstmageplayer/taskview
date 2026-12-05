@@ -247,9 +247,8 @@ pub(super) fn render_rows(
     completions: &TaskCompletions,
     actions: &mut Vec<Action>,
 ) {
-    let day = view == TaskView::Day;
-    let width = ui.available_width() - if day { 0.0 } else { 12.0 };
     if view == TaskView::Sidebar {
+        let width = ui.available_width() - 12.0;
         sidebar_motion::render(
             ui,
             rows,
@@ -264,9 +263,9 @@ pub(super) fn render_rows(
         );
         return;
     }
+    let width = ui.available_width();
     rows.layout(ui, snapshot, width, today, details, view);
-    let end_padding = if day { components::ACTION_HEIGHT } else { 0.0 };
-    let extent = rows.offsets.last().copied().unwrap_or(0.0) + end_padding;
+    let extent = rows.offsets.last().copied().unwrap_or(0.0) + components::ACTION_HEIGHT;
     let reveal = TaskReveal::offset(
         &mut rows.reveal,
         ui,
@@ -401,8 +400,7 @@ pub(super) fn draw_row(
             }
         }
         Row::Heading(s) => {
-            let overdue_heading =
-                s_starts_overdue(row) || (view == TaskView::List && s.contains("Overdue"));
+            let overdue_heading = s_starts_overdue(row);
             let (text_x, label_text) = if s == "Overdue" {
                 components::icons::paint(
                     ui.painter(),

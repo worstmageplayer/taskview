@@ -254,36 +254,31 @@ pub struct FinanceReport {
 pub fn known_categories(store: &Store) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut used = Vec::new();
-    for task in store.tasks.values() {
-        if let Some(cat) = task.finance.as_ref().and_then(|f| f.category.as_deref()) {
-            let key = cat.to_lowercase();
-            if seen.insert(key) {
-                used.push(cat.to_owned());
-            }
-        }
-    }
-    for series in store.series.values() {
-        if let Some(cat) = series.finance.as_ref().and_then(|f| f.category.as_deref()) {
-            let key = cat.to_lowercase();
-            if seen.insert(key) {
-                used.push(cat.to_owned());
-            }
-        }
-    }
-    for tx in store.transactions.values() {
-        if let Some(cat) = tx.finance.category.as_deref() {
-            let key = cat.to_lowercase();
-            if seen.insert(key) {
-                used.push(cat.to_owned());
-            }
-        }
-    }
-    for series in store.transaction_series.values() {
-        if let Some(cat) = series.finance.category.as_deref() {
-            let key = cat.to_lowercase();
-            if seen.insert(key) {
-                used.push(cat.to_owned());
-            }
+    let existing = store
+        .tasks
+        .values()
+        .filter_map(|t| t.finance.as_ref().and_then(|f| f.category.as_deref()))
+        .chain(
+            store
+                .series
+                .values()
+                .filter_map(|s| s.finance.as_ref().and_then(|f| f.category.as_deref())),
+        )
+        .chain(
+            store
+                .transactions
+                .values()
+                .filter_map(|tx| tx.finance.category.as_deref()),
+        )
+        .chain(
+            store
+                .transaction_series
+                .values()
+                .filter_map(|s| s.finance.category.as_deref()),
+        );
+    for cat in existing {
+        if seen.insert(cat.to_lowercase()) {
+            used.push(cat.to_owned());
         }
     }
     used.sort_by_key(|c| c.to_lowercase());
@@ -293,6 +288,34 @@ pub fn known_categories(store: &Store) -> Vec<String> {
         }
     }
     used
+}
+
+fn for_each_projected_occurrence(
+    start_date: Date,
+    rule: &crate::model::Rule,
+    next_index: u32,
+    stopped_before: Option<u32>,
+    excluded: &BTreeSet<u32>,
+    window: (Date, Date),
+    mut on_occurrence: impl FnMut(u32, Date),
+) {
+    let (window_start, window_end) = window;
+    let mut index = next_index;
+    while stopped_before.is_none_or(|stop| index < stop) {
+        let Some(date) = rule.at(start_date, index) else {
+            break;
+        };
+        if date > window_end {
+            break;
+        }
+        if date >= window_start && !excluded.contains(&index) {
+            on_occurrence(index, date);
+        }
+        let Some(next) = index.checked_add(1) else {
+            break;
+        };
+        index = next;
+    }
 }
 
 pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<PricedItem> {
@@ -322,15 +345,14 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
         let Some(finance) = series.finance.as_ref() else {
             continue;
         };
-        let mut index = series.next_index;
-        while series.stopped_before.is_none_or(|stop| index < stop) {
-            let Some(date) = series.rule.at(series.start, index) else {
-                break;
-            };
-            if date > end {
-                break;
-            }
-            if date >= start && !series.excluded.contains(&index) {
+        for_each_projected_occurrence(
+            series.start,
+            &series.rule,
+            series.next_index,
+            series.stopped_before,
+            &series.excluded,
+            (start, end),
+            |index, date| {
                 items.push(PricedItem {
                     source: PricedSource::ProjectedTask {
                         series: series.id,
@@ -343,12 +365,8 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
                     recurring: true,
                     finance: finance.clone(),
                 });
-            }
-            let Some(next) = index.checked_add(1) else {
-                break;
-            };
-            index = next;
-        }
+            },
+        );
     }
 
     for tx in store.transactions.values() {
@@ -367,15 +385,14 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
     }
 
     for series in store.transaction_series.values() {
-        let mut index = series.next_index;
-        while series.stopped_before.is_none_or(|stop| index < stop) {
-            let Some(date) = series.rule.at(series.start, index) else {
-                break;
-            };
-            if date > end {
-                break;
-            }
-            if date >= start && !series.excluded.contains(&index) {
+        for_each_projected_occurrence(
+            series.start,
+            &series.rule,
+            series.next_index,
+            series.stopped_before,
+            &series.excluded,
+            (start, end),
+            |index, date| {
                 items.push(PricedItem {
                     source: PricedSource::ProjectedTransaction {
                         series: series.id,
@@ -388,12 +405,8 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
                     recurring: true,
                     finance: series.finance.clone(),
                 });
-            }
-            let Some(next) = index.checked_add(1) else {
-                break;
-            };
-            index = next;
-        }
+            },
+        );
     }
 
     items.sort_by(|a, b| {
@@ -487,12 +500,63 @@ fn earliest_priced_date(store: &Store) -> Option<Date> {
     earliest
 }
 
-fn balance_at_date(daily_net: &BTreeMap<Date, i64>, target: Date) -> i64 {
+#[derive(Clone, Copy, Default)]
+struct DayTotals {
+    in_cents: u64,
+    out_cents: u64,
+    net_cents: i64,
+}
+
+fn balance_at_date(daily: &BTreeMap<Date, DayTotals>, target: Date) -> i64 {
     let mut bal: i64 = 0;
-    for (&_date, &net) in daily_net.range(..=target) {
-        bal = bal.saturating_add(net);
+    for (&_date, totals) in daily.range(..=target) {
+        bal = bal.saturating_add(totals.net_cents);
     }
     bal
+}
+
+fn record_period_category(
+    period_cats: &mut BTreeMap<Date, PeriodCategoryMap>,
+    period_key: Date,
+    cat_key: Option<String>,
+    label: String,
+    kind: FlowKind,
+    cents: u64,
+    cf_item: CashflowItem,
+) {
+    let acc = period_cats
+        .entry(period_key)
+        .or_default()
+        .entry(cat_key)
+        .or_insert_with(|| PeriodCategoryAcc {
+            label,
+            in_cents: 0,
+            out_cents: 0,
+            in_items: Vec::new(),
+            out_items: Vec::new(),
+        });
+    match kind {
+        FlowKind::Income => {
+            acc.in_cents = acc.in_cents.saturating_add(cents);
+            acc.in_items.push(cf_item);
+        }
+        FlowKind::Expense => {
+            acc.out_cents = acc.out_cents.saturating_add(cents);
+            acc.out_items.push(cf_item);
+        }
+    }
+}
+
+fn trim_and_reverse<T>(rows: &mut Vec<T>, has_activity: impl Fn(&T) -> bool) {
+    if let (Some(first), Some(last)) = (
+        rows.iter().position(&has_activity),
+        rows.iter().rposition(&has_activity),
+    ) {
+        *rows = rows.drain(first..=last).collect();
+        rows.reverse();
+    } else {
+        rows.clear();
+    }
 }
 
 pub fn build_report(
@@ -510,28 +574,24 @@ pub fn build_report(
     let collect_end = end.max(today);
     let all_span_items = collect_priced_items(store, collect_start, collect_end);
 
-    let mut daily_in: BTreeMap<Date, u64> = BTreeMap::new();
-    let mut daily_out: BTreeMap<Date, u64> = BTreeMap::new();
-    let mut daily_net: BTreeMap<Date, i64> = BTreeMap::new();
+    let mut daily: BTreeMap<Date, DayTotals> = BTreeMap::new();
     for item in &all_span_items {
+        let entry = daily.entry(item.date).or_default();
         match item.finance.kind {
             FlowKind::Income => {
-                let entry = daily_in.entry(item.date).or_insert(0);
-                *entry = entry.saturating_add(item.finance.cents);
+                entry.in_cents = entry.in_cents.saturating_add(item.finance.cents);
             }
             FlowKind::Expense => {
-                let entry = daily_out.entry(item.date).or_insert(0);
-                *entry = entry.saturating_add(item.finance.cents);
+                entry.out_cents = entry.out_cents.saturating_add(item.finance.cents);
             }
         }
-        let net_entry = daily_net.entry(item.date).or_insert(0);
-        *net_entry = net_entry.saturating_add(item.finance.signed_cents());
+        entry.net_cents = entry.net_cents.saturating_add(item.finance.signed_cents());
     }
 
-    let today_balance_cents = balance_at_date(&daily_net, today);
+    let today_balance_cents = balance_at_date(&daily, today);
     let start_prev = shift_days(start, -1);
     let start_prev_balance = if start_prev < start {
-        balance_at_date(&daily_net, start_prev)
+        balance_at_date(&daily, start_prev)
     } else {
         0
     };
@@ -541,17 +601,15 @@ pub fn build_report(
     let mut running_day_balance = start_prev_balance;
     let mut cursor = start;
     while cursor <= end {
-        let in_c = daily_in.get(&cursor).copied().unwrap_or(0);
-        let out_c = daily_out.get(&cursor).copied().unwrap_or(0);
-        let net_c = daily_net.get(&cursor).copied().unwrap_or(0);
-        running_day_balance = running_day_balance.saturating_add(net_c);
+        let totals = daily.get(&cursor).copied().unwrap_or_default();
+        running_day_balance = running_day_balance.saturating_add(totals.net_cents);
         points.push(BalancePoint {
             date: cursor,
             is_future: cursor > today,
             balance_cents: running_day_balance,
-            in_cents: in_c,
-            out_cents: out_c,
-            net_cents: net_c,
+            in_cents: totals.in_cents,
+            out_cents: totals.out_cents,
+            net_cents: totals.net_cents,
         });
         let Some(next) = cursor.succ_opt() else {
             break;
@@ -632,49 +690,24 @@ pub fn build_report(
             title: item.title.clone(),
             amount_cents: item.finance.cents,
         };
-        let m_cat = month_cats
-            .entry(month(item.date))
-            .or_default()
-            .entry(key.clone())
-            .or_insert_with(|| PeriodCategoryAcc {
-                label: display.clone(),
-                in_cents: 0,
-                out_cents: 0,
-                in_items: Vec::new(),
-                out_items: Vec::new(),
-            });
-        match item.finance.kind {
-            FlowKind::Income => {
-                m_cat.in_cents = m_cat.in_cents.saturating_add(item.finance.cents);
-                m_cat.in_items.push(cf_item.clone());
-            }
-            FlowKind::Expense => {
-                m_cat.out_cents = m_cat.out_cents.saturating_add(item.finance.cents);
-                m_cat.out_items.push(cf_item.clone());
-            }
-        }
-
-        let w_cat = week_cats
-            .entry(week_start(item.date))
-            .or_default()
-            .entry(key)
-            .or_insert_with(|| PeriodCategoryAcc {
-                label: display,
-                in_cents: 0,
-                out_cents: 0,
-                in_items: Vec::new(),
-                out_items: Vec::new(),
-            });
-        match item.finance.kind {
-            FlowKind::Income => {
-                w_cat.in_cents = w_cat.in_cents.saturating_add(item.finance.cents);
-                w_cat.in_items.push(cf_item);
-            }
-            FlowKind::Expense => {
-                w_cat.out_cents = w_cat.out_cents.saturating_add(item.finance.cents);
-                w_cat.out_items.push(cf_item);
-            }
-        }
+        record_period_category(
+            &mut month_cats,
+            month(item.date),
+            key.clone(),
+            display.clone(),
+            item.finance.kind,
+            item.finance.cents,
+            cf_item.clone(),
+        );
+        record_period_category(
+            &mut week_cats,
+            week_start(item.date),
+            key,
+            display,
+            item.finance.kind,
+            item.finance.cents,
+            cf_item,
+        );
 
         if filter.matches(item.finance.category.as_deref()) {
             let status = match item.source {
@@ -728,19 +761,7 @@ pub fn build_report(
             }
         })
         .collect();
-    if let (Some(first), Some(last)) = (
-        months
-            .iter()
-            .position(|m| m.in_cents > 0 || m.out_cents > 0),
-        months
-            .iter()
-            .rposition(|m| m.in_cents > 0 || m.out_cents > 0),
-    ) {
-        months = months.drain(first..=last).collect();
-        months.reverse();
-    } else {
-        months.clear();
-    }
+    trim_and_reverse(&mut months, |m| m.in_cents > 0 || m.out_cents > 0);
 
     let today_week = week_start(today);
     let spans_years = start.year() != end.year();
@@ -773,17 +794,7 @@ pub fn build_report(
             }
         })
         .collect();
-    if let (Some(first), Some(last)) = (
-        weeks.iter().position(|w| w.in_cents > 0 || w.out_cents > 0),
-        weeks
-            .iter()
-            .rposition(|w| w.in_cents > 0 || w.out_cents > 0),
-    ) {
-        weeks = weeks.drain(first..=last).collect();
-        weeks.reverse();
-    } else {
-        weeks.clear();
-    }
+    trim_and_reverse(&mut weeks, |w| w.in_cents > 0 || w.out_cents > 0);
 
     let mut categories: Vec<CategorySummary> = cat_map
         .into_iter()

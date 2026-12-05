@@ -81,7 +81,6 @@ pub(super) fn consume_arrow_key(ui: &mut Ui, up_enabled: bool, down_enabled: boo
 }
 
 impl<'a> HoverStepper<'a> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         id: Id,
         anchor_rect: Rect,
@@ -89,8 +88,6 @@ impl<'a> HoverStepper<'a> {
         down_enabled: bool,
         up_label: &'a str,
         down_label: &'a str,
-        focused: bool,
-        suppressed: bool,
     ) -> Self {
         Self {
             id,
@@ -99,11 +96,17 @@ impl<'a> HoverStepper<'a> {
             down_enabled,
             up_label,
             down_label,
-            focused,
-            suppressed,
+            focused: false,
+            suppressed: false,
             hover_fill: HOVER,
             pressed_fill: PRESSED,
         }
+    }
+
+    pub(super) fn with_focus(mut self, focused: bool, suppressed: bool) -> Self {
+        self.focused = focused;
+        self.suppressed = suppressed;
+        self
     }
 
     pub(super) fn with_colors(mut self, hover_fill: Color32, pressed_fill: Color32) -> Self {
@@ -125,9 +128,7 @@ impl<'a> HoverStepper<'a> {
             && ui
                 .ctx()
                 .memory(|m| m.areas().top_layer_id(Order::Foreground))
-                .is_some_and(|top| {
-                    top != ui.layer_id() && top != up_layer && top != down_layer
-                });
+                .is_some_and(|top| top != ui.layer_id() && top != up_layer && top != down_layer);
 
         if self.suppressed
             || popup_blocking
@@ -181,36 +182,24 @@ impl<'a> HoverStepper<'a> {
                 && layer.order >= Order::Foreground
         });
 
-        let hovering_anchor =
-            pointer_pos.is_some_and(|pos| visible_anchor.contains(pos)) && !blocked_by_other_overlay;
+        let hovering_anchor = pointer_pos.is_some_and(|pos| visible_anchor.contains(pos))
+            && !blocked_by_other_overlay;
         let holding = state.up_hold.held_since.is_some() || state.down_hold.held_since.is_some();
         let visible = hovering_anchor || holding;
 
         if visible {
             let now = ui.input(|input| input.time);
-            let up_step = show_arrow(
+            let up_step = self.show_arrow(
                 ui,
-                up_area_id,
-                up_rect,
-                clip_rect,
                 true,
-                self.up_enabled,
-                self.up_label,
-                self.hover_fill,
-                self.pressed_fill,
+                (up_area_id, up_rect, clip_rect),
                 now,
                 &mut state.up_hold,
             );
-            let down_step = show_arrow(
+            let down_step = self.show_arrow(
                 ui,
-                down_area_id,
-                down_rect,
-                clip_rect,
                 false,
-                self.down_enabled,
-                self.down_label,
-                self.hover_fill,
-                self.pressed_fill,
+                (down_area_id, down_rect, clip_rect),
                 now,
                 &mut state.down_hold,
             );
@@ -227,106 +216,110 @@ impl<'a> HoverStepper<'a> {
         ui.ctx().data_mut(|data| data.insert_temp(state_id, state));
         delta
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn show_arrow(
-    ui: &mut Ui,
-    area_id: Id,
-    rect: Rect,
-    clip_rect: Rect,
-    up: bool,
-    enabled: bool,
-    label: &str,
-    hover_fill: Color32,
-    pressed_fill: Color32,
-    now: f64,
-    hold: &mut HoldState,
-) -> bool {
-    let hit_rect = rect.intersect(clip_rect);
-    if hit_rect.width() <= 0.0 || hit_rect.height() < 4.0 {
-        *hold = HoldState::default();
-        return false;
-    }
-
-    let layer_id = LayerId::new(Order::Foreground, area_id);
-    if ui.layer_id().order == Order::Foreground {
-        ui.ctx().set_sublayer(ui.layer_id(), layer_id);
-    }
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .id_salt(area_id)
-            .layer_id(layer_id)
-            .max_rect(hit_rect),
-    );
-    child.set_clip_rect(clip_rect);
-    child.spacing_mut().item_spacing = Vec2::ZERO;
-    let background = child.painter().add(Shape::Noop);
-    let sense = if enabled {
-        Sense::CLICK
-    } else {
-        Sense::HOVER
-    };
-    let (btn_rect, response) = child.allocate_exact_size(hit_rect.size(), sense);
-    let response = if enabled {
-        response.on_hover_cursor(CursorIcon::PointingHand)
-    } else {
-        response
-    };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
-
-    let paint_rect = if up {
-        Rect::from_min_max(
-            pos2(btn_rect.left(), (btn_rect.top() + BOX_INSET).min(btn_rect.bottom())),
-            btn_rect.max,
-        )
-    } else {
-        Rect::from_min_max(
-            btn_rect.min,
-            pos2(
-                btn_rect.right(),
-                (btn_rect.bottom() - BOX_INSET).max(btn_rect.top()),
-            ),
-        )
-    };
-    let radius = concentric_radius(CONTROL_RADIUS, 6).max(3);
-    if enabled {
-        let fill = motion::background(
-            &child,
-            &response,
-            Color32::TRANSPARENT,
-            hover_fill,
-            pressed_fill,
-        );
-        child.painter().set(background, fill.shape(paint_rect, radius));
-    }
-    let icon_color = if enabled {
-        motion::icon_colour(
-            child.ctx(),
-            response.id.with("icon"),
-            response.hovered() || (response.is_pointer_button_down_on() && child.input(|i| i.pointer.primary_down())),
-        )
-    } else {
-        MUTED
-    };
-    icons::paint_scaled(
-        child.painter(),
-        if up {
-            icons::Icon::ChevronUp
+    fn show_arrow(
+        &self,
+        ui: &mut Ui,
+        up: bool,
+        bounds: (Id, Rect, Rect),
+        now: f64,
+        hold: &mut HoldState,
+    ) -> bool {
+        let (area_id, rect, clip_rect) = bounds;
+        let (enabled, label) = if up {
+            (self.up_enabled, self.up_label)
         } else {
-            icons::Icon::ChevronDown
-        },
-        paint_rect.center(),
-        ARROW_ICON_SCALE,
-        icons::IconWeight::Regular,
-        icon_color,
-    );
+            (self.down_enabled, self.down_label)
+        };
+        let hover_fill = self.hover_fill;
+        let pressed_fill = self.pressed_fill;
+        let hit_rect = rect.intersect(clip_rect);
+        if hit_rect.width() <= 0.0 || hit_rect.height() < 4.0 {
+            *hold = HoldState::default();
+            return false;
+        }
 
-    if enabled {
-        update_hold(child.ctx(), &response, btn_rect, now, hold)
-    } else {
-        *hold = HoldState::default();
-        false
+        let layer_id = LayerId::new(Order::Foreground, area_id);
+        if ui.layer_id().order == Order::Foreground {
+            ui.ctx().set_sublayer(ui.layer_id(), layer_id);
+        }
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(area_id)
+                .layer_id(layer_id)
+                .max_rect(hit_rect),
+        );
+        child.set_clip_rect(clip_rect);
+        child.spacing_mut().item_spacing = Vec2::ZERO;
+        let background = child.painter().add(Shape::Noop);
+        let sense = if enabled { Sense::CLICK } else { Sense::HOVER };
+        let (btn_rect, response) = child.allocate_exact_size(hit_rect.size(), sense);
+        let response = if enabled {
+            response.on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            response
+        };
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+
+        let paint_rect = if up {
+            Rect::from_min_max(
+                pos2(
+                    btn_rect.left(),
+                    (btn_rect.top() + BOX_INSET).min(btn_rect.bottom()),
+                ),
+                btn_rect.max,
+            )
+        } else {
+            Rect::from_min_max(
+                btn_rect.min,
+                pos2(
+                    btn_rect.right(),
+                    (btn_rect.bottom() - BOX_INSET).max(btn_rect.top()),
+                ),
+            )
+        };
+        let radius = concentric_radius(CONTROL_RADIUS, 6).max(3);
+        if enabled {
+            let fill = motion::background(
+                &child,
+                &response,
+                Color32::TRANSPARENT,
+                hover_fill,
+                pressed_fill,
+            );
+            child
+                .painter()
+                .set(background, fill.shape(paint_rect, radius));
+        }
+        let icon_color = if enabled {
+            motion::icon_colour(
+                child.ctx(),
+                response.id.with("icon"),
+                response.hovered()
+                    || (response.is_pointer_button_down_on()
+                        && child.input(|i| i.pointer.primary_down())),
+            )
+        } else {
+            MUTED
+        };
+        icons::paint_scaled(
+            child.painter(),
+            if up {
+                icons::Icon::ChevronUp
+            } else {
+                icons::Icon::ChevronDown
+            },
+            paint_rect.center(),
+            ARROW_ICON_SCALE,
+            icons::IconWeight::Regular,
+            icon_color,
+        );
+
+        if enabled {
+            update_hold(child.ctx(), &response, btn_rect, now, hold)
+        } else {
+            *hold = HoldState::default();
+            false
+        }
     }
 }
 
@@ -402,9 +395,8 @@ mod tests {
                         true,
                         "Increase Test",
                         "Decrease Test",
-                        focused,
-                        false,
                     )
+                    .with_focus(focused, false)
                     .show(ui);
                     match delta {
                         StepDelta::Up => *value += 1,
@@ -420,7 +412,12 @@ mod tests {
         let output = run(&mut value, false, 0.0, vec![]);
         assert!(find_control_rect(&output, "Increase Test").is_none());
 
-        let output = run(&mut value, false, 0.05, vec![Event::PointerMoved(anchor.center())]);
+        let output = run(
+            &mut value,
+            false,
+            0.05,
+            vec![Event::PointerMoved(anchor.center())],
+        );
         let up_rect = control_rect(&output, "Increase Test");
         let down_rect = control_rect(&output, "Decrease Test");
         assert!(anchor.contains_rect(up_rect));
@@ -467,7 +464,12 @@ mod tests {
         );
         assert_eq!(value, 13);
 
-        let output = run(&mut value, false, 0.05, vec![Event::PointerMoved(pos2(10.0, 10.0))]);
+        let output = run(
+            &mut value,
+            false,
+            0.05,
+            vec![Event::PointerMoved(pos2(10.0, 10.0))],
+        );
         assert!(find_control_rect(&output, "Increase Test").is_none());
 
         run(
@@ -527,8 +529,6 @@ mod tests {
                         true,
                         "Increase Clipped",
                         "Decrease Clipped",
-                        false,
-                        false,
                     )
                     .show(ui);
                     match delta {
@@ -542,11 +542,19 @@ mod tests {
             output
         };
 
-        let output = run(&mut value, 0.05, vec![Event::PointerMoved(pos2(122.0, 86.0))]);
+        let output = run(
+            &mut value,
+            0.05,
+            vec![Event::PointerMoved(pos2(122.0, 86.0))],
+        );
         assert!(find_control_rect(&output, "Increase Clipped").is_none());
         assert!(find_control_rect(&output, "Decrease Clipped").is_none());
 
-        let output = run(&mut value, 0.05, vec![Event::PointerMoved(pos2(122.0, 66.0))]);
+        let output = run(
+            &mut value,
+            0.05,
+            vec![Event::PointerMoved(pos2(122.0, 66.0))],
+        );
         let up_rect = control_rect(&output, "Increase Clipped");
         assert!(find_control_rect(&output, "Decrease Clipped").is_none());
 
@@ -591,7 +599,11 @@ mod tests {
         );
         assert_eq!(value, 11);
 
-        run(&mut value, 0.45, vec![Event::PointerMoved(pos2(10.0, 10.0))]);
+        run(
+            &mut value,
+            0.45,
+            vec![Event::PointerMoved(pos2(10.0, 10.0))],
+        );
         assert_eq!(value, 11);
 
         run(

@@ -346,8 +346,6 @@ fn priority_stepper(ui: &mut Ui, priority: &mut u32, overdue: bool, label_id: Id
             *priority < u32::MAX,
             "Increase Priority",
             "Decrease Priority",
-            false,
-            false,
         )
         .with_colors(hover, pressed)
         .show(ui);
@@ -735,8 +733,6 @@ fn number_field(
             *value > min,
             up_label,
             down_label,
-            false,
-            false,
         )
         .show(ui);
         match delta {
@@ -1464,14 +1460,13 @@ pub(super) fn animated_selection(
     buttons
 }
 
-fn focus_corner_radius(ctx: &Context, id: Id, radius: CornerRadius) {
-    ctx.data_mut(|data| {
-        data.insert_temp(Id::unique("focused_control_radius"), (id, radius));
-    });
-}
-
 pub(super) fn focus_radius(ctx: &Context, id: Id, radius: u8) {
-    focus_corner_radius(ctx, id, CornerRadius::same(radius));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            Id::unique("focused_control_radius"),
+            (id, CornerRadius::same(radius)),
+        );
+    });
 }
 
 pub(super) fn paint_focus(ctx: &Context) {

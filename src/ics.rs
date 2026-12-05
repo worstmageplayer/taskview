@@ -2,7 +2,7 @@ use crate::model::{
     Date, Draft, Ending, EventColor, EventDraft, Frequency, Id, Result, Rule, Store, Time,
     local_date_time,
 };
-use chrono::{Duration, Local, NaiveDate, NaiveDateTime, Utc};
+use chrono::{Duration, Local, NaiveDate, NaiveDateTime};
 use icalendar::{Calendar, CalendarComponent, CalendarDateTime, Component, DatePerhapsTime, EventLike};
 use std::collections::BTreeSet;
 use std::str::FromStr;
@@ -177,15 +177,9 @@ pub fn parse_ics(content: &str, file_name: String, default_color: EventColor) ->
                         let inclusive = raw_end
                             .checked_sub_signed(Duration::days(1))
                             .unwrap_or(raw_end);
-                        let normalized = if inclusive > start {
-                            Some(inclusive)
-                        } else {
-                            None
-                        };
-                        (normalized, None)
+                        ((inclusive > start).then_some(inclusive), None)
                     } else {
-                        let normalized = if raw_end > start { Some(raw_end) } else { None };
-                        (normalized, raw_end_time)
+                        ((raw_end > start).then_some(raw_end), raw_end_time)
                     }
                 } else {
                     (None, None)
@@ -297,39 +291,24 @@ pub fn parse_ics(content: &str, file_name: String, default_color: EventColor) ->
     })
 }
 
-fn existing_event_uids(store: &Store) -> BTreeSet<String> {
-    let mut set = BTreeSet::new();
-    for e in store.events.values() {
-        if let Some(uid) = &e.ics_uid {
-            set.insert(uid.clone());
-        }
-    }
-    for s in store.event_series.values() {
-        if let Some(uid) = &s.ics_uid {
-            set.insert(uid.clone());
-        }
-    }
-    set
-}
-
-fn existing_task_uids(store: &Store) -> BTreeSet<String> {
-    let mut set = BTreeSet::new();
-    for t in store.tasks.values() {
-        if let Some(uid) = &t.ics_uid {
-            set.insert(uid.clone());
-        }
-    }
-    for s in store.series.values() {
-        if let Some(uid) = &s.ics_uid {
-            set.insert(uid.clone());
-        }
-    }
-    set
-}
-
 pub fn count_duplicates(store: &Store, preview: &IcsPreview) -> usize {
-    let ev_uids = existing_event_uids(store);
-    let task_uids = existing_task_uids(store);
+    let ev_uids: BTreeSet<&str> = store
+        .events
+        .values()
+        .filter_map(|e| e.ics_uid.as_deref())
+        .chain(
+            store
+                .event_series
+                .values()
+                .filter_map(|s| s.ics_uid.as_deref()),
+        )
+        .collect();
+    let task_uids: BTreeSet<&str> = store
+        .tasks
+        .values()
+        .filter_map(|t| t.ics_uid.as_deref())
+        .chain(store.series.values().filter_map(|s| s.ics_uid.as_deref()))
+        .collect();
     let ev_dups = preview
         .events
         .iter()
@@ -337,7 +316,7 @@ pub fn count_duplicates(store: &Store, preview: &IcsPreview) -> usize {
             e.recurrence_id.is_none()
                 && e.draft
                     .ics_uid
-                    .as_ref()
+                    .as_deref()
                     .is_some_and(|u| ev_uids.contains(u))
         })
         .count();
@@ -347,40 +326,26 @@ pub fn count_duplicates(store: &Store, preview: &IcsPreview) -> usize {
         .filter(|t| {
             t.draft
                 .ics_uid
-                .as_ref()
+                .as_deref()
                 .is_some_and(|u| task_uids.contains(u))
         })
         .count();
     ev_dups + task_dups
 }
 
-fn find_event_by_uid(store: &Store, uid: &str) -> Option<(Id, bool)> {
-    if let Some((&id, _)) = store
-        .event_series
-        .iter()
-        .find(|(_, s)| s.ics_uid.as_deref() == Some(uid))
-    {
+fn find_by_uid<'a, S, T>(
+    series: &'a std::collections::BTreeMap<Id, S>,
+    series_uid: impl Fn(&S) -> Option<&str>,
+    items: &'a std::collections::BTreeMap<Id, T>,
+    is_standalone_with_uid: impl Fn(&T, &str) -> bool,
+    uid: &str,
+) -> Option<(Id, bool)> {
+    if let Some((&id, _)) = series.iter().find(|(_, s)| series_uid(s) == Some(uid)) {
         return Some((id, true));
     }
-    store
-        .events
+    items
         .iter()
-        .find(|(_, e)| e.occurrence.is_none() && e.ics_uid.as_deref() == Some(uid))
-        .map(|(&id, _)| (id, false))
-}
-
-fn find_task_by_uid(store: &Store, uid: &str) -> Option<(Id, bool)> {
-    if let Some((&id, _)) = store
-        .series
-        .iter()
-        .find(|(_, s)| s.ics_uid.as_deref() == Some(uid))
-    {
-        return Some((id, true));
-    }
-    store
-        .tasks
-        .iter()
-        .find(|(_, t)| t.occurrence.is_none() && t.ics_uid.as_deref() == Some(uid))
+        .find(|(_, item)| is_standalone_with_uid(item, uid))
         .map(|(&id, _)| (id, false))
 }
 
@@ -402,7 +367,13 @@ pub fn apply_import(
         let mut draft = parsed.draft.clone();
         draft.color = event_color;
         if let Some(uid) = draft.ics_uid.as_deref()
-            && let Some((existing_id, is_series)) = find_event_by_uid(store, uid)
+            && let Some((existing_id, is_series)) = find_by_uid(
+                &store.event_series,
+                |s| s.ics_uid.as_deref(),
+                &store.events,
+                |e, u| e.occurrence.is_none() && e.ics_uid.as_deref() == Some(u),
+                uid,
+            )
         {
             match mode {
                 DuplicateMode::Skip => {
@@ -465,7 +436,13 @@ pub fn apply_import(
     for parsed in &preview.tasks {
         let draft = &parsed.draft;
         if let Some(uid) = draft.ics_uid.as_deref()
-            && let Some((existing_id, is_series)) = find_task_by_uid(store, uid)
+            && let Some((existing_id, is_series)) = find_by_uid(
+                &store.series,
+                |s| s.ics_uid.as_deref(),
+                &store.tasks,
+                |t, u| t.occurrence.is_none() && t.ics_uid.as_deref() == Some(u),
+                uid,
+            )
         {
             match mode {
                 DuplicateMode::Skip => {
@@ -510,7 +487,6 @@ pub fn apply_import(
     }
 
     store.ensure(through)?;
-    let _ = Utc::now();
     Ok(summary)
 }
 

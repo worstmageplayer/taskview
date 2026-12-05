@@ -248,11 +248,7 @@ impl Form {
             }
         });
         if self.ending == EndChoice::Date {
-            if until_input.storage_text() != self.until {
-                *until_input = components::DateInput::from_text(&self.until, today);
-            }
-            until_input.show(ui, "recurrence_end", today);
-            self.until = until_input.storage_text();
+            sync_date_input(until_input, &mut self.until, ui, "recurrence_end", today, false);
         }
         match self.repeat_preview() {
             Ok((rule, start)) => {
@@ -657,7 +653,92 @@ pub(crate) struct Editor {
     pub(super) details_expanded: bool,
 }
 
+fn remaining_series_rule(rule: &Rule, start: Date, index: u32) -> Rule {
+    let mut remaining = rule.clone();
+    remaining.ending = remaining.remaining_ending(start, index);
+    remaining
+}
+
+fn sync_date_input(
+    input: &mut components::DateInput,
+    text: &mut String,
+    ui: &mut Ui,
+    id: &str,
+    today: Date,
+    warn_overdue: bool,
+) {
+    if input.storage_text() != *text {
+        *input = components::DateInput::from_text(text, today);
+    }
+    input.show_with_overdue(ui, id, today, warn_overdue);
+    *text = input.storage_text();
+}
+
+fn sync_time_input(input: &mut components::TimeInput, text: &mut String, ui: &mut Ui, id: &str) {
+    if input.storage_text() != *text {
+        *input = components::TimeInput::from_text(text);
+    }
+    input.show(ui, id);
+    *text = input.storage_text();
+}
+
+fn show_suggestion_chips(ui: &mut Ui, field: &mut String, suggestions: &[&str]) {
+    if suggestions.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for &suggestion in suggestions {
+            let selected = field.trim().eq_ignore_ascii_case(suggestion);
+            if components::selectable(ui, selected, suggestion).clicked() {
+                *field = if selected {
+                    String::new()
+                } else {
+                    suggestion.to_owned()
+                };
+            }
+        }
+    });
+}
+
 impl Editor {
+    fn from_form(
+        id: Option<Id>,
+        form: Form,
+        today: Date,
+        series_rule: Option<Rule>,
+        finance_expanded: bool,
+    ) -> Self {
+        let due_input = components::DateInput::from_text(&form.due, today);
+        let event_end_input = components::DateInput::from_text(&form.event_end, today);
+        let until_input = components::DateInput::from_text(&form.until, today);
+        let start_time_input = components::TimeInput::from_text(&form.start_time);
+        let end_time_input = components::TimeInput::from_text(&form.end_time);
+        let details_expanded =
+            !form.timezone.is_empty() || !form.location.is_empty() || !form.url.is_empty();
+        Self {
+            id,
+            original_kind: form.kind,
+            original: form.clone(),
+            form,
+            series_rule,
+            future: false,
+            focus: true,
+            delete: false,
+            delete_future: false,
+            error: None,
+            due_input,
+            event_end_input,
+            until_input,
+            start_time_input,
+            end_time_input,
+            repeat_panel_open: false,
+            schedule_draft: None,
+            finance_expanded,
+            details_expanded,
+        }
+    }
+
     pub(super) fn new(due: Option<Date>, today: Date) -> Self {
         Self::new_with_finance(due, today, false)
     }
@@ -667,32 +748,7 @@ impl Editor {
         if due.is_none() {
             form.choose_date(DateChoice::Today, today);
         }
-        let due_input = components::DateInput::from_text(&form.due, today);
-        let event_end_input = components::DateInput::from_text(&form.event_end, today);
-        let until_input = components::DateInput::from_text(&form.until, today);
-        let start_time_input = components::TimeInput::from_text(&form.start_time);
-        let end_time_input = components::TimeInput::from_text(&form.end_time);
-        Self {
-            id: None,
-            original_kind: EditorKind::Task,
-            original: form.clone(),
-            form,
-            series_rule: None,
-            future: false,
-            focus: true,
-            delete: false,
-            delete_future: false,
-            error: None,
-            due_input,
-            event_end_input,
-            until_input,
-            start_time_input,
-            end_time_input,
-            repeat_panel_open: false,
-            schedule_draft: None,
-            finance_expanded: expand_finance,
-            details_expanded: false,
-        }
+        Self::from_form(None, form, today, None, expand_finance)
     }
 
     pub(super) fn new_transaction(date: Date, today: Date) -> Self {
@@ -701,32 +757,7 @@ impl Editor {
         if date == today {
             form.choose_date(DateChoice::Today, today);
         }
-        let due_input = components::DateInput::from_text(&form.due, today);
-        let event_end_input = components::DateInput::from_text(&form.event_end, today);
-        let until_input = components::DateInput::from_text(&form.until, today);
-        let start_time_input = components::TimeInput::from_text(&form.start_time);
-        let end_time_input = components::TimeInput::from_text(&form.end_time);
-        Self {
-            id: None,
-            original_kind: EditorKind::Transaction,
-            original: form.clone(),
-            form,
-            series_rule: None,
-            future: false,
-            focus: true,
-            delete: false,
-            delete_future: false,
-            error: None,
-            due_input,
-            event_end_input,
-            until_input,
-            start_time_input,
-            end_time_input,
-            repeat_panel_open: false,
-            schedule_draft: None,
-            finance_expanded: true,
-            details_expanded: false,
-        }
+        Self::from_form(None, form, today, None, true)
     }
 
     pub(super) fn new_event_at(
@@ -742,151 +773,100 @@ impl Editor {
         }
         form.start_time = format_time(start_time);
         form.end_time = end_time.map(format_time).unwrap_or_default();
-        let due_input = components::DateInput::from_text(&form.due, today);
-        let event_end_input = components::DateInput::from_text(&form.event_end, today);
-        let until_input = components::DateInput::from_text(&form.until, today);
-        let start_time_input = components::TimeInput::from_text(&form.start_time);
-        let end_time_input = components::TimeInput::from_text(&form.end_time);
-        Self {
-            id: None,
-            original_kind: EditorKind::Event,
-            original: form.clone(),
-            form,
-            series_rule: None,
-            future: false,
-            focus: true,
-            delete: false,
-            delete_future: false,
-            error: None,
-            due_input,
-            event_end_input,
-            until_input,
-            start_time_input,
-            end_time_input,
-            repeat_panel_open: false,
-            schedule_draft: None,
-            finance_expanded: false,
-            details_expanded: false,
-        }
+        Self::from_form(None, form, today, None, false)
     }
 
     pub(super) fn edit(id: Id, store: &Store, today: Date) -> Self {
         let task = &store.tasks[&id];
-        let mut e = Self::new(task.due, today);
-        e.form = Form::new(task.due, today);
-        e.id = Some(id);
-        e.original_kind = EditorKind::Task;
-        e.form.title = task.title.clone();
-        e.form.notes = task.notes.clone();
-        e.form.start_time = task.due_time.map(format_time).unwrap_or_default();
-        e.start_time_input = components::TimeInput::from_text(&e.form.start_time);
-        e.form.timezone = task.timezone.clone().unwrap_or_default();
-        e.form.location = task.location.clone().unwrap_or_default();
-        e.form.url = task.url.clone().unwrap_or_default();
-        e.details_expanded = !e.form.timezone.is_empty()
-            || !e.form.location.is_empty()
-            || !e.form.url.is_empty();
-        e.form.ics_uid = task.ics_uid.clone();
-        e.form.priority = task.priority;
+        let mut form = Form::new(task.due, today);
+        form.title = task.title.clone();
+        form.notes = task.notes.clone();
+        form.start_time = task.due_time.map(format_time).unwrap_or_default();
+        form.timezone = task.timezone.clone().unwrap_or_default();
+        form.location = task.location.clone().unwrap_or_default();
+        form.url = task.url.clone().unwrap_or_default();
+        form.ics_uid = task.ics_uid.clone();
+        form.priority = task.priority;
         if let Some(finance) = &task.finance {
-            e.form.finance_kind = finance.kind;
-            e.form.finance_amount = format_amount_input(finance.cents);
-            e.form.finance_category = finance.category.clone().unwrap_or_default();
+            form.finance_kind = finance.kind;
+            form.finance_amount = format_amount_input(finance.cents);
+            form.finance_category = finance.category.clone().unwrap_or_default();
         }
-        if let Some(o) = &task.occurrence {
+        let series_rule = task.occurrence.as_ref().map(|o| {
             let series = &store.series[&o.series];
-            let mut rule = series.rule.clone();
-            rule.ending = rule.remaining_ending(series.start, o.index);
-            e.series_rule = Some(rule);
-        }
-        e.original = e.form.clone();
-        e
+            remaining_series_rule(&series.rule, series.start, o.index)
+        });
+        Self::from_form(Some(id), form, today, series_rule, false)
     }
 
     pub(super) fn edit_transaction(id: Id, store: &Store, today: Date) -> Self {
         let tx = &store.transactions[&id];
-        let mut e = Self::new_transaction(tx.date, today);
-        e.form = Form::new(Some(tx.date), today);
-        e.form.kind = EditorKind::Transaction;
-        e.id = Some(id);
-        e.original_kind = EditorKind::Transaction;
-        e.form.title = tx.title.clone();
-        e.form.notes = tx.notes.clone();
-        e.form.finance_kind = tx.finance.kind;
-        e.form.finance_amount = format_amount_input(tx.finance.cents);
-        e.form.finance_category = tx.finance.category.clone().unwrap_or_default();
-        if let Some(o) = &tx.occurrence {
+        let mut form = Form::new(Some(tx.date), today);
+        form.kind = EditorKind::Transaction;
+        form.title = tx.title.clone();
+        form.notes = tx.notes.clone();
+        form.finance_kind = tx.finance.kind;
+        form.finance_amount = format_amount_input(tx.finance.cents);
+        form.finance_category = tx.finance.category.clone().unwrap_or_default();
+        let series_rule = tx.occurrence.as_ref().map(|o| {
             let series = &store.transaction_series[&o.series];
-            let mut rule = series.rule.clone();
-            rule.ending = rule.remaining_ending(series.start, o.index);
-            e.series_rule = Some(rule);
-        }
-        e.due_input = components::DateInput::from_text(&e.form.due, today);
-        e.original = e.form.clone();
-        e
+            remaining_series_rule(&series.rule, series.start, o.index)
+        });
+        Self::from_form(Some(id), form, today, series_rule, true)
     }
 
     pub(super) fn edit_event(id: Id, store: &Store, today: Date) -> Self {
         let ev = &store.events[&id];
-        let mut e = Self::new(Some(ev.start), today);
-        e.form = Form::new(Some(ev.start), today);
-        e.form.kind = EditorKind::Event;
-        e.id = Some(id);
-        e.original_kind = EditorKind::Event;
-        e.form.title = ev.title.clone();
-        e.form.notes = ev.notes.clone();
-        e.form.start_time = ev.start_time.map(format_time).unwrap_or_default();
-        e.form.end_time = ev.end_time.map(format_time).unwrap_or_default();
-        e.start_time_input = components::TimeInput::from_text(&e.form.start_time);
-        e.end_time_input = components::TimeInput::from_text(&e.form.end_time);
-        e.form.timezone = ev.timezone.clone().unwrap_or_default();
-        e.form.location = ev.location.clone().unwrap_or_default();
-        e.form.url = ev.url.clone().unwrap_or_default();
-        e.details_expanded = !e.form.timezone.is_empty()
-            || !e.form.location.is_empty()
-            || !e.form.url.is_empty();
-        e.form.ics_uid = ev.ics_uid.clone();
-        e.form.multi_day = ev.end.is_some();
-        e.form.event_end = ev.end.unwrap_or(ev.start).to_string();
-        e.form.event_color = ev.color;
-        if let Some(o) = &ev.occurrence {
+        let mut form = Form::new(Some(ev.start), today);
+        form.kind = EditorKind::Event;
+        form.title = ev.title.clone();
+        form.notes = ev.notes.clone();
+        form.start_time = ev.start_time.map(format_time).unwrap_or_default();
+        form.end_time = ev.end_time.map(format_time).unwrap_or_default();
+        form.timezone = ev.timezone.clone().unwrap_or_default();
+        form.location = ev.location.clone().unwrap_or_default();
+        form.url = ev.url.clone().unwrap_or_default();
+        form.ics_uid = ev.ics_uid.clone();
+        form.multi_day = ev.end.is_some();
+        form.event_end = ev.end.unwrap_or(ev.start).to_string();
+        form.event_color = ev.color;
+        let series_rule = ev.occurrence.as_ref().map(|o| {
             let series = &store.event_series[&o.series];
-            let mut rule = series.rule.clone();
-            rule.ending = rule.remaining_ending(series.start, o.index);
-            e.series_rule = Some(rule);
-        }
-        e.due_input = components::DateInput::from_text(&e.form.due, today);
-        e.event_end_input = components::DateInput::from_text(&e.form.event_end, today);
-        e.original = e.form.clone();
-        e
+            remaining_series_rule(&series.rule, series.start, o.index)
+        });
+        Self::from_form(Some(id), form, today, series_rule, false)
     }
 
     pub(super) fn edit_reminder(id: Id, store: &Store, today: Date) -> Self {
         let rem = &store.reminders[&id];
-        let mut e = Self::new(Some(rem.date), today);
-        e.form = Form::new(Some(rem.date), today);
-        e.form.kind = EditorKind::Reminder;
-        e.id = Some(id);
-        e.original_kind = EditorKind::Reminder;
-        e.form.title = rem.title.clone();
-        e.form.notes = rem.notes.clone();
-        e.form.start_time = rem.time.map(format_time).unwrap_or_default();
-        e.start_time_input = components::TimeInput::from_text(&e.form.start_time);
-        e.form.timezone = rem.timezone.clone().unwrap_or_default();
-        e.form.location = rem.location.clone().unwrap_or_default();
-        e.form.url = rem.url.clone().unwrap_or_default();
-        e.details_expanded = !e.form.timezone.is_empty()
-            || !e.form.location.is_empty()
-            || !e.form.url.is_empty();
-        if let Some(o) = &rem.occurrence {
+        let mut form = Form::new(Some(rem.date), today);
+        form.kind = EditorKind::Reminder;
+        form.title = rem.title.clone();
+        form.notes = rem.notes.clone();
+        form.start_time = rem.time.map(format_time).unwrap_or_default();
+        form.timezone = rem.timezone.clone().unwrap_or_default();
+        form.location = rem.location.clone().unwrap_or_default();
+        form.url = rem.url.clone().unwrap_or_default();
+        let series_rule = rem.occurrence.as_ref().map(|o| {
             let series = &store.reminder_series[&o.series];
-            let mut rule = series.rule.clone();
-            rule.ending = rule.remaining_ending(series.start, o.index);
-            e.series_rule = Some(rule);
+            remaining_series_rule(&series.rule, series.start, o.index)
+        });
+        Self::from_form(Some(id), form, today, series_rule, false)
+    }
+
+    fn switch_kind(&mut self, kind: EditorKind, today: Date) {
+        if self.form.kind == kind {
+            return;
         }
-        e.due_input = components::DateInput::from_text(&e.form.due, today);
-        e.original = e.form.clone();
-        e
+        self.form.kind = kind;
+        if kind != EditorKind::Task && self.form.date_choice == DateChoice::None {
+            self.form.choose_date(DateChoice::Today, today);
+            self.due_input = components::DateInput::from_text(&self.form.due, today);
+        }
+        if kind == EditorKind::Event && self.form.event_end.is_empty() {
+            self.form.event_end = self.form.due.clone();
+            self.event_end_input = components::DateInput::from_text(&self.form.event_end, today);
+        }
     }
 
     pub(super) fn changed(&self) -> bool {
@@ -994,12 +974,14 @@ impl Editor {
         }
         match choice {
             DateChoice::Date => {
-                if self.due_input.storage_text() != self.form.due {
-                    self.due_input = components::DateInput::from_text(&self.form.due, today);
-                }
-                self.due_input
-                    .show_with_overdue(ui, "due_date", today, !dated_only);
-                self.form.due = self.due_input.storage_text();
+                sync_date_input(
+                    &mut self.due_input,
+                    &mut self.form.due,
+                    ui,
+                    "due_date",
+                    today,
+                    !dated_only,
+                );
                 self.form.sync_weekdays();
             }
             DateChoice::Offset
@@ -1044,13 +1026,14 @@ impl Editor {
             });
             if self.form.multi_day {
                 components::field_label(ui, "End Date");
-                if self.event_end_input.storage_text() != self.form.event_end {
-                    self.event_end_input =
-                        components::DateInput::from_text(&self.form.event_end, today);
-                }
-                self.event_end_input
-                    .show_with_overdue(ui, "event_end_date", today, false);
-                self.form.event_end = self.event_end_input.storage_text();
+                sync_date_input(
+                    &mut self.event_end_input,
+                    &mut self.form.event_end,
+                    ui,
+                    "event_end_date",
+                    today,
+                    false,
+                );
                 if let (Ok(start), Ok(end)) =
                     (parse_date(&self.form.due), parse_date(&self.form.event_end))
                     && end >= start
@@ -1258,62 +1241,48 @@ impl Editor {
             },
         );
         let filtered = filtered_category_suggestions(categories, &self.form.finance_category);
-        if !filtered.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for suggestion in filtered {
-                    let selected = self
-                        .form
-                        .finance_category
-                        .trim()
-                        .eq_ignore_ascii_case(suggestion);
-                    if components::selectable(ui, selected, suggestion).clicked() {
-                        self.form.finance_category = if selected {
-                            String::new()
-                        } else {
-                            suggestion.to_owned()
-                        };
-                    }
-                }
-            });
-        }
+        show_suggestion_chips(ui, &mut self.form.finance_category, &filtered);
     }
 
     fn time_controls(&mut self, ui: &mut Ui) {
         if self.form.kind == EditorKind::Event {
-            if self.start_time_input.storage_text() != self.form.start_time {
-                self.start_time_input = components::TimeInput::from_text(&self.form.start_time);
-            }
-            if self.end_time_input.storage_text() != self.form.end_time {
-                self.end_time_input = components::TimeInput::from_text(&self.form.end_time);
-            }
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     components::field_label(ui, "Start Time");
-                    self.start_time_input.show(ui, "start_time");
+                    sync_time_input(
+                        &mut self.start_time_input,
+                        &mut self.form.start_time,
+                        ui,
+                        "start_time",
+                    );
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
                     components::field_label(ui, "End Time");
-                    self.end_time_input.show(ui, "end_time");
+                    sync_time_input(
+                        &mut self.end_time_input,
+                        &mut self.form.end_time,
+                        ui,
+                        "end_time",
+                    );
                 });
             });
-            self.form.start_time = self.start_time_input.storage_text();
-            self.form.end_time = self.end_time_input.storage_text();
         } else if self.form.kind == EditorKind::Task && self.form.date_choice != DateChoice::None {
-            if self.start_time_input.storage_text() != self.form.start_time {
-                self.start_time_input = components::TimeInput::from_text(&self.form.start_time);
-            }
             components::field_label(ui, "Due Time");
-            self.start_time_input.show(ui, "due_time");
-            self.form.start_time = self.start_time_input.storage_text();
+            sync_time_input(
+                &mut self.start_time_input,
+                &mut self.form.start_time,
+                ui,
+                "due_time",
+            );
         } else if self.form.kind == EditorKind::Reminder {
-            if self.start_time_input.storage_text() != self.form.start_time {
-                self.start_time_input = components::TimeInput::from_text(&self.form.start_time);
-            }
             components::field_label(ui, "Time");
-            self.start_time_input.show(ui, "reminder_time");
-            self.form.start_time = self.start_time_input.storage_text();
+            sync_time_input(
+                &mut self.start_time_input,
+                &mut self.form.start_time,
+                ui,
+                "reminder_time",
+            );
         }
     }
 
@@ -1330,25 +1299,7 @@ impl Editor {
             },
         );
         let tz_suggestions = filtered_timezone_suggestions(&self.form.timezone);
-        if !tz_suggestions.is_empty() {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                for suggestion in tz_suggestions {
-                    let selected = self
-                        .form
-                        .timezone
-                        .trim()
-                        .eq_ignore_ascii_case(suggestion);
-                    if components::selectable(ui, selected, suggestion).clicked() {
-                        self.form.timezone = if selected {
-                            String::new()
-                        } else {
-                            suggestion.to_owned()
-                        };
-                    }
-                }
-            });
-        }
+        show_suggestion_chips(ui, &mut self.form.timezone, &tz_suggestions);
         components::text_field(
             ui,
             "Location",
@@ -1528,63 +1479,17 @@ impl Editor {
                     let show_reminder_option = self.id.is_none() && show_event_option;
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        if show_reminder_option
-                            && components::selectable(
-                                ui,
-                                self.form.kind == EditorKind::Reminder,
-                                "Reminder",
-                            )
-                            .clicked()
-                            && self.form.kind != EditorKind::Reminder
-                        {
-                            self.form.kind = EditorKind::Reminder;
-                            if self.form.date_choice == DateChoice::None {
-                                self.form.choose_date(DateChoice::Today, today);
-                                self.due_input =
-                                    components::DateInput::from_text(&self.form.due, today);
-                            }
-                        }
-                        if show_event_option
-                            && components::selectable(
-                                ui,
-                                self.form.kind == EditorKind::Event,
-                                "Event",
-                            )
-                            .clicked()
-                            && self.form.kind != EditorKind::Event
-                        {
-                            self.form.kind = EditorKind::Event;
-                            if self.form.date_choice == DateChoice::None {
-                                self.form.choose_date(DateChoice::Today, today);
-                                self.due_input =
-                                    components::DateInput::from_text(&self.form.due, today);
-                            }
-                            if self.form.event_end.is_empty() {
-                                self.form.event_end = self.form.due.clone();
-                                self.event_end_input =
-                                    components::DateInput::from_text(&self.form.event_end, today);
-                            }
-                        }
-                        if components::selectable(ui, self.form.kind == EditorKind::Task, "Task")
-                            .clicked()
-                            && self.form.kind != EditorKind::Task
-                        {
-                            self.form.kind = EditorKind::Task;
-                        }
-                        if show_tx_option
-                            && components::selectable(
-                                ui,
-                                self.form.kind == EditorKind::Transaction,
-                                "Transaction",
-                            )
-                            .clicked()
-                            && self.form.kind != EditorKind::Transaction
-                        {
-                            self.form.kind = EditorKind::Transaction;
-                            if self.form.date_choice == DateChoice::None {
-                                self.form.choose_date(DateChoice::Today, today);
-                                self.due_input =
-                                    components::DateInput::from_text(&self.form.due, today);
+                        for (visible, kind, label) in [
+                            (show_reminder_option, EditorKind::Reminder, "Reminder"),
+                            (show_event_option, EditorKind::Event, "Event"),
+                            (true, EditorKind::Task, "Task"),
+                            (show_tx_option, EditorKind::Transaction, "Transaction"),
+                        ] {
+                            if visible
+                                && components::selectable(ui, self.form.kind == kind, label)
+                                    .clicked()
+                            {
+                                self.switch_kind(kind, today);
                             }
                         }
                     });
@@ -1786,24 +1691,32 @@ fn is_amount_error(error: &str) -> bool {
     )
 }
 
+fn filter_suggestions<'a>(
+    candidates: impl IntoIterator<Item = &'a str>,
+    query: &str,
+    limit: usize,
+) -> Vec<&'a str> {
+    let mut prefix = Vec::new();
+    let mut contains = Vec::new();
+    for item in candidates {
+        let lower = item.to_lowercase();
+        if lower.starts_with(query) {
+            prefix.push(item);
+        } else if lower.contains(query) {
+            contains.push(item);
+        }
+    }
+    prefix.extend(contains);
+    prefix.truncate(limit);
+    prefix
+}
+
 fn filtered_category_suggestions<'a>(categories: &'a [String], input: &str) -> Vec<&'a str> {
     let query = input.trim().to_lowercase();
     if query.is_empty() {
         return categories.iter().take(8).map(String::as_str).collect();
     }
-    let mut prefix = Vec::new();
-    let mut contains = Vec::new();
-    for cat in categories {
-        let lower = cat.to_lowercase();
-        if lower.starts_with(&query) {
-            prefix.push(cat.as_str());
-        } else if lower.contains(&query) {
-            contains.push(cat.as_str());
-        }
-    }
-    prefix.extend(contains);
-    prefix.truncate(8);
-    prefix
+    filter_suggestions(categories.iter().map(String::as_str), &query, 8)
 }
 
 fn filtered_timezone_suggestions(input: &str) -> Vec<&'static str> {
@@ -1811,20 +1724,7 @@ fn filtered_timezone_suggestions(input: &str) -> Vec<&'static str> {
     if query.is_empty() {
         return Vec::new();
     }
-    let mut prefix = Vec::new();
-    let mut contains = Vec::new();
-    for tz in chrono_tz::TZ_VARIANTS {
-        let name = tz.name();
-        let lower = name.to_ascii_lowercase();
-        if lower.starts_with(&query) {
-            prefix.push(name);
-        } else if lower.contains(&query) {
-            contains.push(name);
-        }
-    }
-    prefix.extend(contains);
-    prefix.truncate(6);
-    prefix
+    filter_suggestions(chrono_tz::TZ_VARIANTS.iter().map(|tz| tz.name()), &query, 6)
 }
 
 fn clean_pasted_amount(raw: &str, kind: &mut FlowKind) -> String {

@@ -8,6 +8,7 @@ pub type Id = u64;
 pub type Result<T> = std::result::Result<T, String>;
 
 pub fn parse_time(raw: &str) -> Result<Time> {
+    const INVALID_TIME: &str = "Enter a valid time (for example 09:30, 17:00, or 2:30pm).";
     let trimmed = raw.trim();
     if let Ok(t) = NaiveTime::parse_from_str(trimmed, "%H:%M") {
         return Ok(t);
@@ -21,7 +22,7 @@ pub fn parse_time(raw: &str) -> Result<Time> {
     } else if let Some(rest) = lower.strip_suffix("pm") {
         (rest.trim(), true)
     } else {
-        return Err("Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into());
+        return Err(INVALID_TIME.into());
     };
     let (hour_str, minute_str) = match time_part.split_once(':') {
         Some((h, m)) => (h.trim(), m.trim()),
@@ -32,16 +33,12 @@ pub fn parse_time(raw: &str) -> Result<Time> {
         || !hour_str.bytes().all(|b| b.is_ascii_digit())
         || !minute_str.bytes().all(|b| b.is_ascii_digit())
     {
-        return Err("Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into());
+        return Err(INVALID_TIME.into());
     }
-    let hour12: u32 = hour_str
-        .parse()
-        .map_err(|_| "Enter a valid time (for example 09:30, 17:00, or 2:30pm).".to_owned())?;
-    let minute: u32 = minute_str
-        .parse()
-        .map_err(|_| "Enter a valid time (for example 09:30, 17:00, or 2:30pm).".to_owned())?;
+    let hour12: u32 = hour_str.parse().map_err(|_| INVALID_TIME.to_owned())?;
+    let minute: u32 = minute_str.parse().map_err(|_| INVALID_TIME.to_owned())?;
     if !(1..=12).contains(&hour12) || minute >= 60 {
-        return Err("Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into());
+        return Err(INVALID_TIME.into());
     }
     let hour24 = match (hour12, is_pm) {
         (12, false) => 0,
@@ -49,8 +46,7 @@ pub fn parse_time(raw: &str) -> Result<Time> {
         (h, false) => h,
         (h, true) => h + 12,
     };
-    NaiveTime::from_hms_opt(hour24, minute, 0)
-        .ok_or_else(|| "Enter a valid time (for example 09:30, 17:00, or 2:30pm).".into())
+    NaiveTime::from_hms_opt(hour24, minute, 0).ok_or_else(|| INVALID_TIME.into())
 }
 
 pub fn format_time(time: Time) -> String {
@@ -97,13 +93,7 @@ pub fn format_event_time_label(
 }
 
 pub fn format_task_time_label(due_time: Option<Time>, tzid: Option<&str>) -> Option<String> {
-    let st = due_time?;
-    let base = format_time(st);
-    if let Some(tz) = tzid.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(format!("{base} ({tz})"))
-    } else {
-        Some(base)
-    }
+    format_event_time_label(due_time, None, tzid)
 }
 
 pub fn month(date: Date) -> Date {
@@ -158,12 +148,6 @@ pub(crate) fn compact_date_parts(date: Date, today: Date) -> (String, String) {
         "%a, %-d %b %Y"
     };
     (date.format(format).to_string(), relative_label(date, today))
-}
-
-#[allow(dead_code)]
-pub(crate) fn compact_date_label(date: Date, today: Date) -> String {
-    let (date_part, relative_part) = compact_date_parts(date, today);
-    format!("{date_part} · {relative_part}")
 }
 
 pub(crate) fn date_label(date: Date, today: Date, long_month: bool) -> String {
@@ -468,23 +452,25 @@ pub fn format_amount_input(cents: u64) -> String {
 }
 
 fn parse_unsigned_dollars_to_cents(raw: &str) -> Result<u64> {
+    const INVALID_AMOUNT: &str = "Enter a valid dollar amount (for example 1800 or 12.50).";
+    const AMOUNT_TOO_LARGE: &str = "Amount is too large.";
     let mut parts = raw.split('.');
     let whole_str = parts.next().unwrap_or("");
     let frac_str = parts.next();
     if parts.next().is_some() {
-        return Err("Enter a valid dollar amount (for example 1800 or 12.50).".into());
+        return Err(INVALID_AMOUNT.into());
     }
     if (whole_str.is_empty() && frac_str.is_none_or(str::is_empty))
         || !whole_str.chars().all(|c| c.is_ascii_digit())
     {
-        return Err("Enter a valid dollar amount (for example 1800 or 12.50).".into());
+        return Err(INVALID_AMOUNT.into());
     }
     let dollars: u64 = if whole_str.is_empty() {
         0
     } else {
         whole_str
             .parse()
-            .map_err(|_| "Amount is too large.".to_owned())?
+            .map_err(|_| AMOUNT_TOO_LARGE.to_owned())?
     };
     let frac: u64 = match frac_str {
         None | Some("") => 0,
@@ -493,18 +479,16 @@ fn parse_unsigned_dollars_to_cents(raw: &str) -> Result<u64> {
         }
         Some(f) if f.len() == 1 => f
             .parse::<u64>()
-            .map_err(|_| "Enter a valid dollar amount (for example 1800 or 12.50).".to_owned())?
+            .map_err(|_| INVALID_AMOUNT.to_owned())?
             .saturating_mul(10),
-        Some(f) => f
-            .parse::<u64>()
-            .map_err(|_| "Enter a valid dollar amount (for example 1800 or 12.50).".to_owned())?,
+        Some(f) => f.parse::<u64>().map_err(|_| INVALID_AMOUNT.to_owned())?,
     };
     let cents = dollars
         .checked_mul(100)
         .and_then(|v| v.checked_add(frac))
-        .ok_or_else(|| "Amount is too large.".to_owned())?;
+        .ok_or_else(|| AMOUNT_TOO_LARGE.to_owned())?;
     if cents > MAX_FINANCE_CENTS {
-        return Err("Amount is too large.".into());
+        return Err(AMOUNT_TOO_LARGE.into());
     }
     Ok(cents)
 }
@@ -1094,178 +1078,195 @@ impl From<&Task> for Draft {
         }
     }
 }
+struct SeriesSchedule<'a> {
+    id: Id,
+    start: Date,
+    rule: &'a Rule,
+    next_index: &'a mut u32,
+    stopped_before: Option<u32>,
+    excluded: &'a BTreeSet<u32>,
+}
+
+fn next_series_slot(
+    schedule: SeriesSchedule<'_>,
+    through: Date,
+    next_id: &mut Id,
+) -> Result<Option<(Id, Date, Occurrence)>> {
+    while schedule
+        .stopped_before
+        .is_none_or(|stop| *schedule.next_index < stop)
+    {
+        let index = *schedule.next_index;
+        let Some(date) = schedule.rule.at(schedule.start, index) else {
+            return Ok(None);
+        };
+        if date > through {
+            break;
+        }
+        if !schedule.excluded.contains(&index) {
+            let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
+            let id = *next_id;
+            *next_id = next;
+            *schedule.next_index += 1;
+            return Ok(Some((
+                id,
+                date,
+                Occurrence {
+                    series: schedule.id,
+                    index,
+                    original: date,
+                    modified: false,
+                },
+            )));
+        }
+        *schedule.next_index += 1;
+    }
+    Ok(None)
+}
+
+fn series_needs_ensure(
+    start: Date,
+    rule: &Rule,
+    next_index: u32,
+    stopped_before: Option<u32>,
+    through: Date,
+) -> bool {
+    stopped_before.is_none_or(|n| next_index < n)
+        && rule.at(start, next_index).is_some_and(|d| d <= through)
+}
+
 impl Series {
     fn next_task(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Task>> {
-        while self
-            .stopped_before
-            .is_none_or(|stop| self.next_index < stop)
-        {
-            let index = self.next_index;
-            let Some(date) = self.rule.at(self.start, index) else {
-                return Ok(None);
-            };
-            if date > through {
-                break;
-            }
-            if !self.excluded.contains(&index) {
-                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
-                let id = *next_id;
-                *next_id = next;
-                self.next_index += 1;
-                return Ok(Some(Task {
-                    id,
-                    title: self.title.clone(),
-                    notes: self.notes.clone(),
-                    due: Some(date),
-                    due_time: self.due_time,
-                    timezone: self.timezone.clone(),
-                    location: self.location.clone(),
-                    url: self.url.clone(),
-                    ics_uid: self.ics_uid.clone(),
-                    priority: self.priority,
-                    done: false,
-                    occurrence: Some(Occurrence {
-                        series: self.id,
-                        index,
-                        original: date,
-                        modified: false,
-                    }),
-                    finance: self.finance.clone(),
-                }));
-            }
-            self.next_index += 1;
-        }
-        Ok(None)
+        let Some((id, date, occurrence)) = next_series_slot(
+            SeriesSchedule {
+                id: self.id,
+                start: self.start,
+                rule: &self.rule,
+                next_index: &mut self.next_index,
+                stopped_before: self.stopped_before,
+                excluded: &self.excluded,
+            },
+            through,
+            next_id,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Task {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            due: Some(date),
+            due_time: self.due_time,
+            timezone: self.timezone.clone(),
+            location: self.location.clone(),
+            url: self.url.clone(),
+            ics_uid: self.ics_uid.clone(),
+            priority: self.priority,
+            done: false,
+            occurrence: Some(occurrence),
+            finance: self.finance.clone(),
+        }))
     }
 }
 
 impl EventSeries {
     fn next_event(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Event>> {
-        while self
-            .stopped_before
-            .is_none_or(|stop| self.next_index < stop)
-        {
-            let index = self.next_index;
-            let Some(date) = self.rule.at(self.start, index) else {
-                return Ok(None);
-            };
-            if date > through {
-                break;
-            }
-            if !self.excluded.contains(&index) {
-                let end = if self.span_days_extra > 0 {
-                    date.checked_add_signed(Duration::days(i64::from(self.span_days_extra)))
-                        .filter(|d| (1..=9999).contains(&d.year()))
-                } else {
-                    None
-                };
-                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
-                let id = *next_id;
-                *next_id = next;
-                self.next_index += 1;
-                return Ok(Some(Event {
-                    id,
-                    title: self.title.clone(),
-                    notes: self.notes.clone(),
-                    start: date,
-                    end,
-                    start_time: self.start_time,
-                    end_time: self.end_time,
-                    timezone: self.timezone.clone(),
-                    location: self.location.clone(),
-                    url: self.url.clone(),
-                    ics_uid: self.ics_uid.clone(),
-                    color: self.color,
-                    occurrence: Some(Occurrence {
-                        series: self.id,
-                        index,
-                        original: date,
-                        modified: false,
-                    }),
-                }));
-            }
-            self.next_index += 1;
-        }
-        Ok(None)
+        let Some((id, date, occurrence)) = next_series_slot(
+            SeriesSchedule {
+                id: self.id,
+                start: self.start,
+                rule: &self.rule,
+                next_index: &mut self.next_index,
+                stopped_before: self.stopped_before,
+                excluded: &self.excluded,
+            },
+            through,
+            next_id,
+        )?
+        else {
+            return Ok(None);
+        };
+        let end = if self.span_days_extra > 0 {
+            date.checked_add_signed(Duration::days(i64::from(self.span_days_extra)))
+                .filter(|d| (1..=9999).contains(&d.year()))
+        } else {
+            None
+        };
+        Ok(Some(Event {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            start: date,
+            end,
+            start_time: self.start_time,
+            end_time: self.end_time,
+            timezone: self.timezone.clone(),
+            location: self.location.clone(),
+            url: self.url.clone(),
+            ics_uid: self.ics_uid.clone(),
+            color: self.color,
+            occurrence: Some(occurrence),
+        }))
     }
 }
 
 impl ReminderSeries {
     fn next_reminder(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Reminder>> {
-        while self
-            .stopped_before
-            .is_none_or(|stop| self.next_index < stop)
-        {
-            let index = self.next_index;
-            let Some(date) = self.rule.at(self.start, index) else {
-                return Ok(None);
-            };
-            if date > through {
-                break;
-            }
-            if !self.excluded.contains(&index) {
-                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
-                let id = *next_id;
-                *next_id = next;
-                self.next_index += 1;
-                return Ok(Some(Reminder {
-                    id,
-                    title: self.title.clone(),
-                    notes: self.notes.clone(),
-                    date,
-                    time: self.time,
-                    timezone: self.timezone.clone(),
-                    location: self.location.clone(),
-                    url: self.url.clone(),
-                    occurrence: Some(Occurrence {
-                        series: self.id,
-                        index,
-                        original: date,
-                        modified: false,
-                    }),
-                }));
-            }
-            self.next_index += 1;
-        }
-        Ok(None)
+        let Some((id, date, occurrence)) = next_series_slot(
+            SeriesSchedule {
+                id: self.id,
+                start: self.start,
+                rule: &self.rule,
+                next_index: &mut self.next_index,
+                stopped_before: self.stopped_before,
+                excluded: &self.excluded,
+            },
+            through,
+            next_id,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Reminder {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            date,
+            time: self.time,
+            timezone: self.timezone.clone(),
+            location: self.location.clone(),
+            url: self.url.clone(),
+            occurrence: Some(occurrence),
+        }))
     }
 }
 
 impl TransactionSeries {
     fn next_transaction(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Transaction>> {
-        while self
-            .stopped_before
-            .is_none_or(|stop| self.next_index < stop)
-        {
-            let index = self.next_index;
-            let Some(date) = self.rule.at(self.start, index) else {
-                return Ok(None);
-            };
-            if date > through {
-                break;
-            }
-            if !self.excluded.contains(&index) {
-                let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
-                let id = *next_id;
-                *next_id = next;
-                self.next_index += 1;
-                return Ok(Some(Transaction {
-                    id,
-                    title: self.title.clone(),
-                    notes: self.notes.clone(),
-                    date,
-                    finance: self.finance.clone(),
-                    occurrence: Some(Occurrence {
-                        series: self.id,
-                        index,
-                        original: date,
-                        modified: false,
-                    }),
-                }));
-            }
-            self.next_index += 1;
-        }
-        Ok(None)
+        let Some((id, date, occurrence)) = next_series_slot(
+            SeriesSchedule {
+                id: self.id,
+                start: self.start,
+                rule: &self.rule,
+                next_index: &mut self.next_index,
+                stopped_before: self.stopped_before,
+                excluded: &self.excluded,
+            },
+            through,
+            next_id,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Transaction {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            date,
+            finance: self.finance.clone(),
+            occurrence: Some(occurrence),
+        }))
     }
 }
 
@@ -1285,11 +1286,16 @@ impl Store {
         if self.next_id == 0 {
             return Err("Invalid next task ID.".into());
         }
-        let mut slots = BTreeSet::new();
-        for (id, t) in &self.tasks {
-            if *id != t.id || *id >= self.next_id {
-                return Err("Invalid task ID.".into());
+        let mut seen_ids = BTreeSet::new();
+        let mut check_id = |key: Id, item_id: Id, err: &str| -> Result<()> {
+            if key != item_id || key >= self.next_id || !seen_ids.insert(key) {
+                return Err(err.into());
             }
+            Ok(())
+        };
+        let mut slots = BTreeSet::new();
+        for (&id, t) in &self.tasks {
+            check_id(id, t.id, "Invalid task ID.")?;
             validate_fields(&t.title, t.priority, t.due, None, t.finance.as_ref())?;
             if let Some(o) = &t.occurrence
                 && (!self.series.contains_key(&o.series) || !slots.insert((o.series, o.index)))
@@ -1297,10 +1303,8 @@ impl Store {
                 return Err("Invalid or duplicate recurring occurrence.".into());
             }
         }
-        for (id, s) in &self.series {
-            if *id != s.id || *id >= self.next_id || self.tasks.contains_key(id) {
-                return Err("Invalid series ID.".into());
-            }
+        for (&id, s) in &self.series {
+            check_id(id, s.id, "Invalid series ID.")?;
             validate_fields(
                 &s.title,
                 s.priority,
@@ -1310,14 +1314,8 @@ impl Store {
             )?;
         }
         let mut event_slots = BTreeSet::new();
-        for (id, e) in &self.events {
-            if *id != e.id
-                || *id >= self.next_id
-                || self.tasks.contains_key(id)
-                || self.series.contains_key(id)
-            {
-                return Err("Invalid event ID.".into());
-            }
+        for (&id, e) in &self.events {
+            check_id(id, e.id, "Invalid event ID.")?;
             validate_event_fields(&e.title, e.start, e.end, None)?;
             if let Some(o) = &e.occurrence
                 && (!self.event_series.contains_key(&o.series)
@@ -1326,15 +1324,8 @@ impl Store {
                 return Err("Invalid or duplicate recurring event occurrence.".into());
             }
         }
-        for (id, s) in &self.event_series {
-            if *id != s.id
-                || *id >= self.next_id
-                || self.tasks.contains_key(id)
-                || self.series.contains_key(id)
-                || self.events.contains_key(id)
-            {
-                return Err("Invalid event series ID.".into());
-            }
+        for (&id, s) in &self.event_series {
+            check_id(id, s.id, "Invalid event series ID.")?;
             let end = (s.span_days_extra > 0)
                 .then(|| s.start.checked_add_signed(Duration::days(i64::from(s.span_days_extra))))
                 .flatten();
@@ -1346,16 +1337,8 @@ impl Store {
             validate_event_fields(&s.title, s.start, end, Some(&s.rule))?;
         }
         let mut reminder_slots = BTreeSet::new();
-        for (id, r) in &self.reminders {
-            if *id != r.id
-                || *id >= self.next_id
-                || self.tasks.contains_key(id)
-                || self.series.contains_key(id)
-                || self.events.contains_key(id)
-                || self.event_series.contains_key(id)
-            {
-                return Err("Invalid reminder ID.".into());
-            }
+        for (&id, r) in &self.reminders {
+            check_id(id, r.id, "Invalid reminder ID.")?;
             validate_reminder_fields(&r.title, r.date, None)?;
             if let Some(o) = &r.occurrence
                 && (!self.reminder_series.contains_key(&o.series)
@@ -1364,32 +1347,13 @@ impl Store {
                 return Err("Invalid or duplicate recurring reminder occurrence.".into());
             }
         }
-        for (id, s) in &self.reminder_series {
-            if *id != s.id
-                || *id >= self.next_id
-                || self.tasks.contains_key(id)
-                || self.series.contains_key(id)
-                || self.events.contains_key(id)
-                || self.event_series.contains_key(id)
-                || self.reminders.contains_key(id)
-            {
-                return Err("Invalid reminder series ID.".into());
-            }
+        for (&id, s) in &self.reminder_series {
+            check_id(id, s.id, "Invalid reminder series ID.")?;
             validate_reminder_fields(&s.title, s.start, Some(&s.rule))?;
         }
         let mut tx_slots = BTreeSet::new();
-        for (id, t) in &self.transactions {
-            if *id != t.id
-                || *id >= self.next_id
-                || self.tasks.contains_key(id)
-                || self.series.contains_key(id)
-                || self.events.contains_key(id)
-                || self.event_series.contains_key(id)
-                || self.reminders.contains_key(id)
-                || self.reminder_series.contains_key(id)
-            {
-                return Err("Invalid transaction ID.".into());
-            }
+        for (&id, t) in &self.transactions {
+            check_id(id, t.id, "Invalid transaction ID.")?;
             validate_transaction_fields(&t.title, t.date, None, &t.finance)?;
             if let Some(o) = &t.occurrence
                 && (!self.transaction_series.contains_key(&o.series)
@@ -1398,19 +1362,8 @@ impl Store {
                 return Err("Invalid or duplicate recurring transaction occurrence.".into());
             }
         }
-        for (id, s) in &self.transaction_series {
-            if *id != s.id
-                || *id >= self.next_id
-                || self.tasks.contains_key(id)
-                || self.series.contains_key(id)
-                || self.events.contains_key(id)
-                || self.event_series.contains_key(id)
-                || self.reminders.contains_key(id)
-                || self.reminder_series.contains_key(id)
-                || self.transactions.contains_key(id)
-            {
-                return Err("Invalid transaction series ID.".into());
-            }
+        for (&id, s) in &self.transaction_series {
+            check_id(id, s.id, "Invalid transaction series ID.")?;
             validate_transaction_fields(&s.title, s.start, Some(&s.rule), &s.finance)?;
         }
         Ok(())
@@ -1465,27 +1418,18 @@ impl Store {
     }
 
     pub(crate) fn needs_ensure(&self, through: Date) -> bool {
-        self.series.values().any(|s| {
-            !s.stopped_before.is_some_and(|n| s.next_index >= n)
-                && s.rule
-                    .at(s.start, s.next_index)
-                    .is_some_and(|d| d <= through)
-        }) || self.event_series.values().any(|s| {
-            !s.stopped_before.is_some_and(|n| s.next_index >= n)
-                && s.rule
-                    .at(s.start, s.next_index)
-                    .is_some_and(|d| d <= through)
-        }) || self.reminder_series.values().any(|s| {
-            !s.stopped_before.is_some_and(|n| s.next_index >= n)
-                && s.rule
-                    .at(s.start, s.next_index)
-                    .is_some_and(|d| d <= through)
-        }) || self.transaction_series.values().any(|s| {
-            !s.stopped_before.is_some_and(|n| s.next_index >= n)
-                && s.rule
-                    .at(s.start, s.next_index)
-                    .is_some_and(|d| d <= through)
-        })
+        self.series
+            .values()
+            .any(|s| series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through))
+            || self.event_series.values().any(|s| {
+                series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through)
+            })
+            || self.reminder_series.values().any(|s| {
+                series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through)
+            })
+            || self.transaction_series.values().any(|s| {
+                series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through)
+            })
     }
     pub fn ensure(&mut self, through: Date) -> Result<bool> {
         let mut changed = false;
@@ -1633,34 +1577,25 @@ impl Store {
         let finance = draft.finance.as_ref().map(FinanceEntry::normalized);
         let (was_done, occurrence) = {
             let t = self.tasks.get_mut(&id).ok_or("Task no longer exists.")?;
-            match (&mut t.occurrence, future, &draft.rule) {
-                (Some(o), false, _) => {
-                    t.title = draft.title.trim().into();
-                    t.notes = draft.notes.clone();
-                    t.due = draft.due;
-                    t.due_time = draft.due_time;
-                    t.timezone = draft.timezone.clone();
-                    t.location = draft.location.clone();
-                    t.url = draft.url.clone();
-                    t.priority = draft.priority;
-                    t.finance = finance;
+            if matches!(
+                (&t.occurrence, future, &draft.rule),
+                (Some(_), false, _) | (None, _, None)
+            ) {
+                t.title = draft.title.trim().into();
+                t.notes = draft.notes.clone();
+                t.due = draft.due;
+                t.due_time = draft.due_time;
+                t.timezone = draft.timezone.clone();
+                t.location = draft.location.clone();
+                t.url = draft.url.clone();
+                t.priority = draft.priority;
+                t.finance = finance;
+                if let Some(o) = &mut t.occurrence {
                     o.modified = true;
-                    return Ok(None);
                 }
-                (None, _, None) => {
-                    t.title = draft.title.trim().into();
-                    t.notes = draft.notes.clone();
-                    t.due = draft.due;
-                    t.due_time = draft.due_time;
-                    t.timezone = draft.timezone.clone();
-                    t.location = draft.location.clone();
-                    t.url = draft.url.clone();
-                    t.priority = draft.priority;
-                    t.finance = finance;
-                    return Ok(None);
-                }
-                (occ, _, _) => (t.done, occ.clone()),
+                return Ok(None);
             }
+            (t.done, t.occurrence.clone())
         };
         if let Some(o) = occurrence {
             let protected: Vec<_> = self
@@ -1783,17 +1718,6 @@ impl Store {
         future: bool,
         through: Date,
     ) -> Result<()> {
-        self.edit_transaction_with_replacement(id, draft, future, through)
-            .map(|_| ())
-    }
-
-    pub(crate) fn edit_transaction_with_replacement(
-        &mut self,
-        id: Id,
-        draft: &TransactionDraft,
-        future: bool,
-        through: Date,
-    ) -> Result<Option<Id>> {
         draft.validate()?;
         let finance = draft.finance.normalized();
         let occurrence = {
@@ -1801,24 +1725,20 @@ impl Store {
                 .transactions
                 .get_mut(&id)
                 .ok_or("Transaction no longer exists.")?;
-            match (&mut t.occurrence, future, &draft.rule) {
-                (Some(o), false, _) => {
-                    t.title = draft.title.trim().into();
-                    t.notes = draft.notes.clone();
-                    t.date = draft.date;
-                    t.finance = finance;
+            if matches!(
+                (&t.occurrence, future, &draft.rule),
+                (Some(_), false, _) | (None, _, None)
+            ) {
+                t.title = draft.title.trim().into();
+                t.notes = draft.notes.clone();
+                t.date = draft.date;
+                t.finance = finance;
+                if let Some(o) = &mut t.occurrence {
                     o.modified = true;
-                    return Ok(None);
                 }
-                (None, _, None) => {
-                    t.title = draft.title.trim().into();
-                    t.notes = draft.notes.clone();
-                    t.date = draft.date;
-                    t.finance = finance;
-                    return Ok(None);
-                }
-                (occ, _, _) => occ.clone(),
+                return Ok(());
             }
+            t.occurrence.clone()
         };
         if let Some(o) = occurrence {
             let protected: Vec<_> = self
@@ -1848,12 +1768,12 @@ impl Store {
                 }
                 self.generate_new_transaction_series(replacement, through)?;
             }
-            return Ok(Some(replacement));
+            return Ok(());
         }
         self.transactions.remove(&id);
         let series = self.add_transaction(draft)?;
         self.generate_new_transaction_series(series, through)?;
-        Ok(Some(series))
+        Ok(())
     }
 
     pub fn remove_transaction(&mut self, id: Id, future: bool) -> Result<()> {
@@ -1991,17 +1911,6 @@ impl Store {
         future: bool,
         through: Date,
     ) -> Result<()> {
-        self.edit_event_with_replacement(id, draft, future, through)
-            .map(|_| ())
-    }
-
-    pub(crate) fn edit_event_with_replacement(
-        &mut self,
-        id: Id,
-        draft: &EventDraft,
-        future: bool,
-        through: Date,
-    ) -> Result<Option<Id>> {
         draft.validate()?;
         let end = draft.normalized_end();
         let occurrence = {
@@ -2009,36 +1918,26 @@ impl Store {
                 .events
                 .get_mut(&id)
                 .ok_or("Event no longer exists.")?;
-            match (&mut e.occurrence, future, &draft.rule) {
-                (Some(o), false, _) => {
-                    e.title = draft.title.trim().into();
-                    e.notes = draft.notes.clone();
-                    e.start = draft.start;
-                    e.end = end;
-                    e.start_time = draft.start_time;
-                    e.end_time = draft.end_time;
-                    e.timezone = draft.timezone.clone();
-                    e.location = draft.location.clone();
-                    e.url = draft.url.clone();
-                    e.color = draft.color;
+            if matches!(
+                (&e.occurrence, future, &draft.rule),
+                (Some(_), false, _) | (None, _, None)
+            ) {
+                e.title = draft.title.trim().into();
+                e.notes = draft.notes.clone();
+                e.start = draft.start;
+                e.end = end;
+                e.start_time = draft.start_time;
+                e.end_time = draft.end_time;
+                e.timezone = draft.timezone.clone();
+                e.location = draft.location.clone();
+                e.url = draft.url.clone();
+                e.color = draft.color;
+                if let Some(o) = &mut e.occurrence {
                     o.modified = true;
-                    return Ok(None);
                 }
-                (None, _, None) => {
-                    e.title = draft.title.trim().into();
-                    e.notes = draft.notes.clone();
-                    e.start = draft.start;
-                    e.end = end;
-                    e.start_time = draft.start_time;
-                    e.end_time = draft.end_time;
-                    e.timezone = draft.timezone.clone();
-                    e.location = draft.location.clone();
-                    e.url = draft.url.clone();
-                    e.color = draft.color;
-                    return Ok(None);
-                }
-                (occ, _, _) => occ.clone(),
+                return Ok(());
             }
+            e.occurrence.clone()
         };
         if let Some(o) = occurrence {
             let protected: Vec<_> = self
@@ -2068,12 +1967,12 @@ impl Store {
                 }
                 self.generate_new_event_series(replacement, through)?;
             }
-            return Ok(Some(replacement));
+            return Ok(());
         }
         self.events.remove(&id);
         let series = self.add_event(draft)?;
         self.generate_new_event_series(series, through)?;
-        Ok(Some(series))
+        Ok(())
     }
 
     pub fn remove_event(&mut self, id: Id, future: bool) -> Result<()> {
@@ -2164,47 +2063,29 @@ impl Store {
         future: bool,
         through: Date,
     ) -> Result<()> {
-        self.edit_reminder_with_replacement(id, draft, future, through)
-            .map(|_| ())
-    }
-
-    pub(crate) fn edit_reminder_with_replacement(
-        &mut self,
-        id: Id,
-        draft: &ReminderDraft,
-        future: bool,
-        through: Date,
-    ) -> Result<Option<Id>> {
         draft.validate()?;
         let occurrence = {
             let r = self
                 .reminders
                 .get_mut(&id)
                 .ok_or("Reminder no longer exists.")?;
-            match (&mut r.occurrence, future, &draft.rule) {
-                (Some(o), false, _) => {
-                    r.title = draft.title.trim().into();
-                    r.notes = draft.notes.clone();
-                    r.date = draft.date;
-                    r.time = draft.time;
-                    r.timezone = draft.timezone.clone();
-                    r.location = draft.location.clone();
-                    r.url = draft.url.clone();
+            if matches!(
+                (&r.occurrence, future, &draft.rule),
+                (Some(_), false, _) | (None, _, None)
+            ) {
+                r.title = draft.title.trim().into();
+                r.notes = draft.notes.clone();
+                r.date = draft.date;
+                r.time = draft.time;
+                r.timezone = draft.timezone.clone();
+                r.location = draft.location.clone();
+                r.url = draft.url.clone();
+                if let Some(o) = &mut r.occurrence {
                     o.modified = true;
-                    return Ok(None);
                 }
-                (None, _, None) => {
-                    r.title = draft.title.trim().into();
-                    r.notes = draft.notes.clone();
-                    r.date = draft.date;
-                    r.time = draft.time;
-                    r.timezone = draft.timezone.clone();
-                    r.location = draft.location.clone();
-                    r.url = draft.url.clone();
-                    return Ok(None);
-                }
-                (occ, _, _) => occ.clone(),
+                return Ok(());
             }
+            r.occurrence.clone()
         };
         if let Some(o) = occurrence {
             let protected: Vec<_> = self
@@ -2234,12 +2115,12 @@ impl Store {
                 }
                 self.generate_new_reminder_series(replacement, through)?;
             }
-            return Ok(Some(replacement));
+            return Ok(());
         }
         self.reminders.remove(&id);
         let series = self.add_reminder(draft)?;
         self.generate_new_reminder_series(series, through)?;
-        Ok(Some(series))
+        Ok(())
     }
 
     pub fn remove_reminder(&mut self, id: Id, future: bool) -> Result<()> {
@@ -2470,15 +2351,7 @@ impl Index {
                 out.unfinished_undated += usize::from(!t.done);
             }
         }
-        let mut sorted_events: Vec<_> = store
-            .events
-            .values()
-            .map(|e| (e, e.title.to_lowercase()))
-            .collect();
-        sorted_events.sort_by(|(a, at), (b, bt)| {
-            (a.start, a.end_date(), at, a.id).cmp(&(b.start, b.end_date(), bt, b.id))
-        });
-        for (e, _) in sorted_events {
+        for e in store.events.values() {
             let mut d = e.start;
             let end = e.end_date();
             while d <= end {

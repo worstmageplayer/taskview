@@ -118,6 +118,25 @@ pub(super) struct TrackpadScroll {
     last_momentum_time: Option<f64>,
 }
 
+fn point_wheel(
+    delta: Vec2,
+    phase: TouchPhase,
+    source: MouseWheelSource,
+    modifiers: Modifiers,
+) -> Event {
+    Event::MouseWheel {
+        unit: MouseWheelUnit::Point,
+        delta,
+        phase,
+        source,
+        modifiers,
+    }
+}
+
+fn blocks_momentum(modifiers: Modifiers) -> bool {
+    modifiers.alt || modifiers.ctrl || modifiers.command
+}
+
 impl TrackpadScroll {
     fn stop_momentum(&mut self) {
         self.momentum_vel = Vec2::ZERO;
@@ -175,8 +194,7 @@ impl Plugin for TrackpadScroll {
             .unwrap_or_else(|| ctx.input(|i| i.time) + f64::from(input.predicted_dt));
         let kinetic = ctx.global_style().spacing.scroll.kinetic;
         let current_modifiers = ctx.input(|i| i.modifiers);
-        let modifier_blocked =
-            current_modifiers.alt || current_modifiers.ctrl || current_modifiers.command;
+        let modifier_blocked = blocks_momentum(current_modifiers);
         let has_cancel_event = input.events.iter().any(|event| {
             matches!(
                 event,
@@ -201,13 +219,12 @@ impl Plugin for TrackpadScroll {
                 || kinetic.decay_time <= 0.0)
         {
             if !has_wheel_event && self.momentum_started {
-                out.push(Event::MouseWheel {
-                    unit: MouseWheelUnit::Point,
-                    delta: Vec2::ZERO,
-                    phase: TouchPhase::End,
-                    source: MouseWheelSource::Momentum,
-                    modifiers: Modifiers::NONE,
-                });
+                out.push(point_wheel(
+                    Vec2::ZERO,
+                    TouchPhase::End,
+                    MouseWheelSource::Momentum,
+                    Modifiers::NONE,
+                ));
             }
             self.stop_momentum();
         }
@@ -229,22 +246,20 @@ impl Plugin for TrackpadScroll {
                             self.in_touch = true;
                             self.gesture_modifiers = modifiers;
                             self.samples.clear();
-                            out.push(Event::MouseWheel {
-                                unit: MouseWheelUnit::Point,
-                                delta: Vec2::ZERO,
-                                phase: TouchPhase::Start,
-                                source: MouseWheelSource::Trackpad,
+                            out.push(point_wheel(
+                                Vec2::ZERO,
+                                TouchPhase::Start,
+                                MouseWheelSource::Trackpad,
                                 modifiers,
-                            });
+                            ));
                             if delta != Vec2::ZERO {
                                 self.record_sample(now, delta);
-                                out.push(Event::MouseWheel {
-                                    unit: MouseWheelUnit::Point,
+                                out.push(point_wheel(
                                     delta,
-                                    phase: TouchPhase::Move,
-                                    source: MouseWheelSource::Trackpad,
+                                    TouchPhase::Move,
+                                    MouseWheelSource::Trackpad,
                                     modifiers,
-                                });
+                                ));
                             }
                         }
                         TouchPhase::Move => {
@@ -253,57 +268,48 @@ impl Plugin for TrackpadScroll {
                                 if delta != Vec2::ZERO {
                                     self.record_sample(now, delta);
                                 }
-                                out.push(Event::MouseWheel {
-                                    unit: MouseWheelUnit::Point,
+                                out.push(point_wheel(
                                     delta,
-                                    phase: TouchPhase::Move,
-                                    source: MouseWheelSource::Trackpad,
+                                    TouchPhase::Move,
+                                    MouseWheelSource::Trackpad,
                                     modifiers,
-                                });
+                                ));
                             } else {
-                                out.push(Event::MouseWheel {
-                                    unit: MouseWheelUnit::Point,
+                                out.push(point_wheel(
                                     delta,
-                                    phase: TouchPhase::Move,
-                                    source: MouseWheelSource::Unknown,
+                                    TouchPhase::Move,
+                                    MouseWheelSource::Unknown,
                                     modifiers,
-                                });
+                                ));
                             }
                         }
                         TouchPhase::End => {
                             if delta != Vec2::ZERO {
                                 if !self.in_touch {
-                                    out.push(Event::MouseWheel {
-                                        unit: MouseWheelUnit::Point,
-                                        delta: Vec2::ZERO,
-                                        phase: TouchPhase::Start,
-                                        source: MouseWheelSource::Trackpad,
+                                    out.push(point_wheel(
+                                        Vec2::ZERO,
+                                        TouchPhase::Start,
+                                        MouseWheelSource::Trackpad,
                                         modifiers,
-                                    });
+                                    ));
                                 }
                                 self.record_sample(now, delta);
-                                out.push(Event::MouseWheel {
-                                    unit: MouseWheelUnit::Point,
+                                out.push(point_wheel(
                                     delta,
-                                    phase: TouchPhase::Move,
-                                    source: MouseWheelSource::Trackpad,
+                                    TouchPhase::Move,
+                                    MouseWheelSource::Trackpad,
                                     modifiers,
-                                });
+                                ));
                             }
-                            out.push(Event::MouseWheel {
-                                unit: MouseWheelUnit::Point,
-                                delta: Vec2::ZERO,
-                                phase: TouchPhase::End,
-                                source: MouseWheelSource::Trackpad,
+                            out.push(point_wheel(
+                                Vec2::ZERO,
+                                TouchPhase::End,
+                                MouseWheelSource::Trackpad,
                                 modifiers,
-                            });
+                            ));
                             let blocked = modifier_blocked
-                                || self.gesture_modifiers.alt
-                                || self.gesture_modifiers.ctrl
-                                || self.gesture_modifiers.command
-                                || modifiers.alt
-                                || modifiers.ctrl
-                                || modifiers.command;
+                                || blocks_momentum(self.gesture_modifiers)
+                                || blocks_momentum(modifiers);
                             if !blocked
                                 && !has_cancel_event
                                 && !reduced(ctx)
@@ -331,13 +337,12 @@ impl Plugin for TrackpadScroll {
                             self.in_touch = false;
                             self.gesture_modifiers = Modifiers::NONE;
                             self.samples.clear();
-                            out.push(Event::MouseWheel {
-                                unit: MouseWheelUnit::Point,
-                                delta: Vec2::ZERO,
-                                phase: TouchPhase::Cancel,
-                                source: MouseWheelSource::Trackpad,
+                            out.push(point_wheel(
+                                Vec2::ZERO,
+                                TouchPhase::Cancel,
+                                MouseWheelSource::Trackpad,
                                 modifiers,
-                            });
+                            ));
                         }
                     }
                 }
@@ -364,33 +369,30 @@ impl Plugin for TrackpadScroll {
                 self.momentum_vel = new_vel;
                 if !self.momentum_started {
                     self.momentum_started = true;
-                    out.push(Event::MouseWheel {
-                        unit: MouseWheelUnit::Point,
-                        delta: Vec2::ZERO,
-                        phase: TouchPhase::Start,
-                        source: MouseWheelSource::Momentum,
-                        modifiers: Modifiers::NONE,
-                    });
+                    out.push(point_wheel(
+                        Vec2::ZERO,
+                        TouchPhase::Start,
+                        MouseWheelSource::Momentum,
+                        Modifiers::NONE,
+                    ));
                 }
                 if delta != Vec2::ZERO {
-                    out.push(Event::MouseWheel {
-                        unit: MouseWheelUnit::Point,
+                    out.push(point_wheel(
                         delta,
-                        phase: TouchPhase::Move,
-                        source: MouseWheelSource::Momentum,
-                        modifiers: Modifiers::NONE,
-                    });
+                        TouchPhase::Move,
+                        MouseWheelSource::Momentum,
+                        Modifiers::NONE,
+                    ));
                 }
                 if self.momentum_vel.length() * decay < stop_distance
                     || !self.momentum_vel.is_finite()
                 {
-                    out.push(Event::MouseWheel {
-                        unit: MouseWheelUnit::Point,
-                        delta: Vec2::ZERO,
-                        phase: TouchPhase::End,
-                        source: MouseWheelSource::Momentum,
-                        modifiers: Modifiers::NONE,
-                    });
+                    out.push(point_wheel(
+                        Vec2::ZERO,
+                        TouchPhase::End,
+                        MouseWheelSource::Momentum,
+                        Modifiers::NONE,
+                    ));
                     self.stop_momentum();
                 } else {
                     ctx.request_repaint();

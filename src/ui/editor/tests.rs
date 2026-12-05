@@ -461,18 +461,6 @@ fn transaction_editor_requires_amount_hides_priority_and_switches_kind() {
     let mut command = None;
     let categories = vec!["Groceries".to_owned()];
 
-    fn collect_texts(shape: &Shape, out: &mut Vec<String>) {
-        match shape {
-            Shape::Text(t) => out.push(t.galley.text().to_owned()),
-            Shape::Vec(items) => {
-                for item in items {
-                    collect_texts(item, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
     let mut run_frame = |editor: &mut Editor| {
         let mut out = ctx.run_ui(
             RawInput {
@@ -491,11 +479,7 @@ fn transaction_editor_requires_amount_hides_priority_and_switches_kind() {
             },
         );
         out.textures_delta.clear();
-        let mut texts = Vec::new();
-        for clipped in &out.shapes {
-            collect_texts(&clipped.shape, &mut texts);
-        }
-        texts
+        crate::test_support::collect_texts(&out)
     };
 
     let _ = run_frame(&mut editor);
@@ -559,22 +543,7 @@ fn event_editor_supports_multi_day_yearly_repeat_and_hides_priority_and_finance(
             |_ui| editor.show(&ctx, today, &[], false, &mut close, &mut command),
         );
         out.textures_delta.clear();
-        let mut texts = Vec::new();
-        fn collect_texts(shape: &Shape, out: &mut Vec<String>) {
-            match shape {
-                Shape::Text(text) => out.push(text.galley.job.text.clone()),
-                Shape::Vec(shapes) => {
-                    for child in shapes {
-                        collect_texts(child, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for clipped in &out.shapes {
-            collect_texts(&clipped.shape, &mut texts);
-        }
-        texts
+        crate::test_support::collect_texts(&out)
     };
 
     let _ = run_frame(&mut editor);

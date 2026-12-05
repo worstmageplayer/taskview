@@ -861,18 +861,16 @@ impl DaySidebarFlights {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn finish_frame(
         &mut self,
         ui: &Ui,
-        ctx: &Context,
         snapshot: &Snapshot,
-        today: Date,
-        now: f64,
+        (today, now): (Date, f64),
         sidebar: &mut Rows,
         day: &Rows,
         completions: &TaskCompletions,
     ) {
+        let ctx = ui.ctx();
         for pending in self.pending.drain(..) {
             let to = if pending.to_day {
                 day.day_task_rect(pending.id)

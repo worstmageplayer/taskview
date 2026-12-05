@@ -1,8 +1,12 @@
+#[cfg(test)]
+use super::ERROR_FILL;
 use super::{
-    ACCENT, ButtonKind, CONTROL_RADIUS, ERROR_FILL, FIELD_STROKE, INK, LINE, MUTED, ON_ACCENT,
-    PAPER, PICKER_GAP, PeriodAction, RED, SELECTION, StepDelta, action, period_action,
-    picker_frame,
-    segmented_input::{SegmentSpec, focus_segment, segment_stepper, show_segment},
+    ACCENT, ButtonKind, CONTROL_RADIUS, INK, LINE, MUTED, ON_ACCENT, PICKER_GAP, PeriodAction, RED,
+    SELECTION, StepDelta, action, period_action, picker_frame,
+    segmented_input::{
+        SegmentKeyEvents, SegmentSpec, focus_segment, segment_key_events, segment_stepper,
+        segmented_frame, show_segment, strip_separator_text,
+    },
     strong_text, surface,
 };
 use crate::ui::motion;
@@ -142,198 +146,170 @@ impl DateInput {
             let before = self.value();
             let invalid = before.is_none();
             let popup_id = ui.make_persistent_id("calendar_popup");
-            let frame = Frame::new()
-                .fill(if invalid { ERROR_FILL } else { PAPER })
-                .stroke(Stroke::new(1.0, if invalid { RED } else { FIELD_STROKE }))
-                .corner_radius(CONTROL_RADIUS)
-                .inner_margin(4)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let day_id = ui.make_persistent_id("day");
-                        let month_id = ui.make_persistent_id("month");
-                        let year_id = ui.make_persistent_id("year");
-                        let focused_before = ui.ctx().memory(|m| m.focused());
-                        let (has_text_input, slash_pressed, backspace_pressed) =
-                            ui.input(|input| {
-                                let has_text = input.events.iter().any(|event| {
-                                    matches!(
-                                        event,
-                                        Event::Text(_)
-                                            | Event::Paste(_)
-                                            | Event::Ime(ImeEvent::Commit(_))
-                                    )
-                                });
-                                let slash =
-                                    input.events.iter().any(
-                                        |event| matches!(event, Event::Text(text) if text == "/"),
-                                    ) || input.key_pressed(Key::Slash);
-                                let backspace = input.key_pressed(Key::Backspace);
-                                (has_text, slash, backspace)
-                            });
-                        let month_was_empty = self.month.is_empty();
-                        let year_was_empty = self.year.is_empty();
+            let frame = segmented_frame(invalid).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let day_id = ui.make_persistent_id("day");
+                    let month_id = ui.make_persistent_id("month");
+                    let year_id = ui.make_persistent_id("year");
+                    let focused_before = ui.ctx().memory(|m| m.focused());
+                    let SegmentKeyEvents {
+                        has_text_input,
+                        separator_pressed: slash_pressed,
+                        backspace_pressed,
+                        ..
+                    } = segment_key_events(ui, "/", Key::Slash);
+                    let month_was_empty = self.month.is_empty();
+                    let year_was_empty = self.year.is_empty();
 
-                        if slash_pressed && focused_before == Some(month_id) {
-                            ui.input_mut(|input| {
-                                input.events.retain(
-                                    |event| !matches!(event, Event::Text(text) if text == "/"),
-                                );
-                            });
-                        }
+                    if slash_pressed && focused_before == Some(month_id) {
+                        strip_separator_text(ui, "/");
+                    }
 
-                        let popup_open = Popup::is_id_open(ui.ctx(), popup_id);
-                        let day_response = show_segment(
-                            ui,
-                            &mut self.day,
-                            SegmentSpec {
-                                id: day_id,
-                                label: "Day",
-                                hint: "DD",
-                                width: 44.0,
-                                numeric_only: true,
-                                char_limit: None,
-                                normalize: normalize_day,
-                            },
-                        );
-                        ui.colored_label(MUTED, "/");
-                        let month_response = show_segment(
-                            ui,
-                            &mut self.month,
-                            SegmentSpec {
-                                id: month_id,
-                                label: "Month",
-                                hint: "MMM",
-                                width: 64.0,
-                                numeric_only: false,
-                                char_limit: None,
-                                normalize: normalize_month,
-                            },
-                        );
-                        ui.colored_label(MUTED, "/");
-                        let year_response = show_segment(
-                            ui,
-                            &mut self.year,
-                            SegmentSpec {
-                                id: year_id,
-                                label: "Year",
-                                hint: "YYYY",
-                                width: 70.0,
-                                numeric_only: true,
-                                char_limit: None,
-                                normalize: normalize_year,
-                            },
-                        );
+                    let popup_open = Popup::is_id_open(ui.ctx(), popup_id);
+                    let day_response = show_segment(
+                        ui,
+                        &mut self.day,
+                        SegmentSpec {
+                            id: day_id,
+                            label: "Day",
+                            hint: "DD",
+                            width: 44.0,
+                            numeric_only: true,
+                            char_limit: None,
+                            normalize: normalize_day,
+                        },
+                    );
+                    ui.colored_label(MUTED, "/");
+                    let month_response = show_segment(
+                        ui,
+                        &mut self.month,
+                        SegmentSpec {
+                            id: month_id,
+                            label: "Month",
+                            hint: "MMM",
+                            width: 64.0,
+                            numeric_only: false,
+                            char_limit: None,
+                            normalize: normalize_month,
+                        },
+                    );
+                    ui.colored_label(MUTED, "/");
+                    let year_response = show_segment(
+                        ui,
+                        &mut self.year,
+                        SegmentSpec {
+                            id: year_id,
+                            label: "Year",
+                            hint: "YYYY",
+                            width: 70.0,
+                            numeric_only: true,
+                            char_limit: None,
+                            normalize: normalize_year,
+                        },
+                    );
 
-                        match segment_stepper(
-                            ui,
-                            day_id,
-                            &day_response,
-                            true,
-                            true,
-                            "Increase Day",
-                            "Decrease Day",
-                            popup_open,
-                        ) {
-                            StepDelta::Up => self.step_day(1, today),
-                            StepDelta::Down => self.step_day(-1, today),
-                            StepDelta::None => {}
-                        }
+                    match segment_stepper(
+                        ui,
+                        &day_response,
+                        true,
+                        true,
+                        "Increase Day",
+                        "Decrease Day",
+                        popup_open,
+                    ) {
+                        StepDelta::Up => self.step_day(1, today),
+                        StepDelta::Down => self.step_day(-1, today),
+                        StepDelta::None => {}
+                    }
 
-                        match segment_stepper(
-                            ui,
-                            month_id,
-                            &month_response,
-                            true,
-                            true,
-                            "Increase Month",
-                            "Decrease Month",
-                            popup_open,
-                        ) {
-                            StepDelta::Up => self.step_month(1, today),
-                            StepDelta::Down => self.step_month(-1, today),
-                            StepDelta::None => {}
-                        }
+                    match segment_stepper(
+                        ui,
+                        &month_response,
+                        true,
+                        true,
+                        "Increase Month",
+                        "Decrease Month",
+                        popup_open,
+                    ) {
+                        StepDelta::Up => self.step_month(1, today),
+                        StepDelta::Down => self.step_month(-1, today),
+                        StepDelta::None => {}
+                    }
 
-                        let resolved_year = self.resolved_year(today);
-                        match segment_stepper(
-                            ui,
-                            year_id,
-                            &year_response,
-                            resolved_year < 9999,
-                            resolved_year > 1,
-                            "Increase Year",
-                            "Decrease Year",
-                            popup_open,
-                        ) {
-                            StepDelta::Up => self.step_year(1, today),
-                            StepDelta::Down => self.step_year(-1, today),
-                            StepDelta::None => {}
-                        }
+                    let resolved_year = self.resolved_year(today);
+                    match segment_stepper(
+                        ui,
+                        &year_response,
+                        resolved_year < 9999,
+                        resolved_year > 1,
+                        "Increase Year",
+                        "Decrease Year",
+                        popup_open,
+                    ) {
+                        StepDelta::Up => self.step_year(1, today),
+                        StepDelta::Down => self.step_year(-1, today),
+                        StepDelta::None => {}
+                    }
 
-                        if slash_pressed
-                            && focused_before == Some(day_id)
-                            && is_valid_day(&self.day)
-                        {
-                            normalize_day(&mut self.day);
-                            focus_segment(ui.ctx(), month_id, &self.month);
-                        } else if slash_pressed
-                            && focused_before == Some(month_id)
-                            && is_valid_month(&self.month)
-                        {
-                            normalize_month(&mut self.month);
-                            focus_segment(ui.ctx(), year_id, &self.year);
-                        } else if day_response.changed()
-                            && has_text_input
-                            && should_advance_day(&self.day)
-                        {
-                            normalize_day(&mut self.day);
-                            focus_segment(ui.ctx(), month_id, &self.month);
-                        } else if month_response.changed()
-                            && has_text_input
-                            && should_advance_month(&self.month)
-                        {
-                            normalize_month(&mut self.month);
-                            focus_segment(ui.ctx(), year_id, &self.year);
-                        } else if backspace_pressed
-                            && focused_before == Some(year_id)
-                            && year_was_empty
-                        {
-                            focus_segment(ui.ctx(), month_id, &self.month);
-                        } else if backspace_pressed
-                            && focused_before == Some(month_id)
-                            && month_was_empty
-                        {
-                            focus_segment(ui.ctx(), day_id, &self.day);
-                        }
+                    if slash_pressed && focused_before == Some(day_id) && is_valid_day(&self.day) {
+                        normalize_day(&mut self.day);
+                        focus_segment(ui.ctx(), month_id, &self.month);
+                    } else if slash_pressed
+                        && focused_before == Some(month_id)
+                        && is_valid_month(&self.month)
+                    {
+                        normalize_month(&mut self.month);
+                        focus_segment(ui.ctx(), year_id, &self.year);
+                    } else if day_response.changed()
+                        && has_text_input
+                        && should_advance_day(&self.day)
+                    {
+                        normalize_day(&mut self.day);
+                        focus_segment(ui.ctx(), month_id, &self.month);
+                    } else if month_response.changed()
+                        && has_text_input
+                        && should_advance_month(&self.month)
+                    {
+                        normalize_month(&mut self.month);
+                        focus_segment(ui.ctx(), year_id, &self.year);
+                    } else if backspace_pressed && focused_before == Some(year_id) && year_was_empty
+                    {
+                        focus_segment(ui.ctx(), month_id, &self.month);
+                    } else if backspace_pressed
+                        && focused_before == Some(month_id)
+                        && month_was_empty
+                    {
+                        focus_segment(ui.ctx(), day_id, &self.day);
+                    }
 
-                        let button = action(ui, "  ", ButtonKind::Quiet)
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("Choose Date from Calendar");
-                        button.widget_info(|| {
-                            WidgetInfo::labeled(
-                                Role::Button,
-                                ui.is_enabled(),
-                                "Choose Date from Calendar",
-                            )
-                        });
-                        let icon_color = motion::icon_colour(
-                            ui.ctx(),
-                            button.id.with("icon"),
-                            button.hovered() || button.has_focus(),
-                        );
-                        super::icons::paint_scaled(
-                            ui.painter(),
-                            super::Icon::Calendar,
-                            button.rect.center(),
-                            1.45,
-                            super::IconWeight::Regular,
-                            icon_color,
-                        );
-                        button
-                    })
-                    .inner
-                });
+                    let button = action(ui, "  ", ButtonKind::Quiet)
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("Choose Date from Calendar");
+                    button.widget_info(|| {
+                        WidgetInfo::labeled(
+                            Role::Button,
+                            ui.is_enabled(),
+                            "Choose Date from Calendar",
+                        )
+                    });
+                    let icon_color = motion::icon_colour(
+                        ui.ctx(),
+                        button.id.with("icon"),
+                        button.hovered() || button.has_focus(),
+                    );
+                    super::icons::paint_scaled(
+                        ui.painter(),
+                        super::Icon::Calendar,
+                        button.rect.center(),
+                        1.45,
+                        super::IconWeight::Regular,
+                        icon_color,
+                    );
+                    button
+                })
+                .inner
+            });
             let button = frame.inner;
             if self.value() != before
                 && let Some(date) = self.value()

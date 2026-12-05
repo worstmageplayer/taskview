@@ -121,8 +121,6 @@ impl CalendarApp {
                     if offsets[n + 1] < view.min.y || offsets[n] > view.max.y {
                         continue;
                     }
-                    let year = self.year_start + n as i32;
-                    let at = origin + vec2(0.0, offsets[n]);
                     for (m, card) in layout.cards.iter().enumerate() {
                         let card = card.translate(at.to_vec2());
                         if card.intersects(ui.clip_rect())

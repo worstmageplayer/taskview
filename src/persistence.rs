@@ -14,6 +14,12 @@ pub struct TaskFile {
     path: PathBuf,
     _lock: File,
 }
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
 fn resolve_storage_path(path: &Path) -> Result<PathBuf> {
     let mut current = path.to_path_buf();
     for _ in 0..40 {
@@ -21,11 +27,7 @@ fn resolve_storage_path(path: &Path) -> Result<PathBuf> {
             Ok(meta) if meta.file_type().is_symlink() => {
                 let target = fs::read_link(&current).map_err(|e| e.to_string())?;
                 current = if target.is_relative() {
-                    let parent = current
-                        .parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .unwrap_or(Path::new("."));
-                    parent.join(target)
+                    parent_dir(&current).join(target)
                 } else {
                     target
                 };
@@ -42,10 +44,7 @@ fn resolve_storage_path(path: &Path) -> Result<PathBuf> {
         .file_name()
         .ok_or_else(|| "Invalid task file path.".to_owned())?
         .to_owned();
-    let parent = current
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
+    let parent = parent_dir(&current);
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let canonical_parent = fs::canonicalize(parent).map_err(|e| e.to_string())?;
     Ok(canonical_parent.join(file_name))
@@ -88,11 +87,7 @@ impl TaskFile {
         sync_directory: impl FnOnce(&File) -> std::io::Result<()>,
     ) -> Result<SaveOutcome> {
         store.validate()?;
-        let parent = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let parent = parent_dir(&self.path);
 
         let directory = File::open(parent).map_err(|e| e.to_string())?;
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
