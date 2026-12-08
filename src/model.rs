@@ -1025,6 +1025,23 @@ pub struct Draft {
     pub rule: Option<Rule>,
     pub finance: Option<FinanceEntry>,
 }
+impl Default for Draft {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            notes: String::new(),
+            due: None,
+            due_time: None,
+            timezone: None,
+            location: None,
+            url: None,
+            ics_uid: None,
+            priority: 5,
+            rule: None,
+            finance: None,
+        }
+    }
+}
 impl Draft {
     pub fn validate(&self) -> Result<()> {
         validate_fields(
@@ -1078,81 +1095,170 @@ impl From<&Task> for Draft {
         }
     }
 }
-struct SeriesSchedule<'a> {
-    id: Id,
-    start: Date,
-    rule: &'a Rule,
-    next_index: &'a mut u32,
-    stopped_before: Option<u32>,
-    excluded: &'a BTreeSet<u32>,
+fn alloc_id(next_id: &mut Id) -> Result<Id> {
+    let id = *next_id;
+    *next_id = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
+    Ok(id)
 }
 
-fn next_series_slot(
-    schedule: SeriesSchedule<'_>,
-    through: Date,
-    next_id: &mut Id,
-) -> Result<Option<(Id, Date, Occurrence)>> {
-    while schedule
-        .stopped_before
-        .is_none_or(|stop| *schedule.next_index < stop)
-    {
-        let index = *schedule.next_index;
-        let Some(date) = schedule.rule.at(schedule.start, index) else {
-            return Ok(None);
-        };
-        if date > through {
-            break;
-        }
-        if !schedule.excluded.contains(&index) {
-            let next = next_id.checked_add(1).ok_or("Task IDs are exhausted.")?;
-            let id = *next_id;
-            *next_id = next;
-            *schedule.next_index += 1;
-            return Ok(Some((
-                id,
-                date,
-                Occurrence {
-                    series: schedule.id,
+trait RecurringItem {
+    fn id(&self) -> Id;
+    fn occurrence(&self) -> Option<&Occurrence>;
+    fn occurrence_mut(&mut self) -> Option<&mut Occurrence>;
+    fn is_done(&self) -> bool {
+        false
+    }
+    fn set_done(&mut self, _done: bool) {}
+    fn is_protected(&self) -> bool {
+        self.occurrence().is_some_and(|o| o.modified)
+    }
+}
+
+trait RecurringSeries: Sized {
+    type Item: RecurringItem;
+    type Draft;
+
+    const MISSING_ERR: &'static str;
+
+    fn id(&self) -> Id;
+    fn start(&self) -> Date;
+    fn rule(&self) -> &Rule;
+    fn next_index(&self) -> u32;
+    fn next_index_mut(&mut self) -> &mut u32;
+    fn stopped_before(&self) -> Option<u32>;
+    fn stopped_before_mut(&mut self) -> &mut Option<u32>;
+    fn excluded(&self) -> &BTreeSet<u32>;
+    fn excluded_mut(&mut self) -> &mut BTreeSet<u32>;
+
+    fn materialize(&self, id: Id, date: Date, occurrence: Occurrence) -> Self::Item;
+    fn validate_draft(draft: &Self::Draft) -> Result<()>;
+    fn draft_has_rule(draft: &Self::Draft) -> bool;
+    fn apply_draft(item: &mut Self::Item, draft: &Self::Draft);
+    fn insert_draft(
+        items: &mut BTreeMap<Id, Self::Item>,
+        series_map: &mut BTreeMap<Id, Self>,
+        next_id: &mut Id,
+        draft: &Self::Draft,
+    ) -> Result<Id>;
+
+    fn needs_ensure(&self, through: Date) -> bool {
+        self.stopped_before()
+            .is_none_or(|n| self.next_index() < n)
+            && self
+                .rule()
+                .at(self.start(), self.next_index())
+                .is_some_and(|d| d <= through)
+    }
+
+    fn next_item(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Self::Item>> {
+        while self
+            .stopped_before()
+            .is_none_or(|stop| self.next_index() < stop)
+        {
+            let index = self.next_index();
+            let Some(date) = self.rule().at(self.start(), index) else {
+                return Ok(None);
+            };
+            if date > through {
+                break;
+            }
+            if !self.excluded().contains(&index) {
+                let id = alloc_id(next_id)?;
+                *self.next_index_mut() += 1;
+                let occurrence = Occurrence {
+                    series: self.id(),
                     index,
                     original: date,
                     modified: false,
-                },
-            )));
+                };
+                return Ok(Some(self.materialize(id, date, occurrence)));
+            }
+            *self.next_index_mut() += 1;
         }
-        *schedule.next_index += 1;
+        Ok(None)
     }
-    Ok(None)
 }
 
-fn series_needs_ensure(
-    start: Date,
-    rule: &Rule,
-    next_index: u32,
-    stopped_before: Option<u32>,
-    through: Date,
-) -> bool {
-    stopped_before.is_none_or(|n| next_index < n)
-        && rule.at(start, next_index).is_some_and(|d| d <= through)
+macro_rules! impl_recurring_item {
+    ($ty:ty) => {
+        impl RecurringItem for $ty {
+            fn id(&self) -> Id {
+                self.id
+            }
+            fn occurrence(&self) -> Option<&Occurrence> {
+                self.occurrence.as_ref()
+            }
+            fn occurrence_mut(&mut self) -> Option<&mut Occurrence> {
+                self.occurrence.as_mut()
+            }
+        }
+    };
 }
 
-impl Series {
-    fn next_task(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Task>> {
-        let Some((id, date, occurrence)) = next_series_slot(
-            SeriesSchedule {
-                id: self.id,
-                start: self.start,
-                rule: &self.rule,
-                next_index: &mut self.next_index,
-                stopped_before: self.stopped_before,
-                excluded: &self.excluded,
-            },
-            through,
-            next_id,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Task {
+macro_rules! impl_series_fields {
+    () => {
+        fn id(&self) -> Id {
+            self.id
+        }
+        fn start(&self) -> Date {
+            self.start
+        }
+        fn rule(&self) -> &Rule {
+            &self.rule
+        }
+        fn next_index(&self) -> u32 {
+            self.next_index
+        }
+        fn next_index_mut(&mut self) -> &mut u32 {
+            &mut self.next_index
+        }
+        fn stopped_before(&self) -> Option<u32> {
+            self.stopped_before
+        }
+        fn stopped_before_mut(&mut self) -> &mut Option<u32> {
+            &mut self.stopped_before
+        }
+        fn excluded(&self) -> &BTreeSet<u32> {
+            &self.excluded
+        }
+        fn excluded_mut(&mut self) -> &mut BTreeSet<u32> {
+            &mut self.excluded
+        }
+    };
+}
+
+impl RecurringItem for Task {
+    fn id(&self) -> Id {
+        self.id
+    }
+    fn occurrence(&self) -> Option<&Occurrence> {
+        self.occurrence.as_ref()
+    }
+    fn occurrence_mut(&mut self) -> Option<&mut Occurrence> {
+        self.occurrence.as_mut()
+    }
+    fn is_done(&self) -> bool {
+        self.done
+    }
+    fn set_done(&mut self, done: bool) {
+        self.done = done;
+    }
+    fn is_protected(&self) -> bool {
+        self.done || self.occurrence.as_ref().is_some_and(|o| o.modified)
+    }
+}
+
+impl_recurring_item!(Event);
+impl_recurring_item!(Reminder);
+impl_recurring_item!(Transaction);
+
+impl RecurringSeries for Series {
+    type Item = Task;
+    type Draft = Draft;
+    const MISSING_ERR: &'static str = "Task no longer exists.";
+    impl_series_fields!();
+    fn materialize(&self, id: Id, date: Date, occurrence: Occurrence) -> Task {
+        Task {
             id,
             title: self.title.clone(),
             notes: self.notes.clone(),
@@ -1166,215 +1272,37 @@ impl Series {
             done: false,
             occurrence: Some(occurrence),
             finance: self.finance.clone(),
-        }))
+        }
     }
-}
-
-impl EventSeries {
-    fn next_event(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Event>> {
-        let Some((id, date, occurrence)) = next_series_slot(
-            SeriesSchedule {
-                id: self.id,
-                start: self.start,
-                rule: &self.rule,
-                next_index: &mut self.next_index,
-                stopped_before: self.stopped_before,
-                excluded: &self.excluded,
-            },
-            through,
-            next_id,
-        )?
-        else {
-            return Ok(None);
-        };
-        let end = if self.span_days_extra > 0 {
-            date.checked_add_signed(Duration::days(i64::from(self.span_days_extra)))
-                .filter(|d| (1..=9999).contains(&d.year()))
-        } else {
-            None
-        };
-        Ok(Some(Event {
-            id,
-            title: self.title.clone(),
-            notes: self.notes.clone(),
-            start: date,
-            end,
-            start_time: self.start_time,
-            end_time: self.end_time,
-            timezone: self.timezone.clone(),
-            location: self.location.clone(),
-            url: self.url.clone(),
-            ics_uid: self.ics_uid.clone(),
-            color: self.color,
-            occurrence: Some(occurrence),
-        }))
+    fn validate_draft(draft: &Draft) -> Result<()> {
+        draft.validate()
     }
-}
-
-impl ReminderSeries {
-    fn next_reminder(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Reminder>> {
-        let Some((id, date, occurrence)) = next_series_slot(
-            SeriesSchedule {
-                id: self.id,
-                start: self.start,
-                rule: &self.rule,
-                next_index: &mut self.next_index,
-                stopped_before: self.stopped_before,
-                excluded: &self.excluded,
-            },
-            through,
-            next_id,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Reminder {
-            id,
-            title: self.title.clone(),
-            notes: self.notes.clone(),
-            date,
-            time: self.time,
-            timezone: self.timezone.clone(),
-            location: self.location.clone(),
-            url: self.url.clone(),
-            occurrence: Some(occurrence),
-        }))
+    fn draft_has_rule(draft: &Draft) -> bool {
+        draft.rule.is_some()
     }
-}
-
-impl TransactionSeries {
-    fn next_transaction(&mut self, through: Date, next_id: &mut Id) -> Result<Option<Transaction>> {
-        let Some((id, date, occurrence)) = next_series_slot(
-            SeriesSchedule {
-                id: self.id,
-                start: self.start,
-                rule: &self.rule,
-                next_index: &mut self.next_index,
-                stopped_before: self.stopped_before,
-                excluded: &self.excluded,
-            },
-            through,
-            next_id,
-        )?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(Transaction {
-            id,
-            title: self.title.clone(),
-            notes: self.notes.clone(),
-            date,
-            finance: self.finance.clone(),
-            occurrence: Some(occurrence),
-        }))
+    fn apply_draft(t: &mut Task, draft: &Draft) {
+        t.title = draft.title.trim().into();
+        t.notes = draft.notes.clone();
+        t.due = draft.due;
+        t.due_time = draft.due_time;
+        t.timezone = draft.timezone.clone();
+        t.location = draft.location.clone();
+        t.url = draft.url.clone();
+        t.priority = draft.priority;
+        t.finance = draft.finance.as_ref().map(FinanceEntry::normalized);
     }
-}
-
-impl Store {
-    fn id(&mut self) -> Result<Id> {
-        let id = self.next_id;
-        self.next_id = self
-            .next_id
-            .checked_add(1)
-            .ok_or("Task IDs are exhausted.")?;
-        Ok(id)
-    }
-    pub fn validate(&self) -> Result<()> {
-        if self.version != 3 {
-            return Err("Unsupported task file; choose a new JSON path.".into());
-        }
-        if self.next_id == 0 {
-            return Err("Invalid next task ID.".into());
-        }
-        let mut seen_ids = BTreeSet::new();
-        let mut check_id = |key: Id, item_id: Id, err: &str| -> Result<()> {
-            if key != item_id || key >= self.next_id || !seen_ids.insert(key) {
-                return Err(err.into());
-            }
-            Ok(())
-        };
-        let mut slots = BTreeSet::new();
-        for (&id, t) in &self.tasks {
-            check_id(id, t.id, "Invalid task ID.")?;
-            validate_fields(&t.title, t.priority, t.due, None, t.finance.as_ref())?;
-            if let Some(o) = &t.occurrence
-                && (!self.series.contains_key(&o.series) || !slots.insert((o.series, o.index)))
-            {
-                return Err("Invalid or duplicate recurring occurrence.".into());
-            }
-        }
-        for (&id, s) in &self.series {
-            check_id(id, s.id, "Invalid series ID.")?;
-            validate_fields(
-                &s.title,
-                s.priority,
-                Some(s.start),
-                Some(&s.rule),
-                s.finance.as_ref(),
-            )?;
-        }
-        let mut event_slots = BTreeSet::new();
-        for (&id, e) in &self.events {
-            check_id(id, e.id, "Invalid event ID.")?;
-            validate_event_fields(&e.title, e.start, e.end, None)?;
-            if let Some(o) = &e.occurrence
-                && (!self.event_series.contains_key(&o.series)
-                    || !event_slots.insert((o.series, o.index)))
-            {
-                return Err("Invalid or duplicate recurring event occurrence.".into());
-            }
-        }
-        for (&id, s) in &self.event_series {
-            check_id(id, s.id, "Invalid event series ID.")?;
-            let end = (s.span_days_extra > 0)
-                .then(|| s.start.checked_add_signed(Duration::days(i64::from(s.span_days_extra))))
-                .flatten();
-            if s.span_days_extra >= MAX_EVENT_SPAN_DAYS {
-                return Err(format!(
-                    "Events can span at most {MAX_EVENT_SPAN_DAYS} days."
-                ));
-            }
-            validate_event_fields(&s.title, s.start, end, Some(&s.rule))?;
-        }
-        let mut reminder_slots = BTreeSet::new();
-        for (&id, r) in &self.reminders {
-            check_id(id, r.id, "Invalid reminder ID.")?;
-            validate_reminder_fields(&r.title, r.date, None)?;
-            if let Some(o) = &r.occurrence
-                && (!self.reminder_series.contains_key(&o.series)
-                    || !reminder_slots.insert((o.series, o.index)))
-            {
-                return Err("Invalid or duplicate recurring reminder occurrence.".into());
-            }
-        }
-        for (&id, s) in &self.reminder_series {
-            check_id(id, s.id, "Invalid reminder series ID.")?;
-            validate_reminder_fields(&s.title, s.start, Some(&s.rule))?;
-        }
-        let mut tx_slots = BTreeSet::new();
-        for (&id, t) in &self.transactions {
-            check_id(id, t.id, "Invalid transaction ID.")?;
-            validate_transaction_fields(&t.title, t.date, None, &t.finance)?;
-            if let Some(o) = &t.occurrence
-                && (!self.transaction_series.contains_key(&o.series)
-                    || !tx_slots.insert((o.series, o.index)))
-            {
-                return Err("Invalid or duplicate recurring transaction occurrence.".into());
-            }
-        }
-        for (&id, s) in &self.transaction_series {
-            check_id(id, s.id, "Invalid transaction series ID.")?;
-            validate_transaction_fields(&s.title, s.start, Some(&s.rule), &s.finance)?;
-        }
-        Ok(())
-    }
-    pub fn add(&mut self, draft: &Draft) -> Result<Id> {
+    fn insert_draft(
+        items: &mut BTreeMap<Id, Task>,
+        series_map: &mut BTreeMap<Id, Self>,
+        next_id: &mut Id,
+        draft: &Draft,
+    ) -> Result<Id> {
         draft.validate()?;
-        let id = self.id()?;
+        let id = alloc_id(next_id)?;
         let finance = draft.finance.as_ref().map(FinanceEntry::normalized);
         if let Some(rule) = &draft.rule {
             let start = draft.due.ok_or("Recurring tasks need a start date.")?;
-            self.series.insert(
+            series_map.insert(
                 id,
                 Series {
                     id,
@@ -1395,7 +1323,7 @@ impl Store {
                 },
             );
         } else {
-            self.tasks.insert(
+            items.insert(
                 id,
                 Task {
                     id,
@@ -1416,437 +1344,65 @@ impl Store {
         }
         Ok(id)
     }
+}
 
-    pub(crate) fn needs_ensure(&self, through: Date) -> bool {
-        self.series
-            .values()
-            .any(|s| series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through))
-            || self.event_series.values().any(|s| {
-                series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through)
+impl RecurringSeries for EventSeries {
+    type Item = Event;
+    type Draft = EventDraft;
+    const MISSING_ERR: &'static str = "Event no longer exists.";
+    impl_series_fields!();
+    fn materialize(&self, id: Id, date: Date, occurrence: Occurrence) -> Event {
+        let end = (self.span_days_extra > 0)
+            .then(|| {
+                date.checked_add_signed(Duration::days(i64::from(self.span_days_extra)))
+                    .filter(|d| (1..=9999).contains(&d.year()))
             })
-            || self.reminder_series.values().any(|s| {
-                series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through)
-            })
-            || self.transaction_series.values().any(|s| {
-                series_needs_ensure(s.start, &s.rule, s.next_index, s.stopped_before, through)
-            })
+            .flatten();
+        Event {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            start: date,
+            end,
+            start_time: self.start_time,
+            end_time: self.end_time,
+            timezone: self.timezone.clone(),
+            location: self.location.clone(),
+            url: self.url.clone(),
+            ics_uid: self.ics_uid.clone(),
+            color: self.color,
+            occurrence: Some(occurrence),
+        }
     }
-    pub fn ensure(&mut self, through: Date) -> Result<bool> {
-        let mut changed = false;
-        for series in self.series.values_mut() {
-            let cursor = series.next_index;
-            while let Some(task) = series.next_task(through, &mut self.next_id)? {
-                self.tasks.insert(task.id, task);
-            }
-            changed |= cursor != series.next_index;
-        }
-        for series in self.event_series.values_mut() {
-            let cursor = series.next_index;
-            while let Some(event) = series.next_event(through, &mut self.next_id)? {
-                self.events.insert(event.id, event);
-            }
-            changed |= cursor != series.next_index;
-        }
-        for series in self.reminder_series.values_mut() {
-            let cursor = series.next_index;
-            while let Some(reminder) = series.next_reminder(through, &mut self.next_id)? {
-                self.reminders.insert(reminder.id, reminder);
-            }
-            changed |= cursor != series.next_index;
-        }
-        for series in self.transaction_series.values_mut() {
-            let cursor = series.next_index;
-            while let Some(tx) = series.next_transaction(through, &mut self.next_id)? {
-                self.transactions.insert(tx.id, tx);
-            }
-            changed |= cursor != series.next_index;
-        }
-        Ok(changed)
+    fn validate_draft(draft: &EventDraft) -> Result<()> {
+        draft.validate()
     }
-
-    pub(crate) fn generate_new_series(
-        &mut self,
-        id: Id,
-        through: Date,
-        first_done: bool,
-    ) -> Result<()> {
-        let Some(series) = self.series.get_mut(&id) else {
-            return Ok(());
-        };
-        let through = series
-            .rule
-            .at(series.start, 0)
-            .map_or(through, |first| through.max(first));
-        while let Some(mut task) = series.next_task(through, &mut self.next_id)? {
-            task.done = first_done && series.next_index == 1;
-            self.tasks.insert(task.id, task);
-        }
-        Ok(())
+    fn draft_has_rule(draft: &EventDraft) -> bool {
+        draft.rule.is_some()
     }
-
-    pub fn ensure_next(&mut self, today: Date) -> Result<bool> {
-        let mut changed = false;
-        if !self.series.is_empty() {
-            let available: BTreeSet<_> = self
-                .tasks
-                .values()
-                .filter(|t| !t.done && t.due.is_some_and(|d| d >= today))
-                .filter_map(|t| t.occurrence.as_ref().map(|o| o.series))
-                .collect();
-            for series in self
-                .series
-                .values_mut()
-                .filter(|s| !available.contains(&s.id))
-            {
-                let cursor = series.next_index;
-                while let Some(task) = series.next_task(Date::MAX, &mut self.next_id)? {
-                    let upcoming = task.due.is_some_and(|date| date >= today);
-                    self.tasks.insert(task.id, task);
-                    if upcoming {
-                        break;
-                    }
-                }
-                changed |= cursor != series.next_index;
-            }
-        }
-        if !self.event_series.is_empty() {
-            let available: BTreeSet<_> = self
-                .events
-                .values()
-                .filter(|e| e.end_date() >= today)
-                .filter_map(|e| e.occurrence.as_ref().map(|o| o.series))
-                .collect();
-            for series in self
-                .event_series
-                .values_mut()
-                .filter(|s| !available.contains(&s.id))
-            {
-                let cursor = series.next_index;
-                while let Some(event) = series.next_event(Date::MAX, &mut self.next_id)? {
-                    let upcoming = event.end_date() >= today;
-                    self.events.insert(event.id, event);
-                    if upcoming {
-                        break;
-                    }
-                }
-                changed |= cursor != series.next_index;
-            }
-        }
-        if !self.reminder_series.is_empty() {
-            let available: BTreeSet<_> = self
-                .reminders
-                .values()
-                .filter(|r| r.effective_date() > today)
-                .filter_map(|r| r.occurrence.as_ref().map(|o| o.series))
-                .collect();
-            for series in self
-                .reminder_series
-                .values_mut()
-                .filter(|s| !available.contains(&s.id))
-            {
-                let cursor = series.next_index;
-                while let Some(reminder) = series.next_reminder(Date::MAX, &mut self.next_id)? {
-                    let upcoming = reminder.effective_date() > today;
-                    self.reminders.insert(reminder.id, reminder);
-                    if upcoming {
-                        break;
-                    }
-                }
-                changed |= cursor != series.next_index;
-            }
-        }
-        Ok(changed)
+    fn apply_draft(e: &mut Event, draft: &EventDraft) {
+        e.title = draft.title.trim().into();
+        e.notes = draft.notes.clone();
+        e.start = draft.start;
+        e.end = draft.normalized_end();
+        e.start_time = draft.start_time;
+        e.end_time = draft.end_time;
+        e.timezone = draft.timezone.clone();
+        e.location = draft.location.clone();
+        e.url = draft.url.clone();
+        e.color = draft.color;
     }
-    pub fn toggle(&mut self, id: Id) -> Result<()> {
-        let t = self.tasks.get_mut(&id).ok_or("Task no longer exists.")?;
-        t.done = !t.done;
-        Ok(())
-    }
-    pub fn edit(&mut self, id: Id, draft: &Draft, future: bool, through: Date) -> Result<()> {
-        self.edit_with_replacement(id, draft, future, through)
-            .map(|_| ())
-    }
-    pub(crate) fn edit_with_replacement(
-        &mut self,
-        id: Id,
-        draft: &Draft,
-        future: bool,
-        through: Date,
-    ) -> Result<Option<Id>> {
-        draft.validate()?;
-        let finance = draft.finance.as_ref().map(FinanceEntry::normalized);
-        let (was_done, occurrence) = {
-            let t = self.tasks.get_mut(&id).ok_or("Task no longer exists.")?;
-            if matches!(
-                (&t.occurrence, future, &draft.rule),
-                (Some(_), false, _) | (None, _, None)
-            ) {
-                t.title = draft.title.trim().into();
-                t.notes = draft.notes.clone();
-                t.due = draft.due;
-                t.due_time = draft.due_time;
-                t.timezone = draft.timezone.clone();
-                t.location = draft.location.clone();
-                t.url = draft.url.clone();
-                t.priority = draft.priority;
-                t.finance = finance;
-                if let Some(o) = &mut t.occurrence {
-                    o.modified = true;
-                }
-                return Ok(None);
-            }
-            (t.done, t.occurrence.clone())
-        };
-        if let Some(o) = occurrence {
-            let protected: Vec<_> = self
-                .tasks
-                .values()
-                .filter(|t| {
-                    t.occurrence.as_ref().is_some_and(|x| {
-                        x.series == o.series && x.index > o.index && (t.done || x.modified)
-                    })
-                })
-                .map(|t| t.id)
-                .collect();
-            self.remove(id, true)?;
-            let replacement = self.add(draft)?;
-            if draft.rule.is_some() {
-                for tid in protected {
-                    if let Some(t) = self.tasks.get_mut(&tid)
-                        && let Some(previous) = t.occurrence.as_mut()
-                    {
-                        previous.series = replacement;
-                        previous.index -= o.index;
-                        previous.modified = true;
-                        if let Some(series) = self.series.get_mut(&replacement) {
-                            series.excluded.insert(previous.index);
-                        }
-                    }
-                }
-                self.generate_new_series(replacement, through, was_done)?;
-            } else if let Some(replaced) = self.tasks.get_mut(&replacement) {
-                replaced.done = was_done;
-            }
-            return Ok(Some(replacement));
-        }
-        self.tasks.remove(&id);
-        let series = self.add(draft)?;
-        self.generate_new_series(series, through, was_done)?;
-        Ok(Some(series))
-    }
-    pub fn remove(&mut self, id: Id, future: bool) -> Result<()> {
-        let occurrence = self
-            .tasks
-            .get(&id)
-            .ok_or("Task no longer exists.")?
-            .occurrence
-            .clone();
-        if future && let Some(o) = occurrence {
-            let s = self
-                .series
-                .get_mut(&o.series)
-                .ok_or("Missing recurring schedule.")?;
-            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
-            self.tasks.retain(|tid, t| {
-                *tid != id
-                    && (!t
-                        .occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
-                        || t.done
-                        || t.occurrence.as_ref().is_some_and(|x| x.modified))
-            });
-        } else {
-            self.tasks.remove(&id);
-        }
-        Ok(())
-    }
-
-    pub fn add_transaction(&mut self, draft: &TransactionDraft) -> Result<Id> {
-        draft.validate()?;
-        let id = self.id()?;
-        let finance = draft.finance.normalized();
-        if let Some(rule) = &draft.rule {
-            self.transaction_series.insert(
-                id,
-                TransactionSeries {
-                    id,
-                    title: draft.title.trim().into(),
-                    notes: draft.notes.clone(),
-                    start: draft.date,
-                    rule: rule.clone(),
-                    next_index: 0,
-                    stopped_before: None,
-                    excluded: BTreeSet::new(),
-                    finance,
-                },
-            );
-        } else {
-            self.transactions.insert(
-                id,
-                Transaction {
-                    id,
-                    title: draft.title.trim().into(),
-                    notes: draft.notes.clone(),
-                    date: draft.date,
-                    finance,
-                    occurrence: None,
-                },
-            );
-        }
-        Ok(id)
-    }
-
-    pub(crate) fn generate_new_transaction_series(&mut self, id: Id, through: Date) -> Result<()> {
-        let Some(series) = self.transaction_series.get_mut(&id) else {
-            return Ok(());
-        };
-        let through = series
-            .rule
-            .at(series.start, 0)
-            .map_or(through, |first| through.max(first));
-        while let Some(tx) = series.next_transaction(through, &mut self.next_id)? {
-            self.transactions.insert(tx.id, tx);
-        }
-        Ok(())
-    }
-
-    pub fn edit_transaction(
-        &mut self,
-        id: Id,
-        draft: &TransactionDraft,
-        future: bool,
-        through: Date,
-    ) -> Result<()> {
-        draft.validate()?;
-        let finance = draft.finance.normalized();
-        let occurrence = {
-            let t = self
-                .transactions
-                .get_mut(&id)
-                .ok_or("Transaction no longer exists.")?;
-            if matches!(
-                (&t.occurrence, future, &draft.rule),
-                (Some(_), false, _) | (None, _, None)
-            ) {
-                t.title = draft.title.trim().into();
-                t.notes = draft.notes.clone();
-                t.date = draft.date;
-                t.finance = finance;
-                if let Some(o) = &mut t.occurrence {
-                    o.modified = true;
-                }
-                return Ok(());
-            }
-            t.occurrence.clone()
-        };
-        if let Some(o) = occurrence {
-            let protected: Vec<_> = self
-                .transactions
-                .values()
-                .filter(|t| {
-                    t.occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index > o.index && x.modified)
-                })
-                .map(|t| t.id)
-                .collect();
-            self.remove_transaction(id, true)?;
-            let replacement = self.add_transaction(draft)?;
-            if draft.rule.is_some() {
-                for tid in protected {
-                    if let Some(t) = self.transactions.get_mut(&tid)
-                        && let Some(previous) = t.occurrence.as_mut()
-                    {
-                        previous.series = replacement;
-                        previous.index -= o.index;
-                        previous.modified = true;
-                        if let Some(series) = self.transaction_series.get_mut(&replacement) {
-                            series.excluded.insert(previous.index);
-                        }
-                    }
-                }
-                self.generate_new_transaction_series(replacement, through)?;
-            }
-            return Ok(());
-        }
-        self.transactions.remove(&id);
-        let series = self.add_transaction(draft)?;
-        self.generate_new_transaction_series(series, through)?;
-        Ok(())
-    }
-
-    pub fn remove_transaction(&mut self, id: Id, future: bool) -> Result<()> {
-        let occurrence = self
-            .transactions
-            .get(&id)
-            .ok_or("Transaction no longer exists.")?
-            .occurrence
-            .clone();
-        if future && let Some(o) = occurrence {
-            let s = self
-                .transaction_series
-                .get_mut(&o.series)
-                .ok_or("Missing recurring schedule.")?;
-            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
-            self.transactions.retain(|tid, t| {
-                *tid != id
-                    && (!t
-                        .occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
-                        || t.occurrence.as_ref().is_some_and(|x| x.modified))
-            });
-        } else {
-            self.transactions.remove(&id);
-        }
-        Ok(())
-    }
-
-    pub fn convert_task_to_transaction(
-        &mut self,
-        id: Id,
-        draft: &TransactionDraft,
-        future: bool,
-        through: Date,
+    fn insert_draft(
+        items: &mut BTreeMap<Id, Event>,
+        series_map: &mut BTreeMap<Id, Self>,
+        next_id: &mut Id,
+        draft: &EventDraft,
     ) -> Result<Id> {
         draft.validate()?;
-        if !self.tasks.contains_key(&id) {
-            return Err("Task no longer exists.".into());
-        }
-        self.remove(id, future)?;
-        let new_id = self.add_transaction(draft)?;
-        if draft.rule.is_some() {
-            self.generate_new_transaction_series(new_id, through)?;
-        }
-        Ok(new_id)
-    }
-
-    pub fn convert_transaction_to_task(
-        &mut self,
-        id: Id,
-        draft: &Draft,
-        future: bool,
-        through: Date,
-    ) -> Result<Id> {
-        draft.validate()?;
-        if !self.transactions.contains_key(&id) {
-            return Err("Transaction no longer exists.".into());
-        }
-        self.remove_transaction(id, future)?;
-        let new_id = self.add(draft)?;
-        if draft.rule.is_some() {
-            self.generate_new_series(new_id, through, false)?;
-        }
-        Ok(new_id)
-    }
-
-    pub fn add_event(&mut self, draft: &EventDraft) -> Result<Id> {
-        draft.validate()?;
-        let id = self.id()?;
+        let id = alloc_id(next_id)?;
         let end = draft.normalized_end();
         if let Some(rule) = &draft.rule {
-            self.event_series.insert(
+            series_map.insert(
                 id,
                 EventSeries {
                     id,
@@ -1868,7 +1424,7 @@ impl Store {
                 },
             );
         } else {
-            self.events.insert(
+            items.insert(
                 id,
                 Event {
                     id,
@@ -1889,124 +1445,51 @@ impl Store {
         }
         Ok(id)
     }
+}
 
-    pub(crate) fn generate_new_event_series(&mut self, id: Id, through: Date) -> Result<()> {
-        let Some(series) = self.event_series.get_mut(&id) else {
-            return Ok(());
-        };
-        let through = series
-            .rule
-            .at(series.start, 0)
-            .map_or(through, |first| through.max(first));
-        while let Some(event) = series.next_event(through, &mut self.next_id)? {
-            self.events.insert(event.id, event);
+impl RecurringSeries for ReminderSeries {
+    type Item = Reminder;
+    type Draft = ReminderDraft;
+    const MISSING_ERR: &'static str = "Reminder no longer exists.";
+    impl_series_fields!();
+    fn materialize(&self, id: Id, date: Date, occurrence: Occurrence) -> Reminder {
+        Reminder {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            date,
+            time: self.time,
+            timezone: self.timezone.clone(),
+            location: self.location.clone(),
+            url: self.url.clone(),
+            occurrence: Some(occurrence),
         }
-        Ok(())
     }
-
-    pub fn edit_event(
-        &mut self,
-        id: Id,
-        draft: &EventDraft,
-        future: bool,
-        through: Date,
-    ) -> Result<()> {
+    fn validate_draft(draft: &ReminderDraft) -> Result<()> {
+        draft.validate()
+    }
+    fn draft_has_rule(draft: &ReminderDraft) -> bool {
+        draft.rule.is_some()
+    }
+    fn apply_draft(r: &mut Reminder, draft: &ReminderDraft) {
+        r.title = draft.title.trim().into();
+        r.notes = draft.notes.clone();
+        r.date = draft.date;
+        r.time = draft.time;
+        r.timezone = draft.timezone.clone();
+        r.location = draft.location.clone();
+        r.url = draft.url.clone();
+    }
+    fn insert_draft(
+        items: &mut BTreeMap<Id, Reminder>,
+        series_map: &mut BTreeMap<Id, Self>,
+        next_id: &mut Id,
+        draft: &ReminderDraft,
+    ) -> Result<Id> {
         draft.validate()?;
-        let end = draft.normalized_end();
-        let occurrence = {
-            let e = self
-                .events
-                .get_mut(&id)
-                .ok_or("Event no longer exists.")?;
-            if matches!(
-                (&e.occurrence, future, &draft.rule),
-                (Some(_), false, _) | (None, _, None)
-            ) {
-                e.title = draft.title.trim().into();
-                e.notes = draft.notes.clone();
-                e.start = draft.start;
-                e.end = end;
-                e.start_time = draft.start_time;
-                e.end_time = draft.end_time;
-                e.timezone = draft.timezone.clone();
-                e.location = draft.location.clone();
-                e.url = draft.url.clone();
-                e.color = draft.color;
-                if let Some(o) = &mut e.occurrence {
-                    o.modified = true;
-                }
-                return Ok(());
-            }
-            e.occurrence.clone()
-        };
-        if let Some(o) = occurrence {
-            let protected: Vec<_> = self
-                .events
-                .values()
-                .filter(|e| {
-                    e.occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index > o.index && x.modified)
-                })
-                .map(|e| e.id)
-                .collect();
-            self.remove_event(id, true)?;
-            let replacement = self.add_event(draft)?;
-            if draft.rule.is_some() {
-                for eid in protected {
-                    if let Some(e) = self.events.get_mut(&eid)
-                        && let Some(previous) = e.occurrence.as_mut()
-                    {
-                        previous.series = replacement;
-                        previous.index -= o.index;
-                        previous.modified = true;
-                        if let Some(series) = self.event_series.get_mut(&replacement) {
-                            series.excluded.insert(previous.index);
-                        }
-                    }
-                }
-                self.generate_new_event_series(replacement, through)?;
-            }
-            return Ok(());
-        }
-        self.events.remove(&id);
-        let series = self.add_event(draft)?;
-        self.generate_new_event_series(series, through)?;
-        Ok(())
-    }
-
-    pub fn remove_event(&mut self, id: Id, future: bool) -> Result<()> {
-        let occurrence = self
-            .events
-            .get(&id)
-            .ok_or("Event no longer exists.")?
-            .occurrence
-            .clone();
-        if future && let Some(o) = occurrence {
-            let s = self
-                .event_series
-                .get_mut(&o.series)
-                .ok_or("Missing recurring schedule.")?;
-            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
-            self.events.retain(|eid, e| {
-                *eid != id
-                    && (!e
-                        .occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
-                        || e.occurrence.as_ref().is_some_and(|x| x.modified))
-            });
-        } else {
-            self.events.remove(&id);
-        }
-        Ok(())
-    }
-
-    pub fn add_reminder(&mut self, draft: &ReminderDraft) -> Result<Id> {
-        draft.validate()?;
-        let id = self.id()?;
+        let id = alloc_id(next_id)?;
         if let Some(rule) = &draft.rule {
-            self.reminder_series.insert(
+            series_map.insert(
                 id,
                 ReminderSeries {
                     id,
@@ -2024,7 +1507,7 @@ impl Store {
                 },
             );
         } else {
-            self.reminders.insert(
+            items.insert(
                 id,
                 Reminder {
                     id,
@@ -2041,19 +1524,535 @@ impl Store {
         }
         Ok(id)
     }
+}
 
-    pub(crate) fn generate_new_reminder_series(&mut self, id: Id, through: Date) -> Result<()> {
-        let Some(series) = self.reminder_series.get_mut(&id) else {
-            return Ok(());
-        };
-        let through = series
-            .rule
-            .at(series.start, 0)
-            .map_or(through, |first| through.max(first));
-        while let Some(reminder) = series.next_reminder(through, &mut self.next_id)? {
-            self.reminders.insert(reminder.id, reminder);
+impl RecurringSeries for TransactionSeries {
+    type Item = Transaction;
+    type Draft = TransactionDraft;
+    const MISSING_ERR: &'static str = "Transaction no longer exists.";
+    impl_series_fields!();
+    fn materialize(&self, id: Id, date: Date, occurrence: Occurrence) -> Transaction {
+        Transaction {
+            id,
+            title: self.title.clone(),
+            notes: self.notes.clone(),
+            date,
+            finance: self.finance.clone(),
+            occurrence: Some(occurrence),
+        }
+    }
+    fn validate_draft(draft: &TransactionDraft) -> Result<()> {
+        draft.validate()
+    }
+    fn draft_has_rule(draft: &TransactionDraft) -> bool {
+        draft.rule.is_some()
+    }
+    fn apply_draft(t: &mut Transaction, draft: &TransactionDraft) {
+        t.title = draft.title.trim().into();
+        t.notes = draft.notes.clone();
+        t.date = draft.date;
+        t.finance = draft.finance.normalized();
+    }
+    fn insert_draft(
+        items: &mut BTreeMap<Id, Transaction>,
+        series_map: &mut BTreeMap<Id, Self>,
+        next_id: &mut Id,
+        draft: &TransactionDraft,
+    ) -> Result<Id> {
+        draft.validate()?;
+        let id = alloc_id(next_id)?;
+        let finance = draft.finance.normalized();
+        if let Some(rule) = &draft.rule {
+            series_map.insert(
+                id,
+                TransactionSeries {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    start: draft.date,
+                    rule: rule.clone(),
+                    next_index: 0,
+                    stopped_before: None,
+                    excluded: BTreeSet::new(),
+                    finance,
+                },
+            );
+        } else {
+            items.insert(
+                id,
+                Transaction {
+                    id,
+                    title: draft.title.trim().into(),
+                    notes: draft.notes.clone(),
+                    date: draft.date,
+                    finance,
+                    occurrence: None,
+                },
+            );
+        }
+        Ok(id)
+    }
+}
+
+fn validate_collection<S: RecurringSeries>(
+    items: &BTreeMap<Id, S::Item>,
+    series_map: &BTreeMap<Id, S>,
+    next_id: Id,
+    seen_ids: &mut BTreeSet<Id>,
+    errs: (&str, &str, &str),
+    validate_item: impl Fn(&S::Item) -> Result<()>,
+    validate_series: impl Fn(&S) -> Result<()>,
+) -> Result<()> {
+    let mut check_id = |key: Id, item_id: Id, err: &str| -> Result<()> {
+        if key != item_id || key >= next_id || !seen_ids.insert(key) {
+            return Err(err.into());
         }
         Ok(())
+    };
+    let mut slots = BTreeSet::new();
+    for (&id, item) in items {
+        check_id(id, item.id(), errs.0)?;
+        validate_item(item)?;
+        if let Some(o) = item.occurrence()
+            && (!series_map.contains_key(&o.series) || !slots.insert((o.series, o.index)))
+        {
+            return Err(errs.2.into());
+        }
+    }
+    for (&id, series) in series_map {
+        check_id(id, series.id(), errs.1)?;
+        validate_series(series)?;
+    }
+    Ok(())
+}
+
+fn ensure_collection<S: RecurringSeries>(
+    items: &mut BTreeMap<Id, S::Item>,
+    series_map: &mut BTreeMap<Id, S>,
+    next_id: &mut Id,
+    through: Date,
+) -> Result<bool> {
+    let mut changed = false;
+    for series in series_map.values_mut() {
+        let cursor = series.next_index();
+        while let Some(item) = series.next_item(through, next_id)? {
+            items.insert(item.id(), item);
+        }
+        changed |= cursor != series.next_index();
+    }
+    Ok(changed)
+}
+
+fn generate_series<S: RecurringSeries>(
+    items: &mut BTreeMap<Id, S::Item>,
+    series_map: &mut BTreeMap<Id, S>,
+    next_id: &mut Id,
+    id: Id,
+    through: Date,
+    first_done: bool,
+) -> Result<()> {
+    let Some(series) = series_map.get_mut(&id) else {
+        return Ok(());
+    };
+    let through = series
+        .rule()
+        .at(series.start(), 0)
+        .map_or(through, |first| through.max(first));
+    while let Some(mut item) = series.next_item(through, next_id)? {
+        if first_done && series.next_index() == 1 {
+            item.set_done(true);
+        }
+        items.insert(item.id(), item);
+    }
+    Ok(())
+}
+
+fn ensure_next_collection<S: RecurringSeries>(
+    items: &mut BTreeMap<Id, S::Item>,
+    series_map: &mut BTreeMap<Id, S>,
+    next_id: &mut Id,
+    is_upcoming: impl Fn(&S::Item) -> bool,
+) -> Result<bool> {
+    if series_map.is_empty() {
+        return Ok(false);
+    }
+    let available: BTreeSet<_> = items
+        .values()
+        .filter(|item| is_upcoming(item))
+        .filter_map(|item| item.occurrence().map(|o| o.series))
+        .collect();
+    let mut changed = false;
+    for series in series_map.values_mut().filter(|s| !available.contains(&s.id())) {
+        let cursor = series.next_index();
+        while let Some(item) = series.next_item(Date::MAX, next_id)? {
+            let upcoming = is_upcoming(&item);
+            items.insert(item.id(), item);
+            if upcoming {
+                break;
+            }
+        }
+        changed |= cursor != series.next_index();
+    }
+    Ok(changed)
+}
+
+fn remove_from<S: RecurringSeries>(
+    items: &mut BTreeMap<Id, S::Item>,
+    series_map: &mut BTreeMap<Id, S>,
+    id: Id,
+    future: bool,
+) -> Result<()> {
+    let occurrence = items.get(&id).ok_or(S::MISSING_ERR)?.occurrence().cloned();
+    if future && let Some(o) = occurrence {
+        let s = series_map
+            .get_mut(&o.series)
+            .ok_or("Missing recurring schedule.")?;
+        let stop = s.stopped_before_mut();
+        *stop = Some(stop.unwrap_or(u32::MAX).min(o.index));
+        items.retain(|iid, item| {
+            *iid != id
+                && (!item
+                    .occurrence()
+                    .is_some_and(|x| x.series == o.series && x.index >= o.index)
+                    || item.is_protected())
+        });
+    } else {
+        items.remove(&id);
+    }
+    Ok(())
+}
+
+fn edit_in<S: RecurringSeries>(
+    items: &mut BTreeMap<Id, S::Item>,
+    series_map: &mut BTreeMap<Id, S>,
+    next_id: &mut Id,
+    id: Id,
+    draft: &S::Draft,
+    future: bool,
+    through: Date,
+) -> Result<Option<Id>> {
+    S::validate_draft(draft)?;
+    let has_rule = S::draft_has_rule(draft);
+    let (was_done, occurrence) = {
+        let item = items.get_mut(&id).ok_or(S::MISSING_ERR)?;
+        if matches!((item.occurrence(), future, has_rule), (Some(_), false, _) | (None, _, false)) {
+            S::apply_draft(item, draft);
+            if let Some(o) = item.occurrence_mut() {
+                o.modified = true;
+            }
+            return Ok(None);
+        }
+        (item.is_done(), item.occurrence().cloned())
+    };
+    if let Some(o) = occurrence {
+        let protected: Vec<_> = items
+            .values()
+            .filter(|item| {
+                item.occurrence()
+                    .is_some_and(|x| x.series == o.series && x.index > o.index)
+                    && item.is_protected()
+            })
+            .map(RecurringItem::id)
+            .collect();
+        remove_from::<S>(items, series_map, id, true)?;
+        let replacement = S::insert_draft(items, series_map, next_id, draft)?;
+        if has_rule {
+            for pid in protected {
+                if let Some(item) = items.get_mut(&pid)
+                    && let Some(previous) = item.occurrence_mut()
+                {
+                    previous.series = replacement;
+                    previous.index -= o.index;
+                    previous.modified = true;
+                    if let Some(series) = series_map.get_mut(&replacement) {
+                        series.excluded_mut().insert(previous.index);
+                    }
+                }
+            }
+            generate_series(items, series_map, next_id, replacement, through, was_done)?;
+        } else if was_done && let Some(replaced) = items.get_mut(&replacement) {
+            replaced.set_done(true);
+        }
+        return Ok(Some(replacement));
+    }
+    items.remove(&id);
+    let series = S::insert_draft(items, series_map, next_id, draft)?;
+    generate_series(items, series_map, next_id, series, through, was_done)?;
+    Ok(Some(series))
+}
+
+impl Store {
+    pub fn validate(&self) -> Result<()> {
+        if self.version != 3 {
+            return Err("Unsupported task file; choose a new JSON path.".into());
+        }
+        if self.next_id == 0 {
+            return Err("Invalid next task ID.".into());
+        }
+        let mut seen_ids = BTreeSet::new();
+        validate_collection(
+            &self.tasks,
+            &self.series,
+            self.next_id,
+            &mut seen_ids,
+            (
+                "Invalid task ID.",
+                "Invalid series ID.",
+                "Invalid or duplicate recurring occurrence.",
+            ),
+            |t| validate_fields(&t.title, t.priority, t.due, None, t.finance.as_ref()),
+            |s| {
+                validate_fields(
+                    &s.title,
+                    s.priority,
+                    Some(s.start),
+                    Some(&s.rule),
+                    s.finance.as_ref(),
+                )
+            },
+        )?;
+        validate_collection(
+            &self.events,
+            &self.event_series,
+            self.next_id,
+            &mut seen_ids,
+            (
+                "Invalid event ID.",
+                "Invalid event series ID.",
+                "Invalid or duplicate recurring event occurrence.",
+            ),
+            |e| validate_event_fields(&e.title, e.start, e.end, None),
+            |s| {
+                let end = (s.span_days_extra > 0)
+                    .then(|| s.start.checked_add_signed(Duration::days(i64::from(s.span_days_extra))))
+                    .flatten();
+                if s.span_days_extra >= MAX_EVENT_SPAN_DAYS {
+                    return Err(format!(
+                        "Events can span at most {MAX_EVENT_SPAN_DAYS} days."
+                    ));
+                }
+                validate_event_fields(&s.title, s.start, end, Some(&s.rule))
+            },
+        )?;
+        validate_collection(
+            &self.reminders,
+            &self.reminder_series,
+            self.next_id,
+            &mut seen_ids,
+            (
+                "Invalid reminder ID.",
+                "Invalid reminder series ID.",
+                "Invalid or duplicate recurring reminder occurrence.",
+            ),
+            |r| validate_reminder_fields(&r.title, r.date, None),
+            |s| validate_reminder_fields(&s.title, s.start, Some(&s.rule)),
+        )?;
+        validate_collection(
+            &self.transactions,
+            &self.transaction_series,
+            self.next_id,
+            &mut seen_ids,
+            (
+                "Invalid transaction ID.",
+                "Invalid transaction series ID.",
+                "Invalid or duplicate recurring transaction occurrence.",
+            ),
+            |t| validate_transaction_fields(&t.title, t.date, None, &t.finance),
+            |s| validate_transaction_fields(&s.title, s.start, Some(&s.rule), &s.finance),
+        )?;
+        Ok(())
+    }
+
+    pub fn add(&mut self, draft: &Draft) -> Result<Id> {
+        Series::insert_draft(&mut self.tasks, &mut self.series, &mut self.next_id, draft)
+    }
+
+    pub(crate) fn needs_ensure(&self, through: Date) -> bool {
+        self.series.values().any(|s| s.needs_ensure(through))
+            || self.event_series.values().any(|s| s.needs_ensure(through))
+            || self.reminder_series.values().any(|s| s.needs_ensure(through))
+            || self.transaction_series.values().any(|s| s.needs_ensure(through))
+    }
+
+    pub fn ensure(&mut self, through: Date) -> Result<bool> {
+        let mut changed = ensure_collection(&mut self.tasks, &mut self.series, &mut self.next_id, through)?;
+        changed |= ensure_collection(&mut self.events, &mut self.event_series, &mut self.next_id, through)?;
+        changed |= ensure_collection(&mut self.reminders, &mut self.reminder_series, &mut self.next_id, through)?;
+        changed |= ensure_collection(&mut self.transactions, &mut self.transaction_series, &mut self.next_id, through)?;
+        Ok(changed)
+    }
+
+    pub(crate) fn generate_new_series(
+        &mut self,
+        id: Id,
+        through: Date,
+        first_done: bool,
+    ) -> Result<()> {
+        generate_series(&mut self.tasks, &mut self.series, &mut self.next_id, id, through, first_done)
+    }
+
+    pub fn ensure_next(&mut self, today: Date) -> Result<bool> {
+        let mut changed = ensure_next_collection(
+            &mut self.tasks,
+            &mut self.series,
+            &mut self.next_id,
+            |t| !t.done && t.due.is_some_and(|d| d >= today),
+        )?;
+        changed |= ensure_next_collection(
+            &mut self.events,
+            &mut self.event_series,
+            &mut self.next_id,
+            |e| e.end_date() >= today,
+        )?;
+        changed |= ensure_next_collection(
+            &mut self.reminders,
+            &mut self.reminder_series,
+            &mut self.next_id,
+            |r| r.effective_date() > today,
+        )?;
+        Ok(changed)
+    }
+
+    pub fn toggle(&mut self, id: Id) -> Result<()> {
+        let t = self.tasks.get_mut(&id).ok_or("Task no longer exists.")?;
+        t.done = !t.done;
+        Ok(())
+    }
+
+    pub fn edit(&mut self, id: Id, draft: &Draft, future: bool, through: Date) -> Result<()> {
+        self.edit_with_replacement(id, draft, future, through).map(|_| ())
+    }
+
+    pub(crate) fn edit_with_replacement(
+        &mut self,
+        id: Id,
+        draft: &Draft,
+        future: bool,
+        through: Date,
+    ) -> Result<Option<Id>> {
+        edit_in(&mut self.tasks, &mut self.series, &mut self.next_id, id, draft, future, through)
+    }
+
+    pub fn remove(&mut self, id: Id, future: bool) -> Result<()> {
+        remove_from(&mut self.tasks, &mut self.series, id, future)
+    }
+
+    pub fn add_transaction(&mut self, draft: &TransactionDraft) -> Result<Id> {
+        TransactionSeries::insert_draft(
+            &mut self.transactions,
+            &mut self.transaction_series,
+            &mut self.next_id,
+            draft,
+        )
+    }
+
+    pub(crate) fn generate_new_transaction_series(&mut self, id: Id, through: Date) -> Result<()> {
+        generate_series(
+            &mut self.transactions,
+            &mut self.transaction_series,
+            &mut self.next_id,
+            id,
+            through,
+            false,
+        )
+    }
+
+    pub fn edit_transaction(
+        &mut self,
+        id: Id,
+        draft: &TransactionDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<()> {
+        edit_in(
+            &mut self.transactions,
+            &mut self.transaction_series,
+            &mut self.next_id,
+            id,
+            draft,
+            future,
+            through,
+        )
+        .map(|_| ())
+    }
+
+    pub fn remove_transaction(&mut self, id: Id, future: bool) -> Result<()> {
+        remove_from(&mut self.transactions, &mut self.transaction_series, id, future)
+    }
+
+    pub fn convert_task_to_transaction(
+        &mut self,
+        id: Id,
+        draft: &TransactionDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<Id> {
+        draft.validate()?;
+        self.remove(id, future)?;
+        let new_id = self.add_transaction(draft)?;
+        if draft.rule.is_some() {
+            self.generate_new_transaction_series(new_id, through)?;
+        }
+        Ok(new_id)
+    }
+
+    pub fn convert_transaction_to_task(
+        &mut self,
+        id: Id,
+        draft: &Draft,
+        future: bool,
+        through: Date,
+    ) -> Result<Id> {
+        draft.validate()?;
+        self.remove_transaction(id, future)?;
+        let new_id = self.add(draft)?;
+        if draft.rule.is_some() {
+            self.generate_new_series(new_id, through, false)?;
+        }
+        Ok(new_id)
+    }
+
+    pub fn add_event(&mut self, draft: &EventDraft) -> Result<Id> {
+        EventSeries::insert_draft(&mut self.events, &mut self.event_series, &mut self.next_id, draft)
+    }
+
+    pub(crate) fn generate_new_event_series(&mut self, id: Id, through: Date) -> Result<()> {
+        generate_series(&mut self.events, &mut self.event_series, &mut self.next_id, id, through, false)
+    }
+
+    pub fn edit_event(
+        &mut self,
+        id: Id,
+        draft: &EventDraft,
+        future: bool,
+        through: Date,
+    ) -> Result<()> {
+        edit_in(&mut self.events, &mut self.event_series, &mut self.next_id, id, draft, future, through)
+            .map(|_| ())
+    }
+
+    pub fn remove_event(&mut self, id: Id, future: bool) -> Result<()> {
+        remove_from(&mut self.events, &mut self.event_series, id, future)
+    }
+
+    pub fn add_reminder(&mut self, draft: &ReminderDraft) -> Result<Id> {
+        ReminderSeries::insert_draft(
+            &mut self.reminders,
+            &mut self.reminder_series,
+            &mut self.next_id,
+            draft,
+        )
+    }
+
+    pub(crate) fn generate_new_reminder_series(&mut self, id: Id, through: Date) -> Result<()> {
+        generate_series(
+            &mut self.reminders,
+            &mut self.reminder_series,
+            &mut self.next_id,
+            id,
+            through,
+            false,
+        )
     }
 
     pub fn edit_reminder(
@@ -2063,91 +2062,20 @@ impl Store {
         future: bool,
         through: Date,
     ) -> Result<()> {
-        draft.validate()?;
-        let occurrence = {
-            let r = self
-                .reminders
-                .get_mut(&id)
-                .ok_or("Reminder no longer exists.")?;
-            if matches!(
-                (&r.occurrence, future, &draft.rule),
-                (Some(_), false, _) | (None, _, None)
-            ) {
-                r.title = draft.title.trim().into();
-                r.notes = draft.notes.clone();
-                r.date = draft.date;
-                r.time = draft.time;
-                r.timezone = draft.timezone.clone();
-                r.location = draft.location.clone();
-                r.url = draft.url.clone();
-                if let Some(o) = &mut r.occurrence {
-                    o.modified = true;
-                }
-                return Ok(());
-            }
-            r.occurrence.clone()
-        };
-        if let Some(o) = occurrence {
-            let protected: Vec<_> = self
-                .reminders
-                .values()
-                .filter(|r| {
-                    r.occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index > o.index && x.modified)
-                })
-                .map(|r| r.id)
-                .collect();
-            self.remove_reminder(id, true)?;
-            let replacement = self.add_reminder(draft)?;
-            if draft.rule.is_some() {
-                for rid in protected {
-                    if let Some(r) = self.reminders.get_mut(&rid)
-                        && let Some(previous) = r.occurrence.as_mut()
-                    {
-                        previous.series = replacement;
-                        previous.index -= o.index;
-                        previous.modified = true;
-                        if let Some(series) = self.reminder_series.get_mut(&replacement) {
-                            series.excluded.insert(previous.index);
-                        }
-                    }
-                }
-                self.generate_new_reminder_series(replacement, through)?;
-            }
-            return Ok(());
-        }
-        self.reminders.remove(&id);
-        let series = self.add_reminder(draft)?;
-        self.generate_new_reminder_series(series, through)?;
-        Ok(())
+        edit_in(
+            &mut self.reminders,
+            &mut self.reminder_series,
+            &mut self.next_id,
+            id,
+            draft,
+            future,
+            through,
+        )
+        .map(|_| ())
     }
 
     pub fn remove_reminder(&mut self, id: Id, future: bool) -> Result<()> {
-        let occurrence = self
-            .reminders
-            .get(&id)
-            .ok_or("Reminder no longer exists.")?
-            .occurrence
-            .clone();
-        if future && let Some(o) = occurrence {
-            let s = self
-                .reminder_series
-                .get_mut(&o.series)
-                .ok_or("Missing recurring schedule.")?;
-            s.stopped_before = Some(s.stopped_before.unwrap_or(u32::MAX).min(o.index));
-            self.reminders.retain(|rid, r| {
-                *rid != id
-                    && (!r
-                        .occurrence
-                        .as_ref()
-                        .is_some_and(|x| x.series == o.series && x.index >= o.index)
-                        || r.occurrence.as_ref().is_some_and(|x| x.modified))
-            });
-        } else {
-            self.reminders.remove(&id);
-        }
-        Ok(())
+        remove_from(&mut self.reminders, &mut self.reminder_series, id, future)
     }
 
     pub fn convert_task_to_event(
@@ -2158,9 +2086,6 @@ impl Store {
         through: Date,
     ) -> Result<Id> {
         draft.validate()?;
-        if !self.tasks.contains_key(&id) {
-            return Err("Task no longer exists.".into());
-        }
         self.remove(id, future)?;
         let new_id = self.add_event(draft)?;
         if draft.rule.is_some() {
@@ -2177,9 +2102,6 @@ impl Store {
         through: Date,
     ) -> Result<Id> {
         draft.validate()?;
-        if !self.events.contains_key(&id) {
-            return Err("Event no longer exists.".into());
-        }
         self.remove_event(id, future)?;
         let new_id = self.add(draft)?;
         if draft.rule.is_some() {

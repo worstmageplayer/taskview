@@ -15,16 +15,8 @@ fn sidebar_only_contains_populated_sections() {
     ] {
         app.send(Command::Add(Draft {
             title: "Task".into(),
-            notes: String::new(),
             due,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         }));
         ready(&mut app, &ctx);
         assert_eq!(app.calendar_sidebar.values.len(), 2);
@@ -65,16 +57,8 @@ fn today_sidebar_stays_on_the_current_date_and_preserves_priority_order() {
     let mut store = Store::default();
     let draft = Draft {
         title: "Today later priority".into(),
-        notes: String::new(),
         due: Some(today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let low = store.add(&draft).unwrap();
     let high = store
@@ -133,16 +117,8 @@ fn day_sidebar_retains_selected_date_tasks_across_navigation_and_series_completi
     let mut store = Store::default();
     let mut draft = Draft {
         title: "Call".into(),
-        notes: String::new(),
         due: Some(today),
-        due_time: None,
-        timezone: None,
-        location: None,
-        url: None,
-        ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let today_task = store.add(&draft).unwrap();
     draft.due = Some(today + Duration::days(1));
@@ -199,31 +175,15 @@ fn year_sidebar_can_complete_reopen_and_edit_an_overdue_task() {
     ready(&mut app, &ctx);
     app.send(Command::Add(Draft {
         title: "Overdue task".into(),
-        notes: String::new(),
         due: Some(app.today - Duration::days(2)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let id = app.sidebar_overdue[0];
     app.send(Command::Add(Draft {
         title: "Another overdue task".into(),
-        notes: String::new(),
         due: Some(app.today - Duration::days(1)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let previous_rows = app.calendar_sidebar.values.clone();
@@ -250,16 +210,9 @@ fn overdue_reopen_updates_the_sidebar_while_saving_and_rolls_back_on_failure() {
         let mut store = Store::default();
         let draft = Draft {
             title: "Meeting".into(),
-            notes: String::new(),
             due: Some(today - Duration::days(1)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
             priority: 2,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         };
         let reopened = store.add(&draft).unwrap();
         store.toggle(reopened).unwrap();
@@ -384,16 +337,8 @@ fn returning_to_calendar_refreshes_retained_overdue_cards() {
     let mut store = Store::default();
     let draft = Draft {
         title: "Old task".into(),
-        notes: String::new(),
         due: Some(today - Duration::days(1)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let id = store.add(&draft).unwrap();
     let other = store
@@ -435,16 +380,8 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
     let mut store = Store::default();
     let draft = Draft {
         title: "Past-due meeting".into(),
-        notes: String::new(),
         due: Some(overdue_date),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let overdue = store.add(&draft).unwrap();
     let later = store
@@ -517,16 +454,8 @@ fn later_keeps_tomorrows_task_when_browsing_other_months() {
     ready(&mut app, &ctx);
     app.send(Command::Add(Draft {
         title: "s".into(),
-        notes: String::new(),
         due: Some(app.today + Duration::days(1)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let id = *app
@@ -568,16 +497,7 @@ fn undated_sidebar_keeps_exact_position_when_switching_between_calendar_and_list
     ready(&mut app, &ctx);
     app.send(Command::Add(Draft {
         title: "Get a Job".into(),
-        notes: String::new(),
-        due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
 

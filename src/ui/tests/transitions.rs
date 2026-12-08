@@ -207,14 +207,8 @@ fn duplicate_titles_use_task_ids_and_completion_parts_are_retained() {
         title: "Same title".into(),
         notes: "Additional detail".into(),
         due: Some(app.selected),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
         priority: 2,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let first = store.add(&draft).unwrap();
     let second = store.add(&draft).unwrap();
@@ -364,14 +358,8 @@ fn month_and_day_share_panel_marker_and_task_anchors_with_working_controls() {
             title: "Anchored task".into(),
             notes: "Details inside the panel".into(),
             due: Some(date),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
             priority: 2,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     app.snapshot = Some(Arc::new(Snapshot::new(store, app.today)));
@@ -523,16 +511,8 @@ fn year_marker_badge_and_prepared_animation_share_exact_glyph_alignment() {
     store
         .add(&Draft {
             title: "Counted task".into(),
-            notes: String::new(),
             due: Some(today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let snapshot = Snapshot::new(store, today);
@@ -612,16 +592,8 @@ fn switching_screens_places_cards_immediately_while_the_selector_slides() {
     {
         app.send(Command::Add(Draft {
             title: title.into(),
-            notes: String::new(),
             due,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         }));
         ready(&mut app, &ctx);
     }

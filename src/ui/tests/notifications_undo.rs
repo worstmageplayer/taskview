@@ -10,17 +10,9 @@ fn show_task_reveals_offscreen_dated_and_undated_cards_from_calendar() {
     for n in 0..25 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Earlier undated task {n}"),
-                notes: String::new(),
-                due: None,
                 priority: 1,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -33,16 +25,9 @@ fn show_task_reveals_offscreen_dated_and_undated_cards_from_calendar() {
     let due = today + Duration::days(45);
     app.send(Command::Add(Draft {
         title: "Open my calendar day".into(),
-        notes: String::new(),
         due: Some(due),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
         priority: 12,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     click_label(&mut app, &ctx, "Show Task");
@@ -53,16 +38,8 @@ fn show_task_reveals_offscreen_dated_and_undated_cards_from_calendar() {
     ready(&mut app, &ctx);
     assert!(app.send(Command::Add(Draft {
         title: "Open my undated task".into(),
-        notes: String::new(),
-        due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
         priority: 12,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     })));
     ready(&mut app, &ctx);
     click_label(&mut app, &ctx, "Show Task");
@@ -121,33 +98,19 @@ fn show_task_scrolls_and_focuses_in_the_current_day_and_list() {
     for n in 0..25 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Earlier dated task {n}"),
-                notes: String::new(),
                 due: Some(today),
                 priority: 1,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
     let id = store
         .add(&Draft {
             title: "Task to reveal".into(),
-            notes: String::new(),
             due: Some(today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
             priority: 12,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let (file, _) = crate::persistence::TaskFile::open(&path).unwrap();
@@ -191,16 +154,8 @@ fn moved_task_banner_undoes_a_committed_date_edit() {
     ready(&mut app, &ctx);
     app.send(Command::Add(Draft {
         title: "Pay rent".into(),
-        notes: String::new(),
         due: Some(app.today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let task = app
@@ -247,14 +202,8 @@ fn delete_applies_directly_and_footer_undo_restores_the_same_task() {
         title: "Restore this task".into(),
         notes: "Notes survive".into(),
         due: Some(app.today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
         priority: 2,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let original = app
@@ -557,16 +506,7 @@ fn committed_storage_warning_accepts_save_and_is_visible_until_durable_reply() {
     store
         .add(&Draft {
             title: "Saved once".into(),
-            notes: String::new(),
-            due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let snapshot = Arc::new(Snapshot::new(store.clone(), app.today));
@@ -763,16 +703,9 @@ fn clicking_undo_while_pending_queues_without_relaunching_banner() {
 
     app.send(Command::Add(Draft {
         title: "Queued undo task".into(),
-        notes: String::new(),
         due: Some(app.today),
-        due_time: None,
-        timezone: None,
-        location: None,
-        url: None,
-        ics_uid: None,
         priority: 3,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let id = *app.snapshot.as_ref().unwrap().store.tasks.keys().next().unwrap();

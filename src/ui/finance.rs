@@ -1362,7 +1362,6 @@ fn render_cashflow_breakdown(
     income_categories: &[CashflowCategory],
     expense_categories: &[CashflowCategory],
 ) {
-    let row_count = breakdown_row_count(income_categories, expense_categories);
     let pad_y = BREAKDOWN_PAD_Y;
     let header_h = BREAKDOWN_HEADER_H;
     let row_h = BREAKDOWN_ROW_H;
@@ -1410,46 +1409,28 @@ fn render_cashflow_breakdown(
     );
 
     let rows_top = outer.top() + pad_y + header_h + 1.0;
-    for idx in 0..row_count {
-        let row_top = rows_top + (idx as f32) * row_h;
-        let cy = row_top + row_h * 0.5;
-        if income_categories.is_empty() {
-            if idx == 0 {
-                ui.painter().text(
-                    pos2(left_x, cy),
-                    Align2::LEFT_CENTER,
-                    "No income",
-                    FontId::proportional(12.0),
-                    MUTED,
-                );
-            }
-        } else if let Some(cat) = income_categories.get(idx) {
-            paint_breakdown_item(
-                ui,
-                ui.make_persistent_id(("cashflow_in_cat", period_key, idx)),
-                Rect::from_min_size(pos2(left_x, row_top), vec2(col_w, row_h)),
-                cat,
-                FINANCE_POSITIVE,
+    for (x, cats, empty_label, id_tag, color) in [
+        (left_x, income_categories, "No income", "cashflow_in_cat", FINANCE_POSITIVE),
+        (right_x, expense_categories, "No expenses", "cashflow_out_cat", RED),
+    ] {
+        if cats.is_empty() {
+            ui.painter().text(
+                pos2(x, rows_top + row_h * 0.5),
+                Align2::LEFT_CENTER,
+                empty_label,
+                FontId::proportional(12.0),
+                MUTED,
             );
+            continue;
         }
-
-        if expense_categories.is_empty() {
-            if idx == 0 {
-                ui.painter().text(
-                    pos2(right_x, cy),
-                    Align2::LEFT_CENTER,
-                    "No expenses",
-                    FontId::proportional(12.0),
-                    MUTED,
-                );
-            }
-        } else if let Some(cat) = expense_categories.get(idx) {
+        for (idx, cat) in cats.iter().enumerate() {
+            let row_top = rows_top + (idx as f32) * row_h;
             paint_breakdown_item(
                 ui,
-                ui.make_persistent_id(("cashflow_out_cat", period_key, idx)),
-                Rect::from_min_size(pos2(right_x, row_top), vec2(col_w, row_h)),
+                ui.make_persistent_id((id_tag, period_key, idx)),
+                Rect::from_min_size(pos2(x, row_top), vec2(col_w, row_h)),
                 cat,
-                RED,
+                color,
             );
         }
     }

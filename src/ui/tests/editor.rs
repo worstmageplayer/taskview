@@ -291,16 +291,7 @@ fn application_dispatch_allows_only_one_request_until_reply() {
     app.worker = Worker { send, receive };
     let draft = Draft {
         title: "One request".into(),
-        notes: String::new(),
-        due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     app.send(Command::Add(draft.clone()));
     app.send(Command::Add(draft.clone()));
@@ -445,16 +436,8 @@ fn offscreen_add_jumps_to_the_saved_task_and_visible_adds_stay_quiet() {
     let due = app.today + Duration::days(250);
     app.send(Command::Add(Draft {
         title: "Book dentist".into(),
-        notes: String::new(),
         due: Some(due),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
@@ -469,16 +452,8 @@ fn offscreen_add_jumps_to_the_saved_task_and_visible_adds_stay_quiet() {
     label_center(&output, "Book dentist");
     app.send(Command::Add(Draft {
         title: "Visible task".into(),
-        notes: String::new(),
         due: Some(due),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     assert!(app.task_notices.is_empty());

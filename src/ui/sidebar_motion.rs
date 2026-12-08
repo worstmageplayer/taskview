@@ -693,16 +693,8 @@ mod tests {
             let mut store = Store::default();
             let draft = Draft {
                 title: "First task".into(),
-                notes: String::new(),
-                due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 priority: 1,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             };
             let first = store.add(&draft).unwrap();
             let second = store

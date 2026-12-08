@@ -12,17 +12,9 @@ fn offscreen_selection_and_dense_transition_keep_the_pipeline_bounded() {
     for n in 0..10_000 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Dense task {n:05}"),
-                notes: String::new(),
                 due: Some(selected),
-                priority: 5,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -82,17 +74,9 @@ fn dense_days_only_paint_visible_content() {
     for n in 0..10_000 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Task {n} with a long title that must remain fully readable"),
-                notes: String::new(),
                 due: Some(app.today),
-                priority: 5,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -130,11 +114,6 @@ fn measure_layout_workloads() {
             for n in 0..size {
                 store
                     .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                         title: format!(
                             "Task {n:05} with a long title that must remain fully readable"
                         ),
@@ -144,9 +123,7 @@ fn measure_layout_workloads() {
                             "one date" => Some(app.today),
                             _ => Some(app.today + Duration::days(n % 730 - 365)),
                         },
-                        priority: 5,
-                        rule: None,
-                        finance: None,
+                ..Draft::default()
                     })
                     .unwrap();
             }
@@ -217,14 +194,7 @@ fn completion_reuses_layout_but_refreshes_paint_history_and_new_occurrences() {
         title: "A long task title that wraps onto several lines in a month cell".into(),
         notes: "These notes stay visible in Day".into(),
         due: Some(date),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let id = store.add(&draft).unwrap();
     let overdue = store

@@ -104,14 +104,8 @@ fn sample_store(today: Date) -> (Store, SampleTasks) {
                 title: title.into(),
                 notes: notes.into(),
                 due: date,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 priority,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap_or(0)
     });
@@ -121,18 +115,12 @@ fn sample_store(today: Date) -> (Store, SampleTasks) {
             title: "Water the plants".into(),
             notes: "Check the soil before watering.".into(),
             due: Some(today),
-            due_time: None,
-            timezone: None,
-            location: None,
-            url: None,
-            ics_uid: None,
-            priority: 5,
             rule: Some(Rule {
                 frequency: Frequency::Days,
                 interval: 4,
                 ending: Ending::Count(5),
             }),
-            finance: None,
+            ..Draft::default()
         })
         .unwrap_or(0);
     store.ensure(horizon(today)).unwrap();

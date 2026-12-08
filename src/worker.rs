@@ -75,31 +75,44 @@ struct DeletedSchedule {
     stopped_at: u32,
 }
 
-#[derive(Clone)]
-enum Deletion {
-    Tasks {
-        items: Vec<Task>,
-        schedule: Option<DeletedSchedule>,
-    },
-    Events {
-        items: Vec<Event>,
-        schedule: Option<DeletedSchedule>,
-    },
-    Reminders {
-        items: Vec<Reminder>,
-        schedule: Option<DeletedSchedule>,
-    },
-    Transactions {
-        items: Vec<Transaction>,
-        schedule: Option<DeletedSchedule>,
-    },
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntityKind {
+    Task,
+    Event,
+    Reminder,
+    Transaction,
 }
 
-enum LaterEdit {
-    Task(Occurrence),
-    Event(Occurrence),
-    Reminder(Occurrence),
-    Transaction(Occurrence),
+#[derive(Clone)]
+enum DeletedItems {
+    Tasks(Vec<Task>),
+    Events(Vec<Event>),
+    Reminders(Vec<Reminder>),
+    Transactions(Vec<Transaction>),
+}
+
+#[derive(Clone)]
+struct Deletion {
+    items: DeletedItems,
+    schedule: Option<DeletedSchedule>,
+}
+
+struct LaterEdit {
+    kind: EntityKind,
+    occurrence: Occurrence,
+}
+
+fn later_occurrence(store: &Store, kind: EntityKind, id: Id, future: bool) -> Option<LaterEdit> {
+    if !future {
+        return None;
+    }
+    let occurrence = match kind {
+        EntityKind::Task => store.tasks.get(&id).and_then(|t| t.occurrence.clone()),
+        EntityKind::Event => store.events.get(&id).and_then(|e| e.occurrence.clone()),
+        EntityKind::Reminder => store.reminders.get(&id).and_then(|r| r.occurrence.clone()),
+        EntityKind::Transaction => store.transactions.get(&id).and_then(|t| t.occurrence.clone()),
+    }?;
+    Some(LaterEdit { kind, occurrence })
 }
 
 struct SavedDeletion {
@@ -387,215 +400,129 @@ fn restore_deleted<T: Clone, S>(
 }
 
 impl Deletion {
+    fn kind(&self) -> EntityKind {
+        match self.items {
+            DeletedItems::Tasks(_) => EntityKind::Task,
+            DeletedItems::Events(_) => EntityKind::Event,
+            DeletedItems::Reminders(_) => EntityKind::Reminder,
+            DeletedItems::Transactions(_) => EntityKind::Transaction,
+        }
+    }
+
     fn deleted_tasks(&self) -> &[Task] {
-        match self {
-            Self::Tasks { items, .. } => items,
+        match &self.items {
+            DeletedItems::Tasks(items) => items,
             _ => &[],
         }
     }
 
-    fn between(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let (items, schedule) = diff_deleted(
-            &before.tasks,
-            &after.tasks,
-            &before.series,
-            id,
-            future,
-            |t| t.occurrence.as_ref(),
-            |s| (s.id, s.stopped_before),
-        );
-        Self::Tasks { items, schedule }
-    }
-
-    fn between_event(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let (items, schedule) = diff_deleted(
-            &before.events,
-            &after.events,
-            &before.event_series,
-            id,
-            future,
-            |e| e.occurrence.as_ref(),
-            |s| (s.id, s.stopped_before),
-        );
-        Self::Events { items, schedule }
-    }
-
-    fn between_reminder(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let (items, schedule) = diff_deleted(
-            &before.reminders,
-            &after.reminders,
-            &before.reminder_series,
-            id,
-            future,
-            |r| r.occurrence.as_ref(),
-            |s| (s.id, s.stopped_before),
-        );
-        Self::Reminders { items, schedule }
-    }
-
-    fn between_transaction(before: &Store, after: &Store, id: Id, future: bool) -> Self {
-        let (items, schedule) = diff_deleted(
-            &before.transactions,
-            &after.transactions,
-            &before.transaction_series,
-            id,
-            future,
-            |t| t.occurrence.as_ref(),
-            |s| (s.id, s.stopped_before),
-        );
-        Self::Transactions { items, schedule }
+    fn between(kind: EntityKind, before: &Store, after: &Store, id: Id, future: bool) -> Self {
+        match kind {
+            EntityKind::Task => {
+                let (items, schedule) = diff_deleted(
+                    &before.tasks, &after.tasks, &before.series, id, future,
+                    |t| t.occurrence.as_ref(), |s| (s.id, s.stopped_before),
+                );
+                Self { items: DeletedItems::Tasks(items), schedule }
+            }
+            EntityKind::Event => {
+                let (items, schedule) = diff_deleted(
+                    &before.events, &after.events, &before.event_series, id, future,
+                    |e| e.occurrence.as_ref(), |s| (s.id, s.stopped_before),
+                );
+                Self { items: DeletedItems::Events(items), schedule }
+            }
+            EntityKind::Reminder => {
+                let (items, schedule) = diff_deleted(
+                    &before.reminders, &after.reminders, &before.reminder_series, id, future,
+                    |r| r.occurrence.as_ref(), |s| (s.id, s.stopped_before),
+                );
+                Self { items: DeletedItems::Reminders(items), schedule }
+            }
+            EntityKind::Transaction => {
+                let (items, schedule) = diff_deleted(
+                    &before.transactions, &after.transactions, &before.transaction_series, id, future,
+                    |t| t.occurrence.as_ref(), |s| (s.id, s.stopped_before),
+                );
+                Self { items: DeletedItems::Transactions(items), schedule }
+            }
+        }
     }
 
     fn restore(&self, store: &mut Store) {
-        match self {
-            Self::Tasks { items, schedule } => restore_deleted(
-                items,
-                *schedule,
-                &mut store.tasks,
-                &mut store.series,
-                |t| t.id,
-                |s| s.stopped_before,
-                |s, stop| s.stopped_before = stop,
+        match &self.items {
+            DeletedItems::Tasks(items) => restore_deleted(
+                items, self.schedule, &mut store.tasks, &mut store.series,
+                |t| t.id, |s| s.stopped_before, |s, stop| s.stopped_before = stop,
             ),
-            Self::Events { items, schedule } => restore_deleted(
-                items,
-                *schedule,
-                &mut store.events,
-                &mut store.event_series,
-                |e| e.id,
-                |s| s.stopped_before,
-                |s, stop| s.stopped_before = stop,
+            DeletedItems::Events(items) => restore_deleted(
+                items, self.schedule, &mut store.events, &mut store.event_series,
+                |e| e.id, |s| s.stopped_before, |s, stop| s.stopped_before = stop,
             ),
-            Self::Reminders { items, schedule } => restore_deleted(
-                items,
-                *schedule,
-                &mut store.reminders,
-                &mut store.reminder_series,
-                |r| r.id,
-                |s| s.stopped_before,
-                |s, stop| s.stopped_before = stop,
+            DeletedItems::Reminders(items) => restore_deleted(
+                items, self.schedule, &mut store.reminders, &mut store.reminder_series,
+                |r| r.id, |s| s.stopped_before, |s, stop| s.stopped_before = stop,
             ),
-            Self::Transactions { items, schedule } => restore_deleted(
-                items,
-                *schedule,
-                &mut store.transactions,
-                &mut store.transaction_series,
-                |t| t.id,
-                |s| s.stopped_before,
-                |s, stop| s.stopped_before = stop,
+            DeletedItems::Transactions(items) => restore_deleted(
+                items, self.schedule, &mut store.transactions, &mut store.transaction_series,
+                |t| t.id, |s| s.stopped_before, |s, stop| s.stopped_before = stop,
             ),
         }
     }
 
-    fn same_kind_schedule(&self, other: &Self) -> Option<DeletedSchedule> {
-        match (self, other) {
-            (Self::Tasks { schedule: Some(s), .. }, Self::Tasks { .. })
-            | (Self::Events { schedule: Some(s), .. }, Self::Events { .. })
-            | (Self::Reminders { schedule: Some(s), .. }, Self::Reminders { .. })
-            | (Self::Transactions { schedule: Some(s), .. }, Self::Transactions { .. }) => Some(*s),
-            _ => None,
-        }
+    fn needs_reconcile_from(&self, undone: &Self) -> bool {
+        self.kind() == undone.kind()
+            && matches!(
+                (self.schedule, undone.schedule),
+                (Some(s), Some(u)) if s.series == u.series && s.previous_stop == Some(u.stopped_at)
+            )
     }
 
     fn reconcile_undone_schedule(&mut self, undone: &Self) {
-        let Some(undone_schedule) = undone.same_kind_schedule(self) else {
-            return;
-        };
-        let schedule = match self {
-            Self::Tasks { schedule, .. }
-            | Self::Events { schedule, .. }
-            | Self::Reminders { schedule, .. }
-            | Self::Transactions { schedule, .. } => schedule,
-        };
-        if let Some(schedule) = schedule
-            && schedule.series == undone_schedule.series
-            && schedule.previous_stop == Some(undone_schedule.stopped_at)
+        if self.needs_reconcile_from(undone)
+            && let (Some(schedule), Some(undone_schedule)) = (&mut self.schedule, undone.schedule)
         {
             schedule.previous_stop = undone_schedule.previous_stop;
         }
     }
 
-    fn needs_reconcile_from(&self, undone: &Self) -> bool {
-        let Some(undone_schedule) = undone.same_kind_schedule(self) else {
-            return false;
-        };
-        let schedule = match self {
-            Self::Tasks { schedule, .. }
-            | Self::Events { schedule, .. }
-            | Self::Reminders { schedule, .. }
-            | Self::Transactions { schedule, .. } => *schedule,
-        };
-        schedule.is_some_and(|s| {
-            s.series == undone_schedule.series
-                && s.previous_stop == Some(undone_schedule.stopped_at)
-        })
-    }
-
     fn affected_by(&self, edit: &LaterEdit) -> bool {
-        match (self, edit) {
-            (Self::Tasks { items, schedule }, LaterEdit::Task(occurrence)) => {
-                would_clamp_or_drop(*schedule, items, occurrence, |t| t.done, |t| {
-                    t.occurrence.as_ref()
-                })
+        if self.kind() != edit.kind {
+            return false;
+        }
+        match &self.items {
+            DeletedItems::Tasks(items) => {
+                would_clamp_or_drop(self.schedule, items, &edit.occurrence, |t| t.done, |t| t.occurrence.as_ref())
             }
-            (Self::Events { items, schedule }, LaterEdit::Event(occurrence)) => {
-                would_clamp_or_drop(*schedule, items, occurrence, |_| false, |e| {
-                    e.occurrence.as_ref()
-                })
+            DeletedItems::Events(items) => {
+                would_clamp_or_drop(self.schedule, items, &edit.occurrence, |_| false, |e| e.occurrence.as_ref())
             }
-            (Self::Reminders { items, schedule }, LaterEdit::Reminder(occurrence)) => {
-                would_clamp_or_drop(*schedule, items, occurrence, |_| false, |r| {
-                    r.occurrence.as_ref()
-                })
+            DeletedItems::Reminders(items) => {
+                would_clamp_or_drop(self.schedule, items, &edit.occurrence, |_| false, |r| r.occurrence.as_ref())
             }
-            (Self::Transactions { items, schedule }, LaterEdit::Transaction(occurrence)) => {
-                would_clamp_or_drop(*schedule, items, occurrence, |_| false, |t| {
-                    t.occurrence.as_ref()
-                })
+            DeletedItems::Transactions(items) => {
+                would_clamp_or_drop(self.schedule, items, &edit.occurrence, |_| false, |t| t.occurrence.as_ref())
             }
-            _ => false,
         }
     }
 
     fn preserve_later(&mut self, edit: &LaterEdit) {
-        match (self, edit) {
-            (Self::Tasks { items, schedule }, LaterEdit::Task(occurrence)) => {
-                clamp_schedule_and_retain(
-                    schedule,
-                    items,
-                    occurrence,
-                    |t| t.done,
-                    |t| t.occurrence.as_ref(),
-                );
+        if self.kind() != edit.kind {
+            return;
+        }
+        match &mut self.items {
+            DeletedItems::Tasks(items) => {
+                clamp_schedule_and_retain(&mut self.schedule, items, &edit.occurrence, |t| t.done, |t| t.occurrence.as_ref());
             }
-            (Self::Events { items, schedule }, LaterEdit::Event(occurrence)) => {
-                clamp_schedule_and_retain(
-                    schedule,
-                    items,
-                    occurrence,
-                    |_| false,
-                    |e| e.occurrence.as_ref(),
-                );
+            DeletedItems::Events(items) => {
+                clamp_schedule_and_retain(&mut self.schedule, items, &edit.occurrence, |_| false, |e| e.occurrence.as_ref());
             }
-            (Self::Reminders { items, schedule }, LaterEdit::Reminder(occurrence)) => {
-                clamp_schedule_and_retain(
-                    schedule,
-                    items,
-                    occurrence,
-                    |_| false,
-                    |r| r.occurrence.as_ref(),
-                );
+            DeletedItems::Reminders(items) => {
+                clamp_schedule_and_retain(&mut self.schedule, items, &edit.occurrence, |_| false, |r| r.occurrence.as_ref());
             }
-            (Self::Transactions { items, schedule }, LaterEdit::Transaction(occurrence)) => {
-                clamp_schedule_and_retain(
-                    schedule,
-                    items,
-                    occurrence,
-                    |_| false,
-                    |t| t.occurrence.as_ref(),
-                );
+            DeletedItems::Transactions(items) => {
+                clamp_schedule_and_retain(&mut self.schedule, items, &edit.occurrence, |_| false, |t| t.occurrence.as_ref());
             }
-            _ => {}
         }
     }
 }
@@ -756,14 +683,7 @@ impl Worker {
                         Ok(())
                     }),
                     Command::Edit(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .tasks
-                                .get(&id)
-                                .and_then(|task| task.occurrence.clone())
-                                .map(LaterEdit::Task);
-                        }
+                        later_edit = later_occurrence(&current.store, EntityKind::Task, id, future);
                         candidate
                             .edit_with_replacement(id, &d, future, through)
                             .map(|replacement| {
@@ -780,7 +700,13 @@ impl Worker {
                             })
                     }
                     Command::Remove(id, future) => candidate.remove(id, future).map(|()| {
-                        removed = Some(Deletion::between(&current.store, &candidate, id, future));
+                        removed = Some(Deletion::between(
+                            EntityKind::Task,
+                            &current.store,
+                            &candidate,
+                            id,
+                            future,
+                        ));
                     }),
                     Command::AddEvent(d) => candidate.add_event(&d).and_then(|id| {
                         if d.rule.is_some() {
@@ -793,19 +719,13 @@ impl Worker {
                             .map(|_| ())
                     }
                     Command::EditEvent(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .events
-                                .get(&id)
-                                .and_then(|ev| ev.occurrence.clone())
-                                .map(LaterEdit::Event);
-                        }
+                        later_edit = later_occurrence(&current.store, EntityKind::Event, id, future);
                         candidate.edit_event(id, &d, future, through)
                     }
                     Command::RemoveEvent(id, future) => {
                         candidate.remove_event(id, future).map(|()| {
-                            removed = Some(Deletion::between_event(
+                            removed = Some(Deletion::between(
+                                EntityKind::Event,
                                 &current.store,
                                 &candidate,
                                 id,
@@ -820,19 +740,14 @@ impl Worker {
                         Ok(())
                     }),
                     Command::EditReminder(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .reminders
-                                .get(&id)
-                                .and_then(|rem| rem.occurrence.clone())
-                                .map(LaterEdit::Reminder);
-                        }
+                        later_edit =
+                            later_occurrence(&current.store, EntityKind::Reminder, id, future);
                         candidate.edit_reminder(id, &d, future, through)
                     }
                     Command::RemoveReminder(id, future) => {
                         candidate.remove_reminder(id, future).map(|()| {
-                            removed = Some(Deletion::between_reminder(
+                            removed = Some(Deletion::between(
+                                EntityKind::Reminder,
                                 &current.store,
                                 &candidate,
                                 id,
@@ -841,27 +756,13 @@ impl Worker {
                         })
                     }
                     Command::ConvertTaskToEvent(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .tasks
-                                .get(&id)
-                                .and_then(|task| task.occurrence.clone())
-                                .map(LaterEdit::Task);
-                        }
+                        later_edit = later_occurrence(&current.store, EntityKind::Task, id, future);
                         candidate
                             .convert_task_to_event(id, &d, future, through)
                             .map(|_| ())
                     }
                     Command::ConvertEventToTask(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .events
-                                .get(&id)
-                                .and_then(|ev| ev.occurrence.clone())
-                                .map(LaterEdit::Event);
-                        }
+                        later_edit = later_occurrence(&current.store, EntityKind::Event, id, future);
                         candidate
                             .convert_event_to_task(id, &d, future, through)
                             .map(|_| ())
@@ -873,19 +774,14 @@ impl Worker {
                         Ok(())
                     }),
                     Command::EditTransaction(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .transactions
-                                .get(&id)
-                                .and_then(|tx| tx.occurrence.clone())
-                                .map(LaterEdit::Transaction);
-                        }
+                        later_edit =
+                            later_occurrence(&current.store, EntityKind::Transaction, id, future);
                         candidate.edit_transaction(id, &d, future, through)
                     }
                     Command::RemoveTransaction(id, future) => {
                         candidate.remove_transaction(id, future).map(|()| {
-                            removed = Some(Deletion::between_transaction(
+                            removed = Some(Deletion::between(
+                                EntityKind::Transaction,
                                 &current.store,
                                 &candidate,
                                 id,
@@ -894,27 +790,14 @@ impl Worker {
                         })
                     }
                     Command::ConvertTaskToTransaction(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .tasks
-                                .get(&id)
-                                .and_then(|task| task.occurrence.clone())
-                                .map(LaterEdit::Task);
-                        }
+                        later_edit = later_occurrence(&current.store, EntityKind::Task, id, future);
                         candidate
                             .convert_task_to_transaction(id, &d, future, through)
                             .map(|_| ())
                     }
                     Command::ConvertTransactionToTask(id, d, future) => {
-                        if future {
-                            later_edit = current
-                                .store
-                                .transactions
-                                .get(&id)
-                                .and_then(|tx| tx.occurrence.clone())
-                                .map(LaterEdit::Transaction);
-                        }
+                        later_edit =
+                            later_occurrence(&current.store, EntityKind::Transaction, id, future);
                         candidate
                             .convert_transaction_to_task(id, &d, future, through)
                             .map(|_| ())
@@ -1005,7 +888,7 @@ impl Worker {
                             if !saved.deletion.affected_by(&edit) {
                                 continue;
                             }
-                            let before = if moved.is_some() && matches!(edit, LaterEdit::Task(_)) {
+                            let before = if moved.is_some() && edit.kind == EntityKind::Task {
                                 Some(saved.deletion.clone())
                             } else {
                                 None

@@ -25,16 +25,8 @@ pub(crate) fn date(s: &str) -> Date {
 pub(crate) fn draft(title: &str, due: Option<Date>) -> Draft {
     Draft {
         title: title.into(),
-        notes: String::new(),
         due,
-        due_time: None,
-        timezone: None,
-        location: None,
-        url: None,
-        ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }
 }
 

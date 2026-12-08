@@ -16,16 +16,8 @@ pub fn date(s: &str) -> Date {
 pub fn draft(title: &str, due: Option<&str>) -> Draft {
     Draft {
         title: title.into(),
-        notes: String::new(),
         due: due.map(date),
-        due_time: None,
-        timezone: None,
-        location: None,
-        url: None,
-        ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }
 }
 
@@ -34,14 +26,7 @@ pub fn draft_with_date(title: &str, due: Option<Date>) -> Draft {
         title: title.into(),
         notes: "Keep these notes".into(),
         due,
-        due_time: None,
-        timezone: None,
-        location: None,
-        url: None,
-        ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     }
 }
 

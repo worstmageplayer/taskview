@@ -59,6 +59,26 @@ fn repeat_popup_surface(shape: &Shape, mode_button: Pos2) -> Option<Rect> {
     }
 }
 
+fn contains_label(shape: &Shape, label: &str) -> bool {
+    match shape {
+        Shape::Text(text) => text.galley.text() == label,
+        Shape::Vec(shapes) => shapes.iter().any(|shape| contains_label(shape, label)),
+        _ => false,
+    }
+}
+
+fn backdrop_index(output: &FullOutput) -> usize {
+    output
+        .shapes
+        .iter()
+        .position(|shape| {
+            matches!(&shape.shape, Shape::Rect(rect)
+            if rect.fill == Color32::from_black_alpha(100)
+            && rect.rect.size() == vec2(1000.0, 650.0))
+        })
+        .expect("editor backdrop")
+}
+
 fn editor_click(editor: &mut Editor, ctx: &Context, pos: Pos2) -> FullOutput {
     editor_frame(editor, ctx, vec![Event::PointerMoved(pos)]);
     let mut click = |pressed| {
@@ -90,11 +110,6 @@ fn recurring_scope_switch_without_edits_does_not_mark_draft_changed() {
             title: "Standup".into(),
             notes: "Team sync".into(),
             due: Some(today),
-            due_time: None,
-            timezone: None,
-            location: None,
-            url: None,
-            ics_uid: None,
             priority: 3,
             rule: Some(Rule {
                 frequency: Frequency::Weeks {
@@ -103,7 +118,7 @@ fn recurring_scope_switch_without_edits_does_not_mark_draft_changed() {
                 interval: 2,
                 ending: Ending::Count(4),
             }),
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     store.ensure(today).unwrap();
@@ -646,16 +661,7 @@ fn new_task_defaults_to_today_but_edits_preserve_no_date() {
     let id = store
         .add(&Draft {
             title: "Undated".into(),
-            notes: String::new(),
-            due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     assert_eq!(
@@ -977,15 +983,7 @@ fn repeat_panel_stays_above_the_backdrop_through_pointer_dismissal() {
             assert!(!close);
             assert_eq!(editor.repeat_panel_open, pressed);
             let field = label_center(&output, "Every");
-            let backdrop = output
-                .shapes
-                .iter()
-                .position(|shape| {
-                    matches!(&shape.shape, Shape::Rect(rect)
-                    if rect.fill == Color32::from_black_alpha(100)
-                    && rect.rect.size() == vec2(1000.0, 650.0))
-                })
-                .expect("editor backdrop");
+            let backdrop = backdrop_index(&output);
             let panel = output
                 .shapes
                 .iter()
@@ -1001,24 +999,6 @@ fn repeat_panel_stays_above_the_backdrop_through_pointer_dismissal() {
 
 #[test]
 fn calendar_popup_stays_above_modal_and_repeat_panel_through_pointer_dismissal() {
-    fn contains_label(shape: &Shape, label: &str) -> bool {
-        match shape {
-            Shape::Text(text) => text.galley.text() == label,
-            Shape::Vec(shapes) => shapes.iter().any(|shape| contains_label(shape, label)),
-            _ => false,
-        }
-    }
-    fn backdrop_index(output: &FullOutput) -> usize {
-        output
-            .shapes
-            .iter()
-            .position(|shape| {
-                matches!(&shape.shape, Shape::Rect(rect)
-                if rect.fill == Color32::from_black_alpha(100)
-                && rect.rect.size() == vec2(1000.0, 650.0))
-            })
-            .expect("editor backdrop")
-    }
     fn calendar_icon_center(output: &FullOutput) -> Pos2 {
         output
             .shapes
@@ -1150,25 +1130,6 @@ fn calendar_popup_stays_above_modal_and_repeat_panel_through_pointer_dismissal()
 
 #[test]
 fn dropdown_menu_stays_above_modal_and_repeat_panel_through_pointer_dismissal() {
-    fn contains_label(shape: &Shape, label: &str) -> bool {
-        match shape {
-            Shape::Text(text) => text.galley.text() == label,
-            Shape::Vec(shapes) => shapes.iter().any(|shape| contains_label(shape, label)),
-            _ => false,
-        }
-    }
-    fn backdrop_index(output: &FullOutput) -> usize {
-        output
-            .shapes
-            .iter()
-            .position(|shape| {
-                matches!(&shape.shape, Shape::Rect(rect)
-                if rect.fill == Color32::from_black_alpha(100)
-                && rect.rect.size() == vec2(1000.0, 650.0))
-            })
-            .expect("editor backdrop")
-    }
-
     let today = Date::from_ymd_opt(2026, 11, 18).unwrap();
 
     for target in [Some("Title"), None] {
@@ -1962,16 +1923,8 @@ fn details_toggle_auto_expands_only_when_populated_and_filters_timezones() {
     let plain_id = store
         .add(&Draft {
             title: "Plain".into(),
-            notes: String::new(),
             due: Some(today),
-            due_time: None,
-            timezone: None,
-            location: None,
-            url: None,
-            ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     assert!(!Editor::edit(plain_id, &store, today).details_expanded);
@@ -1979,16 +1932,9 @@ fn details_toggle_auto_expands_only_when_populated_and_filters_timezones() {
     let loc_id = store
         .add(&Draft {
             title: "With location".into(),
-            notes: String::new(),
             due: Some(today),
-            due_time: None,
-            timezone: None,
             location: Some("Room 4B".into()),
-            url: None,
-            ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     assert!(Editor::edit(loc_id, &store, today).details_expanded);

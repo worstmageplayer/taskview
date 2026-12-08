@@ -477,32 +477,41 @@ impl Form {
         Ok((rule, start))
     }
 
+    fn opt_time(raw: &str) -> Result<Option<Time>> {
+        (!raw.trim().is_empty()).then(|| parse_time(raw)).transpose()
+    }
+
+    fn opt_trimmed(raw: &str) -> Option<String> {
+        let s = raw.trim();
+        (!s.is_empty()).then(|| s.to_owned())
+    }
+
+    fn opt_timezone(&self) -> Result<Option<String>> {
+        let Some(tz) = Self::opt_trimmed(&self.timezone) else {
+            return Ok(None);
+        };
+        validate_tzid(&tz)?;
+        Ok(Some(tz))
+    }
+
+    fn opt_rule(&self, allow_rule: bool) -> Result<Option<Rule>> {
+        (self.repeat && allow_rule)
+            .then(|| self.repeat_rule())
+            .transpose()
+    }
+
+    fn parse_finance(&self) -> Result<FinanceEntry> {
+        Ok(FinanceEntry {
+            kind: self.finance_kind,
+            cents: parse_amount_cents(&self.finance_amount)?,
+            category: Self::opt_trimmed(&self.finance_category),
+        })
+    }
+
     pub(super) fn draft(&self, allow_rule: bool) -> Result<Draft> {
         let due = self.due_date()?;
-        let due_time = if due.is_none() || self.start_time.trim().is_empty() {
-            None
-        } else {
-            Some(parse_time(&self.start_time)?)
-        };
-        let timezone = if self.timezone.trim().is_empty() {
-            None
-        } else {
-            validate_tzid(&self.timezone)?;
-            Some(self.timezone.trim().to_owned())
-        };
-        let location = (!self.location.trim().is_empty()).then(|| self.location.trim().to_owned());
-        let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
-        let rule = (self.repeat && allow_rule)
-            .then(|| self.repeat_rule())
-            .transpose()?;
-        let finance = if !self.finance_amount.trim().is_empty() {
-            let cents = parse_amount_cents(&self.finance_amount)?;
-            let category = self.finance_category.trim();
-            Some(FinanceEntry {
-                kind: self.finance_kind,
-                cents,
-                category: (!category.is_empty()).then(|| category.to_owned()),
-            })
+        let due_time = if due.is_some() {
+            Self::opt_time(&self.start_time)?
         } else {
             None
         };
@@ -511,113 +520,61 @@ impl Form {
             notes: self.notes.clone(),
             due,
             due_time,
-            timezone,
-            location,
-            url,
+            timezone: self.opt_timezone()?,
+            location: Self::opt_trimmed(&self.location),
+            url: Self::opt_trimmed(&self.url),
             ics_uid: self.ics_uid.clone(),
             priority: self.priority,
-            rule,
-            finance,
+            rule: self.opt_rule(allow_rule)?,
+            finance: (!self.finance_amount.trim().is_empty())
+                .then(|| self.parse_finance())
+                .transpose()?,
         };
         draft.validate()?;
         Ok(draft)
     }
 
     pub(super) fn transaction_draft(&self, allow_rule: bool) -> Result<TransactionDraft> {
-        let date = self.due_date()?.ok_or("Transactions require a date.")?;
-        let rule = (self.repeat && allow_rule)
-            .then(|| self.repeat_rule())
-            .transpose()?;
-        let cents = parse_amount_cents(&self.finance_amount)?;
-        let category = self.finance_category.trim();
         let draft = TransactionDraft {
             title: self.title.clone(),
             notes: self.notes.clone(),
-            date,
-            rule,
-            finance: FinanceEntry {
-                kind: self.finance_kind,
-                cents,
-                category: (!category.is_empty()).then(|| category.to_owned()),
-            },
+            date: self.due_date()?.ok_or("Transactions require a date.")?,
+            rule: self.opt_rule(allow_rule)?,
+            finance: self.parse_finance()?,
         };
         draft.validate()?;
         Ok(draft)
     }
 
     pub(super) fn event_draft(&self, allow_rule: bool) -> Result<EventDraft> {
-        let start = self.due_date()?.ok_or("Events require a start date.")?;
-        let end = if self.multi_day {
-            Some(parse_date(&self.event_end)?)
-        } else {
-            None
-        };
-        let start_time = if self.start_time.trim().is_empty() {
-            None
-        } else {
-            Some(parse_time(&self.start_time)?)
-        };
-        let end_time = if self.end_time.trim().is_empty() {
-            None
-        } else {
-            Some(parse_time(&self.end_time)?)
-        };
-        let timezone = if self.timezone.trim().is_empty() {
-            None
-        } else {
-            validate_tzid(&self.timezone)?;
-            Some(self.timezone.trim().to_owned())
-        };
-        let location = (!self.location.trim().is_empty()).then(|| self.location.trim().to_owned());
-        let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
-        let rule = (self.repeat && allow_rule)
-            .then(|| self.repeat_rule())
-            .transpose()?;
         let draft = EventDraft {
             title: self.title.clone(),
             notes: self.notes.clone(),
-            start,
-            end,
-            start_time,
-            end_time,
-            timezone,
-            location,
-            url,
+            start: self.due_date()?.ok_or("Events require a start date.")?,
+            end: self.multi_day.then(|| parse_date(&self.event_end)).transpose()?,
+            start_time: Self::opt_time(&self.start_time)?,
+            end_time: Self::opt_time(&self.end_time)?,
+            timezone: self.opt_timezone()?,
+            location: Self::opt_trimmed(&self.location),
+            url: Self::opt_trimmed(&self.url),
             ics_uid: self.ics_uid.clone(),
             color: self.event_color,
-            rule,
+            rule: self.opt_rule(allow_rule)?,
         };
         draft.validate()?;
         Ok(draft)
     }
 
     pub(super) fn reminder_draft(&self, allow_rule: bool) -> Result<ReminderDraft> {
-        let date = self.due_date()?.ok_or("Reminders require a date.")?;
-        let time = if self.start_time.trim().is_empty() {
-            None
-        } else {
-            Some(parse_time(&self.start_time)?)
-        };
-        let timezone = if self.timezone.trim().is_empty() {
-            None
-        } else {
-            validate_tzid(&self.timezone)?;
-            Some(self.timezone.trim().to_owned())
-        };
-        let location = (!self.location.trim().is_empty()).then(|| self.location.trim().to_owned());
-        let url = (!self.url.trim().is_empty()).then(|| self.url.trim().to_owned());
-        let rule = (self.repeat && allow_rule)
-            .then(|| self.repeat_rule())
-            .transpose()?;
         let draft = ReminderDraft {
             title: self.title.clone(),
             notes: self.notes.clone(),
-            date,
-            time,
-            timezone,
-            location,
-            url,
-            rule,
+            date: self.due_date()?.ok_or("Reminders require a date.")?,
+            time: Self::opt_time(&self.start_time)?,
+            timezone: self.opt_timezone()?,
+            location: Self::opt_trimmed(&self.location),
+            url: Self::opt_trimmed(&self.url),
+            rule: self.opt_rule(allow_rule)?,
         };
         draft.validate()?;
         Ok(draft)
@@ -1053,24 +1010,34 @@ impl Editor {
         }
     }
 
+    fn remove_command(kind: EditorKind, id: Id, future: bool) -> Command {
+        match kind {
+            EditorKind::Transaction => Command::RemoveTransaction(id, future),
+            EditorKind::Event => Command::RemoveEvent(id, future),
+            EditorKind::Reminder => Command::RemoveReminder(id, future),
+            EditorKind::Task => Command::Remove(id, future),
+        }
+    }
+
+    fn kind_name(kind: EditorKind) -> &'static str {
+        match kind {
+            EditorKind::Transaction => "Transaction",
+            EditorKind::Event => "Event",
+            EditorKind::Reminder => "Reminder",
+            EditorKind::Task => "Task",
+        }
+    }
+
     fn show_delete_scope(&mut self, ui: &mut Ui, pending: bool, command: &mut Option<Command>) {
         use components::{ButtonKind, action};
-        ui.heading(match self.original_kind {
-            EditorKind::Transaction => "Delete Recurring Transaction",
-            EditorKind::Event => "Delete Recurring Event",
-            EditorKind::Reminder => "Delete Recurring Reminder",
-            EditorKind::Task => "Delete Recurring Task",
-        });
+        ui.heading(format!("Delete Recurring {}", Self::kind_name(self.original_kind)));
         let (_, footer) = components::scroll_dialog_body(ui, "confirmation", |ui| {
             components::balanced_label(
                 ui,
-                match self.original_kind {
-                    EditorKind::Transaction | EditorKind::Event | EditorKind::Reminder => {
-                        "Choose which occurrences to delete. Future deletion preserves individually edited later occurrences."
-                    }
-                    EditorKind::Task => {
-                        "Choose which occurrences to delete. Future deletion preserves completed and individually edited later occurrences."
-                    }
+                if self.original_kind == EditorKind::Task {
+                    "Choose which occurrences to delete. Future deletion preserves completed and individually edited later occurrences."
+                } else {
+                    "Choose which occurrences to delete. Future deletion preserves individually edited later occurrences."
                 },
             );
             occurrence_scope(ui, &mut self.delete_future);
@@ -1084,14 +1051,11 @@ impl Editor {
                         .inner
                         .clicked()
                 {
-                    *command = Some(match self.original_kind {
-                        EditorKind::Transaction => {
-                            Command::RemoveTransaction(id, self.delete_future)
-                        }
-                        EditorKind::Event => Command::RemoveEvent(id, self.delete_future),
-                        EditorKind::Reminder => Command::RemoveReminder(id, self.delete_future),
-                        EditorKind::Task => Command::Remove(id, self.delete_future),
-                    });
+                    *command = Some(Self::remove_command(
+                        self.original_kind,
+                        id,
+                        self.delete_future,
+                    ));
                     return;
                 }
                 if action(ui, "Cancel", ButtonKind::Secondary).clicked() || escape {
@@ -1455,16 +1419,8 @@ impl Editor {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.heading(match (self.id.is_some(), self.form.kind) {
-                    (true, EditorKind::Transaction) => "Edit Transaction",
-                    (false, EditorKind::Transaction) => "New Transaction",
-                    (true, EditorKind::Event) => "Edit Event",
-                    (false, EditorKind::Event) => "New Event",
-                    (true, EditorKind::Reminder) => "Edit Reminder",
-                    (false, EditorKind::Reminder) => "New Reminder",
-                    (true, EditorKind::Task) => "Edit Task",
-                    (false, EditorKind::Task) => "New Task",
-                });
+                let prefix = if self.id.is_some() { "Edit" } else { "New" };
+                ui.heading(format!("{prefix} {}", Self::kind_name(self.form.kind)));
                 let editing_reminder =
                     self.id.is_some() && self.original_kind == EditorKind::Reminder;
                 if !editing_reminder {
@@ -1508,15 +1464,13 @@ impl Editor {
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
             ui.scope_builder(UiBuilder::new().max_rect(footer), |ui| {
                 ui.horizontal(|ui| {
-                    let label = match (self.id.is_some(), self.form.kind) {
-                        (true, _) => "Save Changes",
-                        (false, EditorKind::Transaction) => "Add Transaction",
-                        (false, EditorKind::Event) => "Add Event",
-                        (false, EditorKind::Reminder) => "Add Reminder",
-                        (false, EditorKind::Task) => "Add Task",
+                    let label = if self.id.is_some() {
+                        "Save Changes".to_owned()
+                    } else {
+                        format!("Add {}", Self::kind_name(self.form.kind))
                     };
                     save |= ui
-                        .add_enabled_ui(!pending, |ui| primary(ui, label))
+                        .add_enabled_ui(!pending, |ui| primary(ui, &label))
                         .inner
                         .clicked();
                     cancel |= action(ui, "Cancel", ButtonKind::Secondary).clicked();
@@ -1532,14 +1486,11 @@ impl Editor {
                                     self.delete_future = false;
                                     self.delete = true;
                                 } else {
-                                    *command = Some(match self.original_kind {
-                                        EditorKind::Transaction => {
-                                            Command::RemoveTransaction(id, false)
-                                        }
-                                        EditorKind::Event => Command::RemoveEvent(id, false),
-                                        EditorKind::Reminder => Command::RemoveReminder(id, false),
-                                        EditorKind::Task => Command::Remove(id, false),
-                                    });
+                                    *command = Some(Self::remove_command(
+                                        self.original_kind,
+                                        id,
+                                        false,
+                                    ));
                                 }
                             }
                         });

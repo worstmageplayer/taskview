@@ -486,11 +486,29 @@ pub(in crate::ui) fn draw_timeline_event(
     );
 }
 
-fn draw_event_with_detail_level(
+struct SimpleCard<'a> {
+    id_salt: eframe::egui::Id,
+    accessible_label: String,
+    date_desc: String,
+    feedback: &'static str,
+    title: &'a str,
+    title_color: Color32,
+    strikethrough: bool,
+    card_date: Date,
+    details: String,
+    footer_label: Option<&'a str>,
+    footer_font_size: f32,
+    layout: CardLayout,
+    colors: (Color32, Color32, Color32),
+    hover_border: Color32,
+    edit_action: Action,
+}
+
+fn draw_simple_card(
     ui: &mut Ui,
-    event: &Event,
-    display_date: Date,
     spec: CardDrawSpec,
+    card: SimpleCard<'_>,
+    paint_cue: impl FnOnce(&Painter, Pos2, f32),
     actions: &mut Vec<Action>,
 ) {
     let CardDrawSpec {
@@ -504,101 +522,55 @@ fn draw_event_with_detail_level(
         return;
     }
     let response = ui
-        .interact(
-            rect,
-            ui.scope_id()
-                .with((view.salt(), "event", event.id, display_date)),
-            Sense::click(),
-        )
+        .interact(rect, card.id_salt, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let radius = card_radius(view);
     if response.has_focus() {
         focus_radius(ui.ctx(), response.id, radius);
     }
-    let span_label = if event.is_multi_day() {
-        if let Some((day_n, total)) = event.day_index(display_date)
-            && !date
-        {
-            Some(format!("Day {day_n} of {total}"))
-        } else {
-            Some(format!("{} days", event.span_days()))
-        }
-    } else {
-        None
-    };
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            Role::Button,
-            ui.is_enabled(),
-            format!(
-                "{}; Event{}{}",
-                event.title,
-                span_label
-                    .as_deref()
-                    .map_or_else(String::new, |s| format!("; {s}")),
-                if event.occurrence.is_some() {
-                    "; Repeating"
-                } else {
-                    ""
-                }
-            ),
-        )
-    });
-    let (accent, hover, pressed) = event_card_colors(event.color);
-    let fill = motion::background(ui, &response, BASE, hover, pressed);
+    let accessible_label = card.accessible_label;
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), accessible_label.clone()));
+    let (rest, hover, pressed) = card.colors;
+    let fill = motion::background(ui, &response, rest, hover, pressed);
     let border_color = if response.hovered() || response.has_focus() {
-        accent
+        card.hover_border
     } else {
         LINE
     };
     fill.paint(ui.painter(), rect, radius);
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, border_color),
-        StrokeKind::Inside,
-    );
-    let accent_inset = if view == TaskView::Month { 4.0 } else { 5.0 };
-    let strip = Rect::from_min_max(
-        pos2(rect.left() + accent_inset, rect.top() + accent_inset),
-        pos2(
-            rect.left() + accent_inset + EVENT_ACCENT_WIDTH,
-            rect.bottom() - accent_inset,
-        ),
-    );
-    if strip.is_positive() {
-        ui.painter().rect_filled(strip, 2.0, accent);
-    }
-    let layout = CardLayout::for_event(rect.width(), event, view);
+    ui.painter()
+        .rect_stroke(rect, radius, Stroke::new(1.0, border_color), StrokeKind::Inside);
+    let layout = card.layout;
     let text_width = layout.text_width;
     let title = galley(
         ui,
-        event.title.clone(),
+        card.title.to_owned(),
         title_font_size(view),
         Color32::PLACEHOLDER,
         text_width,
     );
     let pos = pos2(rect.min.x + layout.left_inset, rect.min.y + layout.inset);
-    ui.painter().galley(pos, title.clone(), INK);
+    let first_line_h = title
+        .rows
+        .first()
+        .map_or(TITLE_MIN_HEIGHT, |row| row.size.y);
+    paint_cue(ui.painter(), pos, first_line_h);
+    ui.painter().galley(pos, title.clone(), card.title_color);
+    if card.strikethrough {
+        paint_strikethrough(ui.painter(), &title, pos, 1.0, MUTED);
+    }
     let footer_top = rect.bottom() - FOOTER_INSET - layout.footer_height;
     let content_bottom = rect.bottom() - layout.bottom_inset();
     let mut y = pos.y + title.size().y.max(TITLE_MIN_HEIGHT);
     if date {
         y += DATE_GAP;
-        let text = card_date_text(ui.ctx(), event.start, today, view, text_width);
+        let text = card_date_text(ui.ctx(), card.card_date, today, view, text_width);
         let g = galley(ui, text, 11.0, Color32::PLACEHOLDER, text_width);
         ui.painter().galley(pos2(pos.x, y), g.clone(), MUTED);
         y += g.size().y;
     }
     if detail_level == DetailLevel::Full {
-        paint_clipped_details(
-            ui,
-            event_details(event),
-            pos.x,
-            y,
-            text_width,
-            content_bottom,
-        );
+        paint_clipped_details(ui, card.details, pos.x, y, text_width, content_bottom);
     }
     if detail_level != DetailLevel::TitleOnly
         && (layout.has_repeat || layout.has_extra_footer)
@@ -611,28 +583,113 @@ fn draw_event_with_detail_level(
             paint_repeat_icon(ui.painter(), pos2(meta_x + 5.0, meta_y), MUTED);
             meta_x += 16.0;
         }
-        if let Some(span_text) = &span_label {
-            let font_size = if view == TaskView::Month { 11.0 } else { 11.5 };
+        if let Some(footer_text) = card.footer_label {
             let clip = Rect::from_min_max(
                 pos2(meta_x, footer_top),
                 pos2(meta_right.max(meta_x), footer_top + layout.footer_height),
             );
-            paint_footer_label(ui.painter(), span_text, font_size, clip, meta_x, meta_y);
+            paint_footer_label(
+                ui.painter(),
+                footer_text,
+                card.footer_font_size,
+                clip,
+                meta_x,
+                meta_y,
+            );
         }
     }
     if response.clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::F2))) {
-        actions.push(Action::EditEvent(event.id));
+        actions.push(card.edit_action);
     }
-    let feedback = "Click to edit event";
-    let response = response.on_hover_text(feedback);
+    let response = response.on_hover_text(card.feedback);
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        let date_desc = if let Some(end) = event.end {
-            format!("{} to {}", label(event.start, today), label(end, today))
-        } else {
-            label(event.start, today)
-        };
-        node.set_description(format!("{date_desc}. {feedback}"));
+        node.set_description(format!("{}. {}", card.date_desc, card.feedback));
     });
+}
+
+fn draw_event_with_detail_level(
+    ui: &mut Ui,
+    event: &Event,
+    display_date: Date,
+    spec: CardDrawSpec,
+    actions: &mut Vec<Action>,
+) {
+    if !ui.is_rect_visible(spec.rect) {
+        return;
+    }
+    let span_label = event.is_multi_day().then(|| {
+        if let Some((day_n, total)) = event.day_index(display_date)
+            && !spec.show_date
+        {
+            format!("Day {day_n} of {total}")
+        } else {
+            format!("{} days", event.span_days())
+        }
+    });
+    let (accent, hover, pressed) = event_card_colors(event.color);
+    let accent_inset = if spec.view == TaskView::Month { 4.0 } else { 5.0 };
+    let rect = spec.rect;
+    let date_desc = if let Some(end) = event.end {
+        format!(
+            "{} to {}",
+            label(event.start, spec.today),
+            label(end, spec.today)
+        )
+    } else {
+        label(event.start, spec.today)
+    };
+    let card = SimpleCard {
+        id_salt: ui
+            .scope_id()
+            .with((spec.view.salt(), "event", event.id, display_date)),
+        accessible_label: format!(
+            "{}; Event{}{}",
+            event.title,
+            span_label
+                .as_deref()
+                .map_or_else(String::new, |s| format!("; {s}")),
+            if event.occurrence.is_some() {
+                "; Repeating"
+            } else {
+                ""
+            }
+        ),
+        date_desc,
+        feedback: "Click to edit event",
+        title: &event.title,
+        title_color: INK,
+        strikethrough: false,
+        card_date: event.start,
+        details: if spec.detail_level == DetailLevel::Full {
+            event_details(event)
+        } else {
+            String::new()
+        },
+        footer_label: span_label.as_deref(),
+        footer_font_size: if spec.view == TaskView::Month { 11.0 } else { 11.5 },
+        layout: CardLayout::for_event(rect.width(), event, spec.view),
+        colors: (BASE, hover, pressed),
+        hover_border: accent,
+        edit_action: Action::EditEvent(event.id),
+    };
+    draw_simple_card(
+        ui,
+        spec,
+        card,
+        |painter, _, _| {
+            let strip = Rect::from_min_max(
+                pos2(rect.left() + accent_inset, rect.top() + accent_inset),
+                pos2(
+                    rect.left() + accent_inset + EVENT_ACCENT_WIDTH,
+                    rect.bottom() - accent_inset,
+                ),
+            );
+            if strip.is_positive() {
+                painter.rect_filled(strip, 2.0, accent);
+            }
+        },
+        actions,
+    );
 }
 
 pub(crate) fn paint_repeat_icon(painter: &Painter, center: Pos2, color: Color32) {
@@ -759,150 +816,77 @@ fn draw_reminder_with_detail_level(
     spec: CardDrawSpec,
     actions: &mut Vec<Action>,
 ) {
-    let CardDrawSpec {
-        rect,
-        today,
-        show_date: date,
-        detail_level,
-        view,
-    } = spec;
-    if !ui.is_rect_visible(rect) {
+    if !ui.is_rect_visible(spec.rect) {
         return;
     }
-    let done = reminder.is_auto_completed(today, now_time);
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with((view.salt(), "reminder", reminder.id)),
-            Sense::click(),
-        )
-        .on_hover_cursor(CursorIcon::PointingHand);
-    let radius = card_radius(view);
-    if response.has_focus() {
-        focus_radius(ui.ctx(), response.id, radius);
-    }
+    let done = reminder.is_auto_completed(spec.today, now_time);
     let (_, local_time) = reminder.effective_local_date_time();
     let time_label = local_time.map(crate::model::format_time);
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            Role::Button,
-            ui.is_enabled(),
-            format!(
-                "{}; Reminder{}{}{}",
-                reminder.title,
-                time_label
-                    .as_deref()
-                    .map_or_else(String::new, |s| format!("; {s}")),
-                if done { "; Auto-completed" } else { "" },
-                if reminder.occurrence.is_some() {
-                    "; Repeating"
-                } else {
-                    ""
-                }
-            ),
-        )
-    });
-    let (rest, hover, pressed) = if done {
-        (COMPLETED, COMPLETED_HOVER, COMPLETED_PRESSED)
-    } else {
-        (BASE, HOVER, PRESSED)
-    };
-    let fill = motion::background(ui, &response, rest, hover, pressed);
-    let border_color = if response.hovered() || response.has_focus() {
-        if done { MUTED } else { ACCENT }
-    } else {
-        LINE
-    };
-    fill.paint(ui.painter(), rect, radius);
-    ui.painter().rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, border_color),
-        StrokeKind::Inside,
-    );
     let layout = CardLayout::for_reminder(
-        rect.width(),
+        spec.rect.width(),
         reminder,
-        detail_level != DetailLevel::None,
-        view,
+        spec.detail_level != DetailLevel::None,
+        spec.view,
     );
-    let text_width = layout.text_width;
-    let title = galley(
+    let bell_x = spec.rect.min.x + layout.inset + 5.5;
+    let bell_scale = if spec.view == TaskView::Month { 0.85 } else { 0.95 };
+    let bell_color = if done { MUTED } else { ACCENT };
+    let card = SimpleCard {
+        id_salt: ui.scope_id().with((spec.view.salt(), "reminder", reminder.id)),
+        accessible_label: format!(
+            "{}; Reminder{}{}{}",
+            reminder.title,
+            time_label
+                .as_deref()
+                .map_or_else(String::new, |s| format!("; {s}")),
+            if done { "; Auto-completed" } else { "" },
+            if reminder.occurrence.is_some() {
+                "; Repeating"
+            } else {
+                ""
+            }
+        ),
+        date_desc: label(reminder.effective_date(), spec.today),
+        feedback: "Click to edit reminder",
+        title: &reminder.title,
+        title_color: if done { MUTED } else { INK },
+        strikethrough: done,
+        card_date: reminder.effective_date(),
+        details: if spec.detail_level == DetailLevel::Full {
+            reminder_details(reminder)
+        } else {
+            String::new()
+        },
+        footer_label: layout
+            .has_extra_footer
+            .then_some(time_label.as_deref())
+            .flatten(),
+        footer_font_size: 11.5,
+        layout,
+        colors: if done {
+            (COMPLETED, COMPLETED_HOVER, COMPLETED_PRESSED)
+        } else {
+            (BASE, HOVER, PRESSED)
+        },
+        hover_border: bell_color,
+        edit_action: Action::EditReminder(reminder.id),
+    };
+    draw_simple_card(
         ui,
-        reminder.title.clone(),
-        title_font_size(view),
-        Color32::PLACEHOLDER,
-        text_width,
-    );
-    let pos = pos2(rect.min.x + layout.left_inset, rect.min.y + layout.inset);
-    let first_line_h = title
-        .rows
-        .first()
-        .map_or(TITLE_MIN_HEIGHT, |row| row.size.y);
-    let bell_center = pos2(rect.min.x + layout.inset + 5.5, pos.y + first_line_h * 0.52);
-    super::icons::paint_scaled(
-        ui.painter(),
-        super::Icon::Bell,
-        bell_center,
-        if view == TaskView::Month { 0.85 } else { 0.95 },
-        super::IconWeight::Caption,
-        if done { MUTED } else { ACCENT },
-    );
-    let title_color = if done { MUTED } else { INK };
-    ui.painter().galley(pos, title.clone(), title_color);
-    if done {
-        paint_strikethrough(ui.painter(), &title, pos, 1.0, MUTED);
-    }
-    let footer_top = rect.bottom() - FOOTER_INSET - layout.footer_height;
-    let content_bottom = rect.bottom() - layout.bottom_inset();
-    let mut y = pos.y + title.size().y.max(TITLE_MIN_HEIGHT);
-    if date {
-        y += DATE_GAP;
-        let text = card_date_text(ui.ctx(), reminder.effective_date(), today, view, text_width);
-        let g = galley(ui, text, 11.0, Color32::PLACEHOLDER, text_width);
-        ui.painter().galley(pos2(pos.x, y), g.clone(), MUTED);
-        y += g.size().y;
-    }
-    if detail_level == DetailLevel::Full {
-        paint_clipped_details(
-            ui,
-            reminder_details(reminder),
-            pos.x,
-            y,
-            text_width,
-            content_bottom,
-        );
-    }
-    if detail_level != DetailLevel::TitleOnly
-        && (layout.has_repeat || layout.has_extra_footer)
-        && footer_top >= pos.y + title.size().y.max(TITLE_MIN_HEIGHT)
-    {
-        let meta_y = footer_top + layout.footer_height / 2.0;
-        let mut meta_x = rect.min.x + layout.left_inset;
-        let meta_right = rect.right() - layout.inset;
-        if layout.has_repeat {
-            paint_repeat_icon(ui.painter(), pos2(meta_x + 5.0, meta_y), MUTED);
-            meta_x += 16.0;
-        }
-        if layout.has_extra_footer
-            && let Some(time_text) = &time_label
-        {
-            let clip = Rect::from_min_max(
-                pos2(meta_x, footer_top),
-                pos2(meta_right.max(meta_x), footer_top + layout.footer_height),
+        spec,
+        card,
+        |painter, pos, first_line_h| {
+            super::icons::paint_scaled(
+                painter,
+                super::Icon::Bell,
+                pos2(bell_x, pos.y + first_line_h * 0.52),
+                bell_scale,
+                super::IconWeight::Caption,
+                bell_color,
             );
-            paint_footer_label(ui.painter(), time_text, 11.5, clip, meta_x, meta_y);
-        }
-    }
-    if response.clicked() || (response.has_focus() && ui.input(|i| i.key_pressed(Key::F2))) {
-        actions.push(Action::EditReminder(reminder.id));
-    }
-    let feedback = "Click to edit reminder";
-    let response = response.on_hover_text(feedback);
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        let date_desc = label(reminder.effective_date(), today);
-        node.set_description(format!("{date_desc}. {feedback}"));
-    });
+        },
+        actions,
+    );
 }
 
 fn paint_pencil(painter: &Painter, center: Pos2, color: Color32) {

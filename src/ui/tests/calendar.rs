@@ -293,17 +293,9 @@ fn ordinary_scrolling_works_in_every_view_and_sidebar() {
         for dated in [true, false] {
             store
                 .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                     title: format!("{} {n:03}", if dated { "Dated" } else { "Undated" }),
-                    notes: String::new(),
                     due: dated.then_some(selected),
-                    priority: 5,
-                    rule: None,
-                    finance: None,
+                ..Draft::default()
                 })
                 .unwrap();
         }
@@ -390,14 +382,8 @@ fn day_view_shows_one_date_and_keeps_task_cards_free_of_date_repetition() {
             title: "Ident Meeting".into(),
             notes: "Bring agenda".into(),
             due: Some(date),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
             priority: 2,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     app.snapshot = Some(Arc::new(Snapshot::new(store, app.today)));
@@ -493,17 +479,9 @@ fn day_marker_and_today_highlight_remain_fixed_while_tasks_scroll() {
     for n in 0..40 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Task {n:03}"),
-                notes: String::new(),
                 due: Some(app.today),
-                priority: 5,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -560,16 +538,8 @@ fn partial_neighbor_months_keep_all_dates_and_badges_across_year_boundaries() {
             store
                 .add(&Draft {
                     title: "Boundary task".into(),
-                    notes: String::new(),
                     due: Some(due),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-                    priority: 5,
-                    rule: None,
-                    finance: None,
+                    ..Draft::default()
                 })
                 .unwrap();
         }
@@ -844,32 +814,15 @@ fn month_task_card_uses_full_width_and_supports_completion_and_keyboard_edit() {
     let id = store
         .add(&Draft {
             title: title.into(),
-            notes: String::new(),
             due: Some(day),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     store.toggle(id).unwrap();
     store
         .add(&Draft {
             title: "Sidebar example".into(),
-            notes: String::new(),
-            due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let worker = Worker::start_sample(store, today, ctx.clone());
@@ -974,20 +927,13 @@ fn failed_calendar_expansion_can_retry_the_same_period() {
     ready(&mut app, &ctx);
     app.send(Command::Add(Draft {
         title: "Monthly".into(),
-        notes: String::new(),
         due: Some(app.today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
         rule: Some(Rule {
             frequency: Frequency::Months,
             interval: 1,
             ending: Ending::Never,
         }),
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     let initial = app.ensured;
@@ -1028,20 +974,13 @@ fn midnight_refresh_retries_after_clock_advances() {
     ready(&mut app, &ctx);
     app.send(Command::Add(Draft {
         title: "Sparse midnight".into(),
-        notes: String::new(),
         due: Some(earlier),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
         rule: Some(Rule {
             frequency: Frequency::Months,
             interval: 120,
             ending: Ending::Never,
         }),
-        finance: None,
+        ..Draft::default()
     }));
     ready(&mut app, &ctx);
     app.editor = None;
@@ -1069,16 +1008,7 @@ fn opening_month_names_today_actions_and_exposes_undated_tasks() {
     store
         .add(&Draft {
             title: "First undated".into(),
-            notes: String::new(),
-            due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let worker = Worker::start_sample(store, today, ctx.clone());
@@ -1118,16 +1048,8 @@ fn pending_completion_only_changes_its_card_and_rolls_back_on_failure() {
     let mut store = Store::default();
     let draft = Draft {
         title: "Calendar task".into(),
-        notes: String::new(),
         due: Some(date),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     };
     let id = store.add(&draft).unwrap();
     let other = store
@@ -1534,16 +1456,9 @@ fn task_cards_use_priority_and_overdue_tints_with_ink_titles_and_no_priority_foo
         store
             .add(&Draft {
                 title: title.into(),
-                notes: String::new(),
                 due,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 priority,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -1712,17 +1627,10 @@ fn month_grid_dividers_are_pixel_aligned_and_uniform() {
     for i in 0..5 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Task {i} with a longer title to grow row height"),
-                notes: String::new(),
                 due: Some(today),
                 priority: 3,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }

@@ -11,14 +11,8 @@ fn list_details_reflows_following_rows_over_time() {
             title: title.into(),
             notes: "First line\nSecond line".into(),
             due: Some(app.today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
             priority,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         }));
         ready(&mut app, &ctx);
     }
@@ -41,33 +35,17 @@ fn calendar_and_list_restore_their_own_scroll_positions_and_view_state() {
     for n in 0..40 {
         let id = store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("History task {n:02}"),
                 notes: "Notes for this task".into(),
                 due: Some(today - Duration::days(n + 1)),
-                priority: 5,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
         store.toggle(id).unwrap();
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Rail task {n:02}"),
-                notes: String::new(),
-                due: None,
-                priority: 5,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -135,16 +113,7 @@ fn calendar_and_list_restore_their_own_scroll_positions_and_view_state() {
 
     assert!(app.send(Command::Add(Draft {
         title: "Saved while Calendar is hidden".into(),
-        notes: String::new(),
-        due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 5,
-        rule: None,
-        finance: None,
+        ..Draft::default()
     })));
     ready(&mut app, &ctx);
     click_label(&mut app, &ctx, "Calendar");
@@ -183,16 +152,8 @@ fn list_feed_is_chronological_hides_empty_overdue_and_future_and_always_shows_to
     ] {
         app.send(Command::Add(Draft {
             title: title.into(),
-            notes: String::new(),
             due,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         }));
         ready(&mut app, &ctx);
     }
@@ -247,46 +208,21 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
     let older_done = store
         .add(&Draft {
             title: "Finished older".into(),
-            notes: String::new(),
             due: Some(today - Duration::days(5)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let newer_done = store
         .add(&Draft {
             title: "Finished newer".into(),
-            notes: String::new(),
             due: Some(today + Duration::days(1)),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     let undated_done = store
         .add(&Draft {
             title: "Finished undated".into(),
-            notes: String::new(),
-            due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         })
         .unwrap();
     for id in [older_done, newer_done, undated_done] {
@@ -295,17 +231,9 @@ fn list_completed_toggle_stays_in_place_shows_reverse_chronological_completed_an
     for n in 0..30 {
         store
             .add(&Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
                 title: format!("Active task {n:02}"),
-                notes: String::new(),
                 due: Some(today + Duration::days(n + 1)),
-                priority: 5,
-                rule: None,
-                finance: None,
+                ..Draft::default()
             })
             .unwrap();
     }
@@ -352,16 +280,8 @@ fn list_completion_animates_card_into_completed_and_respects_reduced_motion() {
     for title in ["Complete with flight", "Complete reduced motion"] {
         app.send(Command::Add(Draft {
             title: title.into(),
-            notes: String::new(),
             due: Some(app.today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
+            ..Draft::default()
         }));
         ready(&mut app, &ctx);
     }
