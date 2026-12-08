@@ -879,3 +879,415 @@ fn a_typical_return_settles_within_four_tenths_of_a_second() {
     assert!(spring.pose(rest, 0.3).is_some());
     assert!(spring.pose(rest, 0.4).is_none());
 }
+
+#[test]
+fn stacked_notices_chain_half_lifetime_and_pause_on_any_hover() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![
+        Notification::new(1, "First notice", Some(Duration::from_secs(8))),
+        Notification::new(2, "Second notice", Some(Duration::from_secs(8))),
+    ];
+    let run_stack = |stack: &mut NotificationStack,
+                     notices: &mut Vec<Notification>,
+                     time: f64,
+                     events: Vec<Event>| {
+        let mut out = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                out = stack.show(ui.ctx(), Id::unique("stack_test"), 650.0, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+        out
+    };
+
+    let events = run_stack(&mut stack, &mut notices, 0.0, vec![]);
+    assert!(events.is_empty());
+    let first_y = stack.cards[&1].last_rest_y.unwrap();
+    let second_y = stack.cards[&2].last_rest_y.unwrap();
+    assert!(first_y < second_y);
+    let second_center = pos2(100.0, second_y + HEIGHT * 0.5);
+
+    let events = run_stack(
+        &mut stack,
+        &mut notices,
+        1.0,
+        vec![Event::PointerMoved(second_center)],
+    );
+    assert!(events.is_empty());
+    let events = run_stack(
+        &mut stack,
+        &mut notices,
+        15.0,
+        vec![Event::PointerMoved(second_center)],
+    );
+    assert!(events.is_empty());
+
+    let events = run_stack(
+        &mut stack,
+        &mut notices,
+        15.1,
+        vec![Event::PointerMoved(pos2(10.0, 10.0))],
+    );
+    assert!(events.is_empty());
+    let events = run_stack(&mut stack, &mut notices, 22.2, vec![]);
+    assert_eq!(events, vec![NotificationEvent::Dismissed(1)]);
+    notices.retain(|n| n.id != 1);
+
+    let events = run_stack(&mut stack, &mut notices, 22.3, vec![]);
+    assert!(events.is_empty());
+    let events = run_stack(&mut stack, &mut notices, 25.8, vec![]);
+    assert!(events.is_empty());
+    let events = run_stack(&mut stack, &mut notices, 26.5, vec![]);
+    assert_eq!(events, vec![NotificationEvent::Dismissed(2)]);
+}
+
+#[test]
+fn offscreen_notice_above_viewport_preserves_falling_exit_animation() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices: Vec<Notification> = (1..=12)
+        .map(|id| Notification::new(id, format!("Notice {id}"), Some(Duration::from_secs(8))))
+        .collect();
+    let run_stack = |stack: &mut NotificationStack, notices: &mut Vec<Notification>, time: f64| {
+        let mut out = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 400.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                out = stack.show(ui.ctx(), Id::unique("stack_overflow"), 400.0, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+        out
+    };
+
+    assert!(run_stack(&mut stack, &mut notices, 0.0).is_empty());
+    let events = run_stack(&mut stack, &mut notices, 8.1);
+    assert_eq!(events, vec![NotificationEvent::Dismissed(1)]);
+    notices.retain(|n| n.id != 1);
+    assert_eq!(stack.exits.len(), 1);
+    assert!(stack.exits[0].rest.bottom() < 0.0);
+
+    run_stack(&mut stack, &mut notices, 8.2);
+    assert_eq!(stack.exits.len(), 1);
+    run_stack(&mut stack, &mut notices, 10.5);
+    assert!(stack.exits.is_empty());
+}
+
+#[test]
+fn new_notice_launches_from_below_and_bumps_existing_notice_even_after_idle_gap() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![Notification::new(
+        1,
+        "First notice",
+        Some(Duration::from_secs(8)),
+    )];
+    let run = |stack: &mut NotificationStack, notices: &mut Vec<Notification>, time: f64| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                let _ = stack.show(ui.ctx(), Id::unique("bump_test"), 650.0, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+    };
+
+    run(&mut stack, &mut notices, 0.0);
+    run(&mut stack, &mut notices, 0.5);
+    assert!(stack.cards[&1].slot_motion.is_none());
+
+    notices.push(Notification::new(
+        2,
+        "Second notice",
+        Some(Duration::from_secs(8)),
+    ));
+    run(&mut stack, &mut notices, 5.0);
+    let new_motion = stack.cards[&2].slot_motion.unwrap();
+    let first_rest_y = stack.cards[&1].last_rest_y.unwrap();
+    let second_rest_y = stack.cards[&2].last_rest_y.unwrap();
+    assert!(new_motion.y > second_rest_y + HEIGHT);
+    assert_eq!(
+        stack.cards[&1].slot_motion.unwrap().phase,
+        SlotPhase::WaitingForBump
+    );
+
+    let mut min_first_y = f32::INFINITY;
+    for step in 1..=25 {
+        run(&mut stack, &mut notices, 5.0 + step as f64 * 0.016);
+        if let Some(motion) = stack.cards[&1].slot_motion {
+            min_first_y = min_first_y.min(motion.y);
+        }
+    }
+    assert!(min_first_y < first_rest_y - 2.0);
+
+    run(&mut stack, &mut notices, 5.9);
+    assert!(stack.cards[&1].slot_motion.is_none());
+    assert!(stack.cards[&2].slot_motion.is_none());
+}
+
+#[test]
+fn removing_lower_notice_drops_upper_notice_under_gravity_with_landing_bounce() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![
+        Notification::new(1, "Upper notice", Some(Duration::from_secs(8))),
+        Notification::new(2, "Lower notice", Some(Duration::from_secs(8))),
+    ];
+    let run = |stack: &mut NotificationStack, notices: &mut Vec<Notification>, time: f64| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                let _ = stack.show(ui.ctx(), Id::unique("drop_test"), 650.0, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+    };
+
+    run(&mut stack, &mut notices, 0.0);
+    run(&mut stack, &mut notices, 0.5);
+    assert!(stack.cards[&1].slot_motion.is_none());
+
+    notices.retain(|n| n.id != 2);
+    run(&mut stack, &mut notices, 0.51);
+    let target_y = stack.cards[&1].last_rest_y.unwrap();
+    assert_eq!(
+        stack.cards[&1].slot_motion.unwrap().phase,
+        SlotPhase::Falling
+    );
+
+    let mut bounced = false;
+    for step in 1..=30 {
+        run(&mut stack, &mut notices, 0.51 + step as f64 * 0.016);
+        if let Some(motion) = stack.cards[&1].slot_motion
+            && motion.phase == SlotPhase::BumpSpring
+            && motion.y < target_y - 1.0
+        {
+            bounced = true;
+        }
+    }
+    assert!(bounced);
+
+    run(&mut stack, &mut notices, 1.5);
+    assert!(stack.cards[&1].slot_motion.is_none());
+}
+
+#[test]
+fn vertical_window_resize_shifts_stacked_notices_without_triggering_motion() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![
+        Notification::new(1, "Upper notice", Some(Duration::from_secs(8))),
+        Notification::new(2, "Lower notice", Some(Duration::from_secs(8))),
+    ];
+    let run = |stack: &mut NotificationStack,
+               notices: &mut Vec<Notification>,
+               time: f64,
+               height: f32| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, height))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                let _ = stack.show(ui.ctx(), Id::unique("resize_test"), height, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+    };
+
+    run(&mut stack, &mut notices, 0.0, 650.0);
+    run(&mut stack, &mut notices, 0.5, 650.0);
+    assert!(stack.cards[&1].slot_motion.is_none());
+    assert!(stack.cards[&2].slot_motion.is_none());
+
+    run(&mut stack, &mut notices, 0.52, 550.0);
+    assert!(stack.cards[&1].slot_motion.is_none());
+    assert!(stack.cards[&2].slot_motion.is_none());
+    assert!((stack.cards[&2].last_rest_y.unwrap() - (550.0 - BOTTOM_MARGIN - HEIGHT)).abs() < 0.5);
+
+    run(&mut stack, &mut notices, 0.54, 720.0);
+    assert!(stack.cards[&1].slot_motion.is_none());
+    assert!(stack.cards[&2].slot_motion.is_none());
+    assert!((stack.cards[&2].last_rest_y.unwrap() - (720.0 - BOTTOM_MARGIN - HEIGHT)).abs() < 0.5);
+}
+
+#[test]
+fn reduced_motion_snaps_stacked_notices_and_requests_repaint_on_expiry() {
+    let ctx = Context::default();
+    ctx.global_style_mut(|style| style.animation_time = 0.0);
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![Notification::new(
+        1,
+        "First notice",
+        Some(Duration::from_secs(8)),
+    )];
+    let run = |stack: &mut NotificationStack, notices: &mut Vec<Notification>, time: f64| {
+        let mut out = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                out = stack.show(ui.ctx(), Id::unique("reduced_stack"), 650.0, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+        (out, output.viewport_output[&ViewportId::ROOT].repaint_delay)
+    };
+
+    let (events, _) = run(&mut stack, &mut notices, 0.0);
+    assert!(events.is_empty());
+    assert!(stack.cards[&1].slot_motion.is_none());
+
+    notices.push(Notification::new(
+        2,
+        "Second notice",
+        Some(Duration::from_secs(8)),
+    ));
+    let (events, _) = run(&mut stack, &mut notices, 1.0);
+    assert!(events.is_empty());
+    assert!(stack.cards[&1].slot_motion.is_none());
+    assert!(stack.cards[&2].slot_motion.is_none());
+
+    let (events, repaint_delay) = run(&mut stack, &mut notices, 8.2);
+    assert_eq!(events, vec![NotificationEvent::Dismissed(1)]);
+    assert_eq!(repaint_delay, Duration::ZERO);
+    assert!(stack.exits.is_empty());
+}
+
+#[test]
+fn same_frame_burst_and_cancelled_bump_avoid_overlap_and_phantom_bounce() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![Notification::new(
+        1,
+        "Existing notice",
+        Some(Duration::from_secs(8)),
+    )];
+    let run = |stack: &mut NotificationStack, notices: &mut Vec<Notification>, time: f64| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                let _ = stack.show(ui.ctx(), Id::unique("burst_test"), 650.0, false, &mut slice);
+            },
+        );
+        output.textures_delta.clear();
+    };
+
+    run(&mut stack, &mut notices, 0.0);
+    run(&mut stack, &mut notices, 0.5);
+    let existing_y = stack.cards[&1].last_rest_y.unwrap();
+
+    notices.push(Notification::new(
+        2,
+        "Burst one",
+        Some(Duration::from_secs(8)),
+    ));
+    notices.push(Notification::new(
+        3,
+        "Burst two",
+        Some(Duration::from_secs(8)),
+    ));
+    run(&mut stack, &mut notices, 1.0);
+    let y1 = stack.cards[&1].slot_motion.unwrap().y;
+    let y2 = stack.cards[&2].slot_motion.unwrap().y;
+    let y3 = stack.cards[&3].slot_motion.unwrap().y;
+    assert_eq!(y1, existing_y);
+    assert!(y2 >= y1 + HEIGHT + STACK_GAP);
+    assert!(y3 >= y2 + HEIGHT + STACK_GAP);
+
+    notices.retain(|n| n.id == 1);
+    run(&mut stack, &mut notices, 1.016);
+    assert!(stack.cards[&1].slot_motion.is_none());
+}
+
+#[test]
+fn persistent_error_ahead_of_expiring_notices_does_not_block_timer_chain() {
+    let ctx = Context::default();
+    let mut stack = NotificationStack::default();
+    let mut notices = vec![
+        Notification::error(1, "Disk full"),
+        Notification::new(2, "First expiring", Some(Duration::from_secs(8))),
+        Notification::new(3, "Second expiring", Some(Duration::from_secs(8))),
+    ];
+    let run = |stack: &mut NotificationStack, notices: &mut Vec<Notification>, time: f64| {
+        let mut out = Vec::new();
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 650.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let mut slice: Vec<(&mut Notification, Option<&str>)> =
+                    notices.iter_mut().map(|n| (n, Some("Undo"))).collect();
+                out = stack.show(
+                    ui.ctx(),
+                    Id::unique("error_chain_test"),
+                    650.0,
+                    false,
+                    &mut slice,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        out
+    };
+
+    assert!(run(&mut stack, &mut notices, 0.0).is_empty());
+    assert!(run(&mut stack, &mut notices, 7.5).is_empty());
+    let events = run(&mut stack, &mut notices, 8.1);
+    assert_eq!(events, vec![NotificationEvent::Dismissed(2)]);
+    notices.retain(|n| n.id != 2);
+
+    assert!(run(&mut stack, &mut notices, 8.2).is_empty());
+    assert!(run(&mut stack, &mut notices, 11.8).is_empty());
+    let events = run(&mut stack, &mut notices, 12.3);
+    assert_eq!(events, vec![NotificationEvent::Dismissed(3)]);
+    notices.retain(|n| n.id != 3);
+
+    assert!(run(&mut stack, &mut notices, 60.0).is_empty());
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].id, 1);
+}

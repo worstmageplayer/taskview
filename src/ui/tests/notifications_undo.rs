@@ -304,14 +304,46 @@ fn delete_applies_directly_and_footer_undo_restores_the_same_task() {
             .contains(&ViewportCommand::CancelClose)
     );
     assert!(app.editor.is_none());
-    assert!(app.cancelled_draft.is_some());
+    assert!(!app.cancelled_drafts.is_empty());
     let output = ctx.run_ui(input, |ui| app.show(ui));
     assert!(
         !output.viewport_output[&ViewportId::ROOT]
             .commands
             .contains(&ViewportCommand::CancelClose)
     );
-    click_label(&mut app, &ctx, "Undo");
+    let stacked = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    let draft_y = label_center(&stacked, "Draft Discarded").y;
+    let draft_undo = stacked
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(text) if text.galley.text() == "Undo" => {
+                Some(clipped.shape.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .min_by(|a, b| (a.y - draft_y).abs().total_cmp(&(b.y - draft_y).abs()))
+        .unwrap();
+    frame(
+        &mut app,
+        &ctx,
+        vec![
+            Event::PointerMoved(draft_undo),
+            Event::PointerButton {
+                pos: draft_undo,
+                pressed: true,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: draft_undo,
+                pressed: false,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
     let editor = app.editor.as_ref().unwrap();
     assert_eq!(editor.form.title, "Keep this draft");
     assert_eq!(editor.form.notes, "Keep these notes");
@@ -323,7 +355,8 @@ fn delete_applies_directly_and_footer_undo_restores_the_same_task() {
         Modifiers::CTRL,
     );
     ready(&mut app, &ctx);
-    let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let output = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
     label_center(&output, "Deleted “Restore this task”");
     click_label(&mut app, &ctx, "Undo");
     ready(&mut app, &ctx);
@@ -333,14 +366,18 @@ fn delete_applies_directly_and_footer_undo_restores_the_same_task() {
 }
 
 #[test]
-fn undo_timeout_reveals_the_earlier_action_with_its_remaining_time() {
+fn stacked_undo_notices_show_together_and_chain_shortened_followup_timer() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Context::default();
     let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
     ctx.global_style_mut(|s| s.animation_time = motion::FEEDBACK);
     ready(&mut app, &ctx);
     app.can_undo = true;
-    app.deletion_notice = Some(app.undo_notice("Deleted “Earlier task”"));
+    let first = app.undo_notice("Deleted “Earlier task”");
+    app.task_notices.push(TaskNotice {
+        notice: first,
+        action: TaskNoticeAction::UndoRemove(1),
+    });
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     timed_frame(&mut app, &ctx, 2.0, vec![], Modifiers::NONE);
 
@@ -359,21 +396,26 @@ fn undo_timeout_reveals_the_earlier_action_with_its_remaining_time() {
         vec![key(Key::Escape, Modifiers::NONE)],
         Modifiers::NONE,
     );
-    let newest = frame(&mut app, &ctx, vec![], Modifiers::NONE);
-    assert!(find_label_center(&newest, "Draft Discarded").is_some());
-    assert!(find_label_center(&newest, "Deleted “Earlier task”").is_none());
-    timed_frame(&mut app, &ctx, 8.1, vec![], Modifiers::NONE);
-    assert!(app.cancelled_draft.is_none());
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let stacked = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    let draft_pos = label_center(&stacked, "Draft Discarded");
+    let deleted_pos = label_center(&stacked, "Deleted “Earlier task”");
+    assert!(deleted_pos.y < draft_pos.y);
 
-    let falling = timed_frame(&mut app, &ctx, 0.1, vec![], Modifiers::NONE);
-    assert!(find_label_center(&falling, "Deleted “Earlier task”").is_none());
-    let older = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
-    assert!(find_label_center(&older, "Deleted “Earlier task”").is_some());
-    timed_frame(&mut app, &ctx, 5.5, vec![], Modifiers::NONE);
-    assert!(app.deletion_notice.is_some());
-    timed_frame(&mut app, &ctx, 0.8, vec![], Modifiers::NONE);
-    assert!(app.deletion_notice.is_none());
-    let cleared = timed_frame(&mut app, &ctx, 0.6, vec![], Modifiers::NONE);
+    timed_frame(&mut app, &ctx, 5.6, vec![], Modifiers::NONE);
+    assert!(
+        app.task_notices
+            .iter()
+            .all(|entry| !matches!(entry.action, TaskNoticeAction::UndoRemove(1)))
+    );
+    assert!(!app.cancelled_drafts.is_empty());
+
+    timed_frame(&mut app, &ctx, 0.05, vec![], Modifiers::NONE);
+    timed_frame(&mut app, &ctx, 3.5, vec![], Modifiers::NONE);
+    assert!(!app.cancelled_drafts.is_empty());
+    timed_frame(&mut app, &ctx, 0.7, vec![], Modifiers::NONE);
+    assert!(app.cancelled_drafts.is_empty());
+    let cleared = timed_frame(&mut app, &ctx, 0.8, vec![], Modifiers::NONE);
     assert!(find_label_center(&cleared, "Undo").is_none());
 }
 
@@ -385,7 +427,11 @@ fn a_flying_draft_waits_to_expire_and_can_be_caught_and_undone() {
         let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
         ready(&mut app, &ctx);
         app.can_undo = true;
-        app.deletion_notice = Some(app.undo_notice("Deleted “Earlier task”"));
+        let earlier = app.undo_notice("Deleted “Earlier task”");
+        app.task_notices.push(TaskNotice {
+            notice: earlier,
+            action: TaskNoticeAction::UndoRemove(1),
+        });
         frame(&mut app, &ctx, vec![], Modifiers::NONE);
 
         app.act(Action::New(None));
@@ -403,7 +449,8 @@ fn a_flying_draft_waits_to_expire_and_can_be_caught_and_undone() {
             vec![key(Key::Escape, Modifiers::NONE)],
             Modifiers::NONE,
         );
-        let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+        frame(&mut app, &ctx, vec![], Modifiers::NONE);
+        let output = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
         let start = label_center(&output, "Draft Discarded");
         let button = |pos, pressed| Event::PointerButton {
             pos,
@@ -434,8 +481,8 @@ fn a_flying_draft_waits_to_expire_and_can_be_caught_and_undone() {
             Modifiers::NONE,
         );
         let flying = timed_frame(&mut app, &ctx, 0.04, vec![], Modifiers::NONE);
-        assert!(app.cancelled_draft.is_some());
-        assert!(find_label_center(&flying, "Deleted “Earlier task”").is_none());
+        assert!(!app.cancelled_drafts.is_empty());
+        assert!(find_label_center(&flying, "Deleted “Earlier task”").is_some());
 
         if catch {
             let point = flying
@@ -464,12 +511,34 @@ fn a_flying_draft_waits_to_expire_and_can_be_caught_and_undone() {
             );
             timed_frame(&mut app, &ctx, 1.0, vec![], Modifiers::NONE);
             assert!(app.editor.is_none());
-            assert!(app.cancelled_draft.is_some());
-            click_label(&mut app, &ctx, "Undo");
+            assert!(!app.cancelled_drafts.is_empty());
+            let settled = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+            let draft_y = label_center(&settled, "Draft Discarded").y;
+            let undo_pos = settled
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) if text.galley.text() == "Undo" => {
+                        Some(clipped.shape.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .min_by(|a, b| (a.y - draft_y).abs().total_cmp(&(b.y - draft_y).abs()))
+                .unwrap();
+            frame(
+                &mut app,
+                &ctx,
+                vec![
+                    Event::PointerMoved(undo_pos),
+                    button(undo_pos, true),
+                    button(undo_pos, false),
+                ],
+                Modifiers::NONE,
+            );
             assert_eq!(app.editor.as_ref().unwrap().form.title, "Catch this draft");
         } else {
             timed_frame(&mut app, &ctx, 2.0, vec![], Modifiers::NONE);
-            assert!(app.cancelled_draft.is_none());
+            assert!(app.cancelled_drafts.is_empty());
             let next = frame(&mut app, &ctx, vec![], Modifiers::NONE);
             assert!(find_label_center(&next, "Deleted “Earlier task”").is_some());
         }
@@ -586,5 +655,175 @@ fn error_notifications_do_not_expire_and_dismiss_explicitly_at_window_bottom() {
     click_control(&mut app, &ctx, "Dismiss");
     let after_dismiss = frame(&mut app, &ctx, vec![], Modifiers::NONE);
     assert!(find_label_center(&after_dismiss, message).is_none());
+}
+
+#[test]
+fn ics_import_modal_keeps_notification_banners_visible_paused_and_behind_backdrop() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
+    ready(&mut app, &ctx);
+
+    let message = "Deleted “Important task”";
+    let notice = app.undo_notice(message);
+    app.task_notices.push(TaskNotice {
+        notice,
+        action: TaskNoticeAction::UndoRemove(1),
+    });
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let visible = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    label_center(&visible, message);
+
+    app.ics_import = Some(IcsImportDialog {
+        preview: crate::ics::IcsPreview {
+            file_name: "calendar.ics".into(),
+            events: Vec::new(),
+            tasks: Vec::new(),
+            cancelled_skipped: 0,
+            warnings: Vec::new(),
+        },
+        duplicate_mode: crate::ics::DuplicateMode::Skip,
+        event_color: EventColor::default(),
+    });
+    timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    let behind_modal = timed_frame(&mut app, &ctx, 20.0, vec![], Modifiers::NONE);
+    label_center(&behind_modal, message);
+    let notice_index = behind_modal
+        .shapes
+        .iter()
+        .position(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == message))
+        .expect("notification text shape");
+    let backdrop_index = behind_modal
+        .shapes
+        .iter()
+        .position(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == modal_backdrop(1.0)))
+        .expect("ics modal backdrop shape");
+    assert!(notice_index < backdrop_index);
+
+    let undo_pos = label_center(&behind_modal, "Undo");
+    click_at(&mut app, &ctx, undo_pos);
+    assert!(app.queued_undos.is_empty());
+    assert_eq!(app.task_notices.len(), 1);
+
+    app.ics_import = None;
+    let restored = timed_frame(&mut app, &ctx, 0.1, vec![], Modifiers::NONE);
+    label_center(&restored, message);
+}
+
+#[test]
+fn editor_modal_keeps_notification_banners_visible_paused_and_behind_backdrop() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
+    ready(&mut app, &ctx);
+
+    let message = "Deleted “Drafted task”";
+    let notice = app.undo_notice(message);
+    app.task_notices.push(TaskNotice {
+        notice,
+        action: TaskNoticeAction::UndoRemove(1),
+    });
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let visible = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    label_center(&visible, message);
+
+    app.editor = Some(Editor::new(Some(app.today), app.today));
+    timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    let behind_modal = timed_frame(&mut app, &ctx, 20.0, vec![], Modifiers::NONE);
+    label_center(&behind_modal, message);
+    let notice_index = behind_modal
+        .shapes
+        .iter()
+        .position(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == message))
+        .expect("notification text shape");
+    let backdrop_index = behind_modal
+        .shapes
+        .iter()
+        .position(|s| matches!(&s.shape, Shape::Rect(r) if r.fill == modal_backdrop(1.0)))
+        .expect("editor modal backdrop shape");
+    assert!(notice_index < backdrop_index);
+
+    let undo_pos = label_center(&behind_modal, "Undo");
+    click_at(&mut app, &ctx, undo_pos);
+    assert!(app.queued_undos.is_empty());
+    assert_eq!(app.task_notices.len(), 1);
+
+    app.editor = None;
+    let restored = timed_frame(&mut app, &ctx, 0.1, vec![], Modifiers::NONE);
+    label_center(&restored, message);
+}
+
+#[test]
+fn clicking_undo_while_pending_queues_without_relaunching_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
+    ready(&mut app, &ctx);
+
+    app.send(Command::Add(Draft {
+        title: "Queued undo task".into(),
+        notes: String::new(),
+        due: Some(app.today),
+        due_time: None,
+        timezone: None,
+        location: None,
+        url: None,
+        ics_uid: None,
+        priority: 3,
+        rule: None,
+        finance: None,
+    }));
+    ready(&mut app, &ctx);
+    let id = *app.snapshot.as_ref().unwrap().store.tasks.keys().next().unwrap();
+    app.send(Command::Remove(id, false));
+    ready(&mut app, &ctx);
+
+    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let shown = timed_frame(&mut app, &ctx, 0.5, vec![], Modifiers::NONE);
+    label_center(&shown, "Deleted “Queued undo task”");
+
+    app.pending = true;
+    click_label(&mut app, &ctx, "Undo");
+    let while_pending = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    assert!(find_label_center(&while_pending, "Deleted “Queued undo task”").is_none());
+    assert_eq!(app.queued_undos.len(), 1);
+
+    app.pending = false;
+    app.poll();
+    ready(&mut app, &ctx);
+    assert!(app.queued_undos.is_empty());
+    assert!(app.snapshot.as_ref().unwrap().store.tasks.contains_key(&id));
+}
+
+#[test]
+fn multiple_recoverable_drafts_shift_indices_when_earlier_draft_is_recovered() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
+    ready(&mut app, &ctx);
+
+    let mut first = Editor::new(Some(app.today), app.today);
+    first.form.title = "First draft".into();
+    let mut second = Editor::new(Some(app.today), app.today);
+    second.form.title = "Second draft".into();
+    app.recoverable_drafts.push(first);
+    app.error_notice("Couldn’t Save “First draft”".into(), TaskNoticeAction::RecoverDraft(0));
+    app.recoverable_drafts.push(second);
+    app.error_notice("Couldn’t Save “Second draft”".into(), TaskNoticeAction::RecoverDraft(1));
+
+    app.recover_draft_at(0);
+    assert_eq!(app.editor.as_ref().unwrap().form.title, "First draft");
+    assert_eq!(app.recoverable_drafts.len(), 1);
+    assert!(app.task_notices.iter().any(|entry| matches!(
+        entry.action,
+        TaskNoticeAction::RecoverDraft(0)
+    )));
+
+    app.editor = None;
+    app.recover_draft_at(0);
+    assert_eq!(app.editor.as_ref().unwrap().form.title, "Second draft");
+    assert!(app.recoverable_drafts.is_empty());
+    assert!(app.task_notices.is_empty());
 }
 

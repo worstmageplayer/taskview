@@ -103,7 +103,7 @@ fn year_blocks_task_creation_and_modal_blocks_navigation() {
     assert!(app.editor.is_none());
     click_label(&mut app, &ctx, "Undo");
     assert_eq!(app.editor.as_ref().unwrap().form.title, "Draft");
-    assert!(app.cancelled_draft.is_none());
+    assert!(app.cancelled_drafts.is_empty());
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn copying_the_new_task_title_keeps_the_draft_open() {
             .any(|command| { matches!(command, OutputCommand::CopyText(text) if text == title) })
     );
     assert_eq!(app.editor.as_ref().unwrap().form.title, title);
-    assert!(app.cancelled_draft.is_none());
+    assert!(app.cancelled_drafts.is_empty());
 }
 
 #[test]

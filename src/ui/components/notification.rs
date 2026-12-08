@@ -1,14 +1,25 @@
 use super::{ButtonKind, CONTAINER_PADDING, action, balanced_text};
 use crate::ui::theme::{ACCENT, ERROR_FILL, INK, PANEL_RADIUS, RED, SELECTION, continuous_corners};
 use eframe::egui::{emath::Rot2, *};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 const HEIGHT: f32 = 66.0;
+const STACK_GAP: f32 = 12.0;
+const BOTTOM_MARGIN: f32 = 12.0;
 const MAX_WIDTH: f32 = 500.0;
 const GRAVITY: f32 = 1900.0;
 
 const FLING_ENERGY_PER_MASS: f32 = 0.5 * 420.0 * 420.0;
 const HELD_PHYSICS_STEP: f32 = 1.0 / 240.0;
+const SLOT_PHYSICS_STEP: f32 = 1.0 / 240.0;
+const SLOT_MAX_DT: f32 = 0.5;
+const SLOT_OMEGA: f32 = 24.0;
+const SLOT_ZETA: f32 = 0.62;
+const BUMP_LAUNCH_VY: f32 = -920.0;
+const BUMP_ENTRY_VY: f32 = -980.0;
+const BUMP_ENTRY_GAP: f32 = 24.0;
+const SOLO_ENTRY_OFFSET: f32 = 24.0;
+const SOLO_ENTRY_VY: f32 = -360.0;
 const MAX_POINTER_INTERVAL: f32 = 0.1;
 const MAX_HELD_CATCH_UP: f32 = 0.5;
 const MAX_HELD_STEPS: usize = 32;
@@ -18,8 +29,10 @@ const HELD_QUADRATIC_DRAG: f32 = 0.10;
 pub(in crate::ui) struct Notification {
     pub(in crate::ui) id: u64,
     message: String,
+    base_lifetime: Option<f64>,
     remaining: Option<f64>,
     running_since: Option<f64>,
+    shortened: bool,
     pub(in crate::ui) error: bool,
 }
 
@@ -29,11 +42,14 @@ impl Notification {
         message: impl Into<String>,
         lifetime: Option<Duration>,
     ) -> Self {
+        let base_lifetime = lifetime.map(|time| time.as_secs_f64());
         Self {
             id,
             message: message.into(),
-            remaining: lifetime.map(|time| time.as_secs_f64()),
+            base_lifetime,
+            remaining: base_lifetime,
             running_since: None,
+            shortened: false,
             error: false,
         }
     }
@@ -42,9 +58,20 @@ impl Notification {
         Self {
             id,
             message: message.into(),
+            base_lifetime: None,
             remaining: None,
             running_since: None,
+            shortened: false,
             error: true,
+        }
+    }
+
+    pub(in crate::ui) fn mark_queued(&mut self) {
+        if !self.shortened {
+            self.shortened = true;
+            if let (Some(base), Some(remaining)) = (self.base_lifetime, &mut self.remaining) {
+                *remaining = (*remaining).min(base * 0.5);
+            }
         }
     }
 
@@ -131,6 +158,14 @@ impl Pose {
             let card_extent = size.dot((rotation.inverse() * axis).abs()) * 0.5;
             separation < window_extent + card_extent
         })
+    }
+
+    fn visible_or_falling_into(self, size: Vec2, screen: Rect) -> bool {
+        if self.intersects(size, screen) {
+            return true;
+        }
+        self.center.y < screen.top()
+            && (self.center.x - screen.center().x).abs() < screen.width() * 0.5 + size.length() * 0.5
     }
 }
 
@@ -289,6 +324,62 @@ impl Grab {
             },
             velocity: self.velocity + vec2(-arm.y, arm.x) * self.spin,
             spin: self.spin,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SlotPhase {
+    WaitingForBump,
+    BumpSpring,
+    Falling,
+}
+
+#[derive(Clone, Copy)]
+struct SlotMotion {
+    y: f32,
+    vy: f32,
+    phase: SlotPhase,
+    last_time: f64,
+}
+
+impl SlotMotion {
+    fn bump(&mut self, incoming_vy: f32) {
+        self.phase = SlotPhase::BumpSpring;
+        self.vy = incoming_vy.min(BUMP_LAUNCH_VY).clamp(-1150.0, -760.0);
+    }
+
+    fn step(&mut self, target_y: f32, dt: f32) -> bool {
+        match self.phase {
+            SlotPhase::WaitingForBump => true,
+            SlotPhase::Falling => {
+                if self.y >= target_y {
+                    self.y = target_y;
+                    self.vy = 0.0;
+                    return false;
+                }
+                self.vy += GRAVITY * dt;
+                self.y += self.vy * dt;
+                if self.y >= target_y {
+                    self.y = target_y;
+                    if self.vy > 80.0 {
+                        self.vy = -(self.vy * 0.24).min(220.0);
+                        self.phase = SlotPhase::BumpSpring;
+                        return true;
+                    }
+                    self.vy = 0.0;
+                    return false;
+                }
+                true
+            }
+            SlotPhase::BumpSpring => {
+                let ay = -SLOT_OMEGA * SLOT_OMEGA * (self.y - target_y)
+                    - 2.0 * SLOT_ZETA * SLOT_OMEGA * self.vy;
+                self.vy += ay * dt;
+                self.y += self.vy * dt;
+                let settled = (self.y - target_y).abs() <= 0.4 && self.vy.abs() <= 8.0;
+                !settled
+            }
         }
     }
 }
@@ -464,6 +555,8 @@ pub(in crate::ui) struct NotificationBanner {
     caught: bool,
     moving_controls: Option<MovingControls>,
     pressed_control: Option<NotificationEvent>,
+    last_rest_y: Option<f32>,
+    slot_motion: Option<SlotMotion>,
 }
 
 impl NotificationBanner {
@@ -549,6 +642,7 @@ impl NotificationBanner {
         false
     }
 
+    #[cfg(test)]
     pub(in crate::ui) fn show(
         &mut self,
         ctx: &Context,
@@ -556,12 +650,34 @@ impl NotificationBanner {
         bottom_edge: f32,
         notice: Option<(&mut Notification, Option<&str>)>,
     ) -> Option<NotificationEvent> {
+        let (event, _) = self.show_slot(
+            ctx,
+            id,
+            bottom_edge - HEIGHT - BOTTOM_MARGIN,
+            notice,
+            true,
+            false,
+        );
+        event
+    }
+
+    fn show_slot(
+        &mut self,
+        ctx: &Context,
+        id: Id,
+        origin_y: f32,
+        notice: Option<(&mut Notification, Option<&str>)>,
+        allow_timer: bool,
+        behind_modal: bool,
+    ) -> (Option<NotificationEvent>, bool) {
         let screen = ctx.content_rect();
         let now = ctx.input(|input| input.time);
         if let Some(exit) = &self.exit {
             let elapsed = (now - exit.started).max(0.0) as f32;
             let pose = exit.start.motion(elapsed, exit.rest.size()).pose;
-            if !crate::ui::motion::reduced(ctx) && pose.intersects(exit.rest.size(), screen) {
+            if !crate::ui::motion::reduced(ctx)
+                && pose.visible_or_falling_into(exit.rest.size(), screen)
+            {
                 paint_card(
                     ctx,
                     LayerId::new(Order::Foreground, id.with("exit")),
@@ -571,13 +687,13 @@ impl NotificationBanner {
                     None,
                 );
                 ctx.request_repaint();
-                return None;
+                return (None, false);
             }
             self.exit = None;
         }
         let next_id = notice.as_ref().map(|(notice, _)| notice.id);
         if self.flight.is_some() {
-            return self.paint_flight(ctx, id, screen, now, next_id);
+            return (self.paint_flight(ctx, id, screen, now, next_id), true);
         }
         if self.shown != next_id {
             *self = Self {
@@ -585,30 +701,43 @@ impl NotificationBanner {
                 ..Default::default()
             };
         }
-        let (notice, label) = notice?;
+        let Some((notice, label)) = notice else {
+            return (None, false);
+        };
         notice.pause(now);
-        let expired = notice.expired();
+        let expired = !behind_modal && notice.expired();
         if expired && crate::ui::motion::reduced(ctx) {
             *self = Self::default();
-            return Some(NotificationEvent::Dismissed(notice.id));
+            ctx.request_repaint();
+            return (Some(NotificationEvent::Dismissed(notice.id)), false);
         }
         let gutter = f32::from(CONTAINER_PADDING);
         let width = (screen.width() - gutter * 2.0).clamp(1.0, MAX_WIDTH);
-        let origin = pos2(screen.left() + gutter, bottom_edge - HEIGHT - 12.0);
+        let render_y = self.slot_motion.map_or(origin_y, |motion| motion.y);
+        let origin = pos2(screen.left() + gutter, render_y);
+        let rest_center = pos2(screen.left() + gutter + width * 0.5, origin_y + HEIGHT * 0.5);
+        self.last_rest_y = Some(origin_y);
         let moving = self.grab.is_some() || self.spring.is_some() || self.pressed_control.is_some();
         let (fill, border, action_kind) = if notice.error {
             (ERROR_FILL, RED, ButtonKind::Secondary)
         } else {
             (SELECTION, ACCENT, ButtonKind::Primary)
         };
+        let order = if behind_modal {
+            Order::Middle
+        } else {
+            Order::Foreground
+        };
         let area = Area::new(id)
-            .order(Order::Foreground)
+            .order(order)
             .fixed_pos(origin)
-            .interactable(!moving && !expired)
+            .interactable(!moving && !expired && !behind_modal)
+            .constrain(false)
             .default_size(vec2(width, HEIGHT))
+            .sizing_pass(false)
             .fade_in(false)
             .show(ctx, |ui| {
-                if moving || expired {
+                if moving || expired || behind_modal {
                     ui.visuals_mut().disabled_alpha = 1.0;
                     ui.disable();
                 }
@@ -630,7 +759,7 @@ impl NotificationBanner {
                         .x
                         + 32.0
                 });
-                let drag = if !moving && !crate::ui::motion::reduced(ctx) {
+                let drag = if !moving && !behind_modal && !crate::ui::motion::reduced(ctx) {
                     ui.interact(rect, ui.scope_id().with((notice.id, "grab")), Sense::drag())
                         .on_hover_cursor(CursorIcon::Grab)
                 } else {
@@ -728,6 +857,9 @@ impl NotificationBanner {
                 )
             });
         let (rect, layer, start, end, dismiss, dismiss_shape, drag, button) = area.inner;
+        if behind_modal {
+            return (None, true);
+        }
         let controls_at = |pose| MovingControls {
             pose,
             action: button
@@ -771,7 +903,7 @@ impl NotificationBanner {
                     } else {
                         *self = Self::default();
                     }
-                    return Some(event);
+                    return (Some(event), false);
                 }
                 self.spring = Some(Spring::new(
                     rect.center(),
@@ -784,7 +916,7 @@ impl NotificationBanner {
                 ));
             }
             ctx.request_repaint();
-            return None;
+            return (None, true);
         }
         let (pressed, pointer, hover) = ctx.input(|input| {
             (
@@ -799,6 +931,7 @@ impl NotificationBanner {
             && !dismiss.rect.contains(origin)
             && !button.as_ref().is_some_and(|b| b.rect.contains(origin))
         {
+            self.slot_motion = None;
             self.grab = Some(Grab::new(origin, rect.center(), now));
         }
         let hovered = hover.is_some_and(|pos| rect.contains(pos));
@@ -825,13 +958,14 @@ impl NotificationBanner {
                 paint_card(ctx, layer, rect.center(), pose, &shapes, Some(start));
                 self.begin_exit(ctx, exit, rect, shapes);
             }
-            return Some(NotificationEvent::Dismissed(notice.id));
+            return (Some(NotificationEvent::Dismissed(notice.id)), false);
         }
         if clicked {
             *self = Self::default();
-            return Some(NotificationEvent::Action(notice.id));
+            return (Some(NotificationEvent::Action(notice.id)), false);
         }
-        if let Some(remaining) = notice.remaining
+        if allow_timer
+            && let Some(remaining) = notice.remaining
             && !paused
         {
             notice.running_since = Some(now);
@@ -877,15 +1011,15 @@ impl NotificationBanner {
                         dismiss_id: dismiss.id,
                     });
                     self.grab = None;
-                    return None;
+                    return (None, true);
                 }
-                self.spring = Some(Spring::new(rect.center(), motion, now));
+                self.spring = Some(Spring::new(rest_center, motion, now));
                 self.grab = None;
             } else {
                 ctx.set_cursor_icon(CursorIcon::Grabbing);
             }
         } else if let Some(spring) = &self.spring {
-            if let Some(pose) = spring.pose(rect.center(), now) {
+            if let Some(pose) = spring.pose(rest_center, now) {
                 let shapes = take_shapes(ctx, layer, start, end);
                 self.moving_controls = Some(controls_at(pose));
                 paint_card(ctx, layer, rect.center(), pose, &shapes, Some(start));
@@ -895,8 +1029,10 @@ impl NotificationBanner {
                 self.moving_controls = None;
                 ctx.request_repaint();
             }
+        } else if self.slot_motion.is_some() {
+            ctx.request_repaint();
         }
-        None
+        (None, paused)
     }
 
     fn paint_flight(
@@ -943,6 +1079,320 @@ impl NotificationBanner {
         flight.painted_at = now;
         ctx.request_repaint();
         None
+    }
+}
+
+#[derive(Default)]
+pub(in crate::ui) struct NotificationStack {
+    cards: BTreeMap<u64, NotificationBanner>,
+    exits: Vec<BannerExit>,
+    last_bottom_edge: Option<f32>,
+}
+
+impl NotificationStack {
+    pub(in crate::ui) fn pause_motion(&mut self) {
+        self.exits.clear();
+        for card in self.cards.values_mut() {
+            card.clear_exit();
+            card.slot_motion = None;
+            card.grab = None;
+            card.spring = None;
+            card.flight = None;
+            card.caught = false;
+            card.moving_controls = None;
+            card.pressed_control = None;
+        }
+    }
+
+    pub(in crate::ui) fn catch_flight(
+        &mut self,
+        ctx: &Context,
+        eligible: impl Fn(u64) -> bool,
+    ) -> bool {
+        let mut caught = false;
+        for (&id, card) in self.cards.iter_mut().rev() {
+            if !caught && card.moving_notice() == Some(id) && eligible(id) {
+                caught = card.catch_flight(ctx, true);
+            }
+        }
+        caught
+    }
+
+    pub(in crate::ui) fn show(
+        &mut self,
+        ctx: &Context,
+        id: Id,
+        bottom_edge: f32,
+        behind_modal: bool,
+        notices: &mut [(&mut Notification, Option<&str>)],
+    ) -> Vec<NotificationEvent> {
+        if behind_modal {
+            self.pause_motion();
+        }
+        let screen = ctx.content_rect();
+        let now = ctx.input(|input| input.time);
+        let reduced = crate::ui::motion::reduced(ctx);
+        let mut exit_index = 0usize;
+        self.exits.retain(|exit| {
+            let elapsed = (now - exit.started).max(0.0) as f32;
+            let pose = exit.start.motion(elapsed, exit.rest.size()).pose;
+            let keep = !reduced && pose.visible_or_falling_into(exit.rest.size(), screen);
+            if keep {
+                paint_card(
+                    ctx,
+                    LayerId::new(Order::Foreground, id.with(("exit", exit_index))),
+                    exit.rest.center(),
+                    pose,
+                    &exit.shapes,
+                    None,
+                );
+                exit_index += 1;
+            }
+            keep
+        });
+        if !self.exits.is_empty() {
+            ctx.request_repaint();
+        }
+
+        let live_ids: Vec<u64> = notices.iter().map(|(n, _)| n.id).collect();
+        self.cards.retain(|card_id, _| live_ids.contains(card_id));
+
+        if let Some(prev_bottom) = self.last_bottom_edge {
+            let delta_y = bottom_edge - prev_bottom;
+            if delta_y.abs() > 0.0 {
+                for card in self.cards.values_mut() {
+                    if let Some(rest_y) = &mut card.last_rest_y {
+                        *rest_y += delta_y;
+                    }
+                    if let Some(motion) = &mut card.slot_motion {
+                        motion.y += delta_y;
+                    }
+                }
+            }
+        }
+        self.last_bottom_edge = Some(bottom_edge);
+
+        let oldest_expiring_id = notices
+            .iter()
+            .find(|(n, _)| !n.error && n.remaining.is_some())
+            .map(|(n, _)| n.id);
+        for (notice, _) in notices.iter_mut() {
+            if !notice.error
+                && notice.remaining.is_some()
+                && Some(notice.id) != oldest_expiring_id
+            {
+                notice.mark_queued();
+                notice.pause(now);
+            }
+        }
+
+        let count = notices.len();
+        let targets: Vec<f32> = (0..count)
+            .map(|index| {
+                let slot_from_bottom = count - 1 - index;
+                bottom_edge
+                    - BOTTOM_MARGIN
+                    - HEIGHT
+                    - (slot_from_bottom as f32) * (HEIGHT + STACK_GAP)
+            })
+            .collect();
+        let had_existing = notices
+            .iter()
+            .any(|(n, _)| self.cards.get(&n.id).is_some_and(|c| c.last_rest_y.is_some()));
+
+        let mut burst_pos = 0usize;
+        for (index, &notice_id) in live_ids.iter().enumerate() {
+            let target_y = targets[index];
+            let card = self.cards.entry(notice_id).or_default();
+            card.shown = Some(notice_id);
+            let manual_motion = card.grab.is_some()
+                || card.flight.is_some()
+                || card.spring.is_some()
+                || card.pressed_control.is_some();
+            if reduced || manual_motion || behind_modal {
+                card.slot_motion = None;
+                card.last_rest_y = Some(target_y);
+            } else if let Some(prev_y) = card.last_rest_y {
+                if (prev_y - target_y).abs() > 0.5 {
+                    let prev_motion = card.slot_motion;
+                    let (y, vy, last_time) =
+                        prev_motion.map_or((prev_y, 0.0, now), |m| (m.y, m.vy, m.last_time));
+                    if target_y > prev_y && y >= target_y - 0.5 {
+                        card.slot_motion = None;
+                    } else {
+                        let already_rising = prev_motion
+                            .is_some_and(|m| m.phase == SlotPhase::BumpSpring && m.vy < 0.0);
+                        let phase = if target_y < prev_y {
+                            if already_rising || index + 1 >= count {
+                                SlotPhase::BumpSpring
+                            } else {
+                                SlotPhase::WaitingForBump
+                            }
+                        } else {
+                            SlotPhase::Falling
+                        };
+                        let mut motion = SlotMotion {
+                            y,
+                            vy: if phase == SlotPhase::Falling {
+                                vy.max(0.0)
+                            } else {
+                                vy
+                            },
+                            phase,
+                            last_time,
+                        };
+                        if phase == SlotPhase::BumpSpring && !already_rising {
+                            motion.bump(BUMP_LAUNCH_VY);
+                        }
+                        card.slot_motion = Some(motion);
+                    }
+                }
+                card.last_rest_y = Some(target_y);
+            } else {
+                let (start_y, start_vy) = if had_existing && index > 0 {
+                    let y = bottom_edge - BOTTOM_MARGIN + STACK_GAP + BUMP_ENTRY_GAP
+                        + (burst_pos as f32) * (HEIGHT + STACK_GAP);
+                    burst_pos += 1;
+                    (y, BUMP_ENTRY_VY)
+                } else {
+                    (target_y + SOLO_ENTRY_OFFSET, SOLO_ENTRY_VY)
+                };
+                card.slot_motion = Some(SlotMotion {
+                    y: start_y,
+                    vy: start_vy,
+                    phase: SlotPhase::BumpSpring,
+                    last_time: now,
+                });
+                card.last_rest_y = Some(target_y);
+            }
+        }
+
+        if !reduced && !behind_modal && count > 0 {
+            let card_dts: Vec<f32> = live_ids
+                .iter()
+                .map(|notice_id| {
+                    self.cards
+                        .get(notice_id)
+                        .and_then(|c| c.slot_motion)
+                        .map_or(0.0, |m| ((now - m.last_time).max(0.0) as f32).min(SLOT_MAX_DT))
+                })
+                .collect();
+            let max_dt = card_dts.iter().copied().fold(0.0f32, f32::max);
+            let steps = if max_dt > 0.0 {
+                ((max_dt / SLOT_PHYSICS_STEP).ceil() as usize).clamp(1, 128)
+            } else {
+                0
+            };
+            for _ in 0..steps {
+                for index in (0..count).rev() {
+                    let notice_id = live_ids[index];
+                    let target_y = targets[index];
+                    let step_dt = card_dts[index] / steps as f32;
+                    if step_dt > 0.0
+                        && let Some(card) = self.cards.get_mut(&notice_id)
+                        && let Some(mut motion) = card.slot_motion
+                    {
+                        if motion.step(target_y, step_dt) {
+                            card.slot_motion = Some(motion);
+                        } else {
+                            card.slot_motion = None;
+                        }
+                    }
+                    if index > 0 && step_dt > 0.0 {
+                        let lower = self.cards.get(&notice_id);
+                        let lower_y = lower
+                            .and_then(|c| c.slot_motion.map(|m| m.y))
+                            .unwrap_or(target_y);
+                        let lower_vy = lower
+                            .and_then(|c| c.slot_motion.map(|m| m.vy))
+                            .unwrap_or(0.0);
+                        let above_id = live_ids[index - 1];
+                        if let Some(above_card) = self.cards.get_mut(&above_id)
+                            && let Some(above) = &mut above_card.slot_motion
+                        {
+                            let gap = lower_y - above.y;
+                            if above.phase == SlotPhase::WaitingForBump
+                                && gap <= HEIGHT + STACK_GAP + 0.5
+                            {
+                                above.bump(lower_vy);
+                            } else if above.phase == SlotPhase::BumpSpring
+                                && gap < HEIGHT + STACK_GAP
+                                && lower_vy < above.vy
+                            {
+                                above.vy = above.vy.min((lower_vy * 0.85).max(-1150.0));
+                            }
+                        }
+                    }
+                }
+            }
+            for &notice_id in &live_ids {
+                if let Some(card) = self.cards.get_mut(&notice_id)
+                    && let Some(motion) = &mut card.slot_motion
+                {
+                    motion.last_time = now;
+                }
+            }
+            for index in (0..count).rev() {
+                let notice_id = live_ids[index];
+                let lower_settled = index + 1 >= count
+                    || self
+                        .cards
+                        .get(&live_ids[index + 1])
+                        .is_none_or(|c| c.slot_motion.is_none());
+                if lower_settled
+                    && let Some(card) = self.cards.get_mut(&notice_id)
+                    && let Some(motion) = &mut card.slot_motion
+                    && motion.phase == SlotPhase::WaitingForBump
+                {
+                    motion.bump(BUMP_LAUNCH_VY);
+                }
+            }
+        }
+
+        let mut events = Vec::new();
+        let mut any_paused = false;
+        for (index, (notice, label)) in notices.iter_mut().enumerate() {
+            let notice_id = notice.id;
+            let origin_y = targets[index];
+            let card = self.cards.entry(notice_id).or_default();
+            card.shown = Some(notice_id);
+            let (event, paused) = card.show_slot(
+                ctx,
+                id.with(notice_id),
+                origin_y,
+                Some((*notice, *label)),
+                false,
+                behind_modal,
+            );
+            any_paused |= paused;
+            if let Some(event) = event {
+                if let Some(exit) = card.exit.take() {
+                    self.exits.push(exit);
+                }
+                self.cards.remove(&notice_id);
+                events.push(event);
+            }
+        }
+
+        if !any_paused && !behind_modal {
+            for (notice, _) in notices.iter_mut() {
+                if Some(notice.id) == oldest_expiring_id
+                    && !events.iter().any(|e| match *e {
+                        NotificationEvent::Action(eid) | NotificationEvent::Dismissed(eid) => {
+                            eid == notice.id
+                        }
+                    })
+                    && let Some(remaining) = notice.remaining
+                    && !notice.expired()
+                {
+                    notice.running_since = Some(now);
+                    ctx.request_repaint_after(Duration::from_secs_f64(remaining));
+                    break;
+                }
+            }
+        }
+
+        events
     }
 }
 

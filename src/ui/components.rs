@@ -11,12 +11,11 @@ mod time_input;
 pub(super) use date_input::DateInput;
 use hover_stepper::{HoverStepper, StepDelta};
 pub(super) use icons::{Icon, IconWeight};
-pub(super) use notification::{Notification, NotificationBanner, NotificationEvent};
+pub(super) use notification::{Notification, NotificationEvent, NotificationStack};
 pub(super) use task_card::{
-    TaskCompletion, TaskView, draw_event, draw_flying_task, draw_reminder, draw_task,
-    draw_timeline_event, draw_timeline_reminder, draw_timeline_task, event_height,
-    event_height_in_ctx, paint_repeat_icon, reminder_height, reminder_height_in_ctx, task_height,
-    task_height_in_ctx,
+    TaskCompletion, TaskView, draw_event, draw_reminder, draw_task, draw_timeline_event,
+    draw_timeline_reminder, draw_timeline_task, event_height, event_height_in_ctx,
+    paint_repeat_icon, reminder_height, reminder_height_in_ctx, task_height, task_height_in_ctx,
 };
 pub(super) use time_input::TimeInput;
 

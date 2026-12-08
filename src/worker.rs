@@ -36,7 +36,8 @@ pub enum Command {
     RemoveTransaction(Id, bool),
     ConvertTaskToTransaction(Id, TransactionDraft, bool),
     ConvertTransactionToTask(Id, Draft, bool),
-    UndoRemove,
+    UndoRemove(u64),
+    ForgetRemove(u64),
     UndoMove(u64),
     ForgetMove(u64),
     Toggle(Id),
@@ -59,6 +60,7 @@ pub struct Reply {
 
 pub enum SavedChange {
     Added(Id),
+    Removed(u64),
     Moved {
         token: u64,
         title: String,
@@ -66,23 +68,30 @@ pub enum SavedChange {
     },
 }
 
+#[derive(Clone, Copy)]
+struct DeletedSchedule {
+    series: Id,
+    previous_stop: Option<u32>,
+    stopped_at: u32,
+}
+
 #[derive(Clone)]
 enum Deletion {
     Tasks {
         items: Vec<Task>,
-        schedule: Option<(Id, Option<u32>)>,
+        schedule: Option<DeletedSchedule>,
     },
     Events {
         items: Vec<Event>,
-        schedule: Option<(Id, Option<u32>)>,
+        schedule: Option<DeletedSchedule>,
     },
     Reminders {
         items: Vec<Reminder>,
-        schedule: Option<(Id, Option<u32>)>,
+        schedule: Option<DeletedSchedule>,
     },
     Transactions {
         items: Vec<Transaction>,
-        schedule: Option<(Id, Option<u32>)>,
+        schedule: Option<DeletedSchedule>,
     },
 }
 
@@ -93,11 +102,15 @@ enum LaterEdit {
     Transaction(Occurrence),
 }
 
+struct SavedDeletion {
+    token: u64,
+    deletion: Arc<Deletion>,
+}
+
 struct SavedMove {
     token: u64,
     change: MoveUndo,
-    deletion_before: Option<Arc<Deletion>>,
-    deletion_after: Option<Arc<Deletion>>,
+    deletion_snapshots: Vec<(u64, Arc<Deletion>, Arc<Deletion>)>,
 }
 
 enum MoveUndo {
@@ -170,7 +183,12 @@ impl MoveUndo {
             && a.finance == b.finance
     }
 
-    fn restore(&self, store: &mut Store, through: Date, deletion: Option<&Deletion>) -> Result<()> {
+    fn restore(
+        &self,
+        store: &mut Store,
+        through: Date,
+        deletions: &[SavedDeletion],
+    ) -> Result<()> {
         let conflict =
             || "The move can no longer be undone because the task or schedule changed.".to_owned();
         match self {
@@ -193,8 +211,9 @@ impl MoveUndo {
                 selected,
                 replacement,
             } => {
-                if deletion.is_some_and(|entry| {
+                if deletions.iter().any(|entry| {
                     entry
+                        .deletion
                         .deleted_tasks()
                         .iter()
                         .any(|task| task.id == *replacement || Self::in_series(task, *replacement))
@@ -279,9 +298,16 @@ fn diff_deleted<T: Clone, S>(
     future: bool,
     occurrence: impl Fn(&T) -> Option<&Occurrence>,
     series_stop: impl Fn(&S) -> (Id, Option<u32>),
-) -> (Vec<T>, Option<(Id, Option<u32>)>) {
+) -> (Vec<T>, Option<DeletedSchedule>) {
     let schedule = if future {
-        occurrence(&before[&id]).map(|o| series_stop(&series[&o.series]))
+        occurrence(&before[&id]).map(|o| {
+            let (series_id, previous_stop) = series_stop(&series[&o.series]);
+            DeletedSchedule {
+                series: series_id,
+                previous_stop,
+                stopped_at: o.index,
+            }
+        })
     } else {
         None
     };
@@ -297,17 +323,40 @@ fn diff_deleted<T: Clone, S>(
     (items, schedule)
 }
 
+fn would_clamp_or_drop<T>(
+    schedule: Option<DeletedSchedule>,
+    items: &[T],
+    occurrence: &Occurrence,
+    keep_extra: impl Fn(&T) -> bool,
+    item_occurrence: impl Fn(&T) -> Option<&Occurrence>,
+) -> bool {
+    let clamps = schedule.is_some_and(|s| {
+        s.series == occurrence.series
+            && s.previous_stop.is_none_or(|stop| stop > occurrence.index)
+    });
+    clamps
+        || items.iter().any(|item| {
+            !keep_extra(item)
+                && item_occurrence(item).is_some_and(|deleted| {
+                    !deleted.modified
+                        && deleted.series == occurrence.series
+                        && deleted.index >= occurrence.index
+                })
+        })
+}
+
 fn clamp_schedule_and_retain<T>(
-    schedule: &mut Option<(Id, Option<u32>)>,
+    schedule: &mut Option<DeletedSchedule>,
     items: &mut Vec<T>,
     occurrence: &Occurrence,
     keep_extra: impl Fn(&T) -> bool,
     item_occurrence: impl Fn(&T) -> Option<&Occurrence>,
 ) {
-    if let Some((id, stop)) = schedule
-        && *id == occurrence.series
+    if let Some(schedule) = schedule
+        && schedule.series == occurrence.series
     {
-        *stop = Some(stop.unwrap_or(u32::MAX).min(occurrence.index));
+        schedule.previous_stop =
+            Some(schedule.previous_stop.unwrap_or(u32::MAX).min(occurrence.index));
     }
     items.retain(|item| {
         keep_extra(item)
@@ -321,16 +370,18 @@ fn clamp_schedule_and_retain<T>(
 
 fn restore_deleted<T: Clone, S>(
     items: &[T],
-    schedule: Option<(Id, Option<u32>)>,
+    schedule: Option<DeletedSchedule>,
     map: &mut std::collections::BTreeMap<Id, T>,
     series_map: &mut std::collections::BTreeMap<Id, S>,
     item_id: impl Fn(&T) -> Id,
+    get_stop: impl Fn(&S) -> Option<u32>,
     set_stop: impl Fn(&mut S, Option<u32>),
 ) {
-    if let Some((id, stopped_before)) = schedule
-        && let Some(series) = series_map.get_mut(&id)
+    if let Some(schedule) = schedule
+        && let Some(series) = series_map.get_mut(&schedule.series)
+        && get_stop(series) == Some(schedule.stopped_at)
     {
-        set_stop(series, stopped_before);
+        set_stop(series, schedule.previous_stop);
     }
     map.extend(items.iter().map(|item| (item_id(item), item.clone())));
 }
@@ -403,6 +454,7 @@ impl Deletion {
                 &mut store.tasks,
                 &mut store.series,
                 |t| t.id,
+                |s| s.stopped_before,
                 |s, stop| s.stopped_before = stop,
             ),
             Self::Events { items, schedule } => restore_deleted(
@@ -411,6 +463,7 @@ impl Deletion {
                 &mut store.events,
                 &mut store.event_series,
                 |e| e.id,
+                |s| s.stopped_before,
                 |s, stop| s.stopped_before = stop,
             ),
             Self::Reminders { items, schedule } => restore_deleted(
@@ -419,6 +472,7 @@ impl Deletion {
                 &mut store.reminders,
                 &mut store.reminder_series,
                 |r| r.id,
+                |s| s.stopped_before,
                 |s, stop| s.stopped_before = stop,
             ),
             Self::Transactions { items, schedule } => restore_deleted(
@@ -427,8 +481,79 @@ impl Deletion {
                 &mut store.transactions,
                 &mut store.transaction_series,
                 |t| t.id,
+                |s| s.stopped_before,
                 |s, stop| s.stopped_before = stop,
             ),
+        }
+    }
+
+    fn same_kind_schedule(&self, other: &Self) -> Option<DeletedSchedule> {
+        match (self, other) {
+            (Self::Tasks { schedule: Some(s), .. }, Self::Tasks { .. })
+            | (Self::Events { schedule: Some(s), .. }, Self::Events { .. })
+            | (Self::Reminders { schedule: Some(s), .. }, Self::Reminders { .. })
+            | (Self::Transactions { schedule: Some(s), .. }, Self::Transactions { .. }) => Some(*s),
+            _ => None,
+        }
+    }
+
+    fn reconcile_undone_schedule(&mut self, undone: &Self) {
+        let Some(undone_schedule) = undone.same_kind_schedule(self) else {
+            return;
+        };
+        let schedule = match self {
+            Self::Tasks { schedule, .. }
+            | Self::Events { schedule, .. }
+            | Self::Reminders { schedule, .. }
+            | Self::Transactions { schedule, .. } => schedule,
+        };
+        if let Some(schedule) = schedule
+            && schedule.series == undone_schedule.series
+            && schedule.previous_stop == Some(undone_schedule.stopped_at)
+        {
+            schedule.previous_stop = undone_schedule.previous_stop;
+        }
+    }
+
+    fn needs_reconcile_from(&self, undone: &Self) -> bool {
+        let Some(undone_schedule) = undone.same_kind_schedule(self) else {
+            return false;
+        };
+        let schedule = match self {
+            Self::Tasks { schedule, .. }
+            | Self::Events { schedule, .. }
+            | Self::Reminders { schedule, .. }
+            | Self::Transactions { schedule, .. } => *schedule,
+        };
+        schedule.is_some_and(|s| {
+            s.series == undone_schedule.series
+                && s.previous_stop == Some(undone_schedule.stopped_at)
+        })
+    }
+
+    fn affected_by(&self, edit: &LaterEdit) -> bool {
+        match (self, edit) {
+            (Self::Tasks { items, schedule }, LaterEdit::Task(occurrence)) => {
+                would_clamp_or_drop(*schedule, items, occurrence, |t| t.done, |t| {
+                    t.occurrence.as_ref()
+                })
+            }
+            (Self::Events { items, schedule }, LaterEdit::Event(occurrence)) => {
+                would_clamp_or_drop(*schedule, items, occurrence, |_| false, |e| {
+                    e.occurrence.as_ref()
+                })
+            }
+            (Self::Reminders { items, schedule }, LaterEdit::Reminder(occurrence)) => {
+                would_clamp_or_drop(*schedule, items, occurrence, |_| false, |r| {
+                    r.occurrence.as_ref()
+                })
+            }
+            (Self::Transactions { items, schedule }, LaterEdit::Transaction(occurrence)) => {
+                would_clamp_or_drop(*schedule, items, occurrence, |_| false, |t| {
+                    t.occurrence.as_ref()
+                })
+            }
+            _ => false,
         }
     }
 
@@ -560,14 +685,17 @@ impl Worker {
             wake.request_repaint();
             let mut through = horizon(today);
             let mut clock = today;
-            let mut deletion: Option<Arc<Deletion>> = None;
+            let mut deletion_sequence = 0;
+            let mut deletions: Vec<SavedDeletion> = Vec::new();
             let mut move_sequence = 0;
-            let mut last_move: Option<SavedMove> = None;
+            let mut moves: Vec<SavedMove> = Vec::new();
             while let Ok(command) = commands.recv() {
+                if let Command::ForgetRemove(token) = command {
+                    deletions.retain(|entry| entry.token != token);
+                    continue;
+                }
                 if let Command::ForgetMove(token) = command {
-                    if last_move.as_ref().is_some_and(|entry| entry.token == token) {
-                        last_move = None;
-                    }
+                    moves.retain(|entry| entry.token != token);
                     continue;
                 }
                 let mutation = !matches!(command, Command::Ensure(..));
@@ -590,7 +718,7 @@ impl Worker {
                             toggle,
                             warning: warning.clone(),
                             preview: false,
-                            can_undo: deletion.is_some(),
+                            can_undo: !deletions.is_empty(),
                             saved_change: None,
                         })
                         .is_err()
@@ -606,8 +734,14 @@ impl Worker {
                 let mut added = None;
                 let mut moved = None;
                 let mut saved_change = None;
-                let undo = matches!(&command, Command::UndoRemove);
-                let undo_move = matches!(&command, Command::UndoMove(_));
+                let undo = match &command {
+                    Command::UndoRemove(token) => Some(*token),
+                    _ => None,
+                };
+                let undo_move = match &command {
+                    Command::UndoMove(token) => Some(*token),
+                    _ => None,
+                };
                 let snapshot = match command {
                     Command::Add(d) => candidate.add(&d).and_then(|id| {
                         if d.rule.is_some() {
@@ -785,19 +919,17 @@ impl Worker {
                             .convert_transaction_to_task(id, &d, future, through)
                             .map(|_| ())
                     }
-                    Command::UndoRemove => deletion
-                        .as_ref()
+                    Command::UndoRemove(token) => deletions
+                        .iter()
+                        .find(|entry| entry.token == token)
                         .ok_or_else(|| "There is no deletion to undo.".to_owned())
-                        .map(|deleted| deleted.restore(&mut candidate)),
-                    Command::UndoMove(token) => last_move
-                        .as_ref()
-                        .filter(|entry| entry.token == token)
+                        .map(|entry| entry.deletion.restore(&mut candidate)),
+                    Command::ForgetRemove(_) => Ok(()),
+                    Command::UndoMove(token) => moves
+                        .iter()
+                        .find(|entry| entry.token == token)
                         .ok_or_else(|| "There is no move to undo.".to_owned())
-                        .and_then(|entry| {
-                            entry
-                                .change
-                                .restore(&mut candidate, through, deletion.as_deref())
-                        }),
+                        .and_then(|entry| entry.change.restore(&mut candidate, through, &deletions)),
                     Command::ForgetMove(_) => Ok(()),
                     Command::Toggle(id) => candidate.toggle(id),
                     Command::Ensure(..) => candidate.ensure(next_through).map(|_| ()),
@@ -825,7 +957,10 @@ impl Worker {
                             toggle,
                             warning: warning.clone(),
                             preview: true,
-                            can_undo: removed.is_some() || !undo && deletion.is_some(),
+                            can_undo: removed.is_some()
+                                || undo.map_or(!deletions.is_empty(), |token| {
+                                    deletions.iter().any(|entry| entry.token != token)
+                                }),
                             saved_change: None,
                         });
                         wake.request_repaint();
@@ -833,25 +968,57 @@ impl Worker {
                     if changed {
                         warning = save(&file, &next.store)?.warning;
                     }
-                    let mut deletion_before_edit = None;
+                    let mut deletion_snapshots = Vec::new();
                     if let Some(removed) = removed {
-                        deletion = Some(Arc::new(removed));
-                    } else if undo {
-                        deletion = None;
-                    } else if undo_move {
-                        if let Some(entry) = last_move.take()
-                            && let Some(after) = entry.deletion_after
-                            && deletion
-                                .as_ref()
-                                .is_some_and(|entry| Arc::ptr_eq(entry, &after))
+                        deletion_sequence += 1;
+                        deletions.push(SavedDeletion {
+                            token: deletion_sequence,
+                            deletion: Arc::new(removed),
+                        });
+                        saved_change = Some(SavedChange::Removed(deletion_sequence));
+                    } else if let Some(token) = undo {
+                        if let Some(index) =
+                            deletions.iter().position(|entry| entry.token == token)
                         {
-                            deletion = entry.deletion_before;
+                            let undone = deletions.remove(index);
+                            for saved in &mut deletions {
+                                if saved.deletion.needs_reconcile_from(&undone.deletion) {
+                                    Arc::make_mut(&mut saved.deletion)
+                                        .reconcile_undone_schedule(&undone.deletion);
+                                }
+                            }
                         }
-                    } else if let (Some(deleted), Some(edit)) = (&mut deletion, later_edit) {
-                        if moved.is_some() && matches!(edit, LaterEdit::Task(_)) {
-                            deletion_before_edit = Some(deleted.clone());
+                    } else if let Some(token) = undo_move {
+                        if let Some(index) = moves.iter().position(|entry| entry.token == token) {
+                            let entry = moves.remove(index);
+                            for (del_token, before, after) in entry.deletion_snapshots {
+                                if let Some(saved) =
+                                    deletions.iter_mut().find(|d| d.token == del_token)
+                                    && Arc::ptr_eq(&saved.deletion, &after)
+                                {
+                                    saved.deletion = before;
+                                }
+                            }
                         }
-                        Arc::make_mut(deleted).preserve_later(&edit);
+                    } else if let Some(edit) = later_edit {
+                        for saved in &mut deletions {
+                            if !saved.deletion.affected_by(&edit) {
+                                continue;
+                            }
+                            let before = if moved.is_some() && matches!(edit, LaterEdit::Task(_)) {
+                                Some(saved.deletion.clone())
+                            } else {
+                                None
+                            };
+                            Arc::make_mut(&mut saved.deletion).preserve_later(&edit);
+                            if let Some(before) = before {
+                                deletion_snapshots.push((
+                                    saved.token,
+                                    before,
+                                    saved.deletion.clone(),
+                                ));
+                            }
+                        }
                     }
                     if let Some((id, date)) = added {
                         let id = date.map_or(Some(id), |date| {
@@ -865,15 +1032,10 @@ impl Worker {
                     }
                     if let Some((id, replacement, title, due)) = moved {
                         move_sequence += 1;
-                        last_move = Some(SavedMove {
+                        moves.push(SavedMove {
                             token: move_sequence,
                             change: MoveUndo::between(&current.store, &next.store, id, replacement),
-                            deletion_after: if deletion_before_edit.is_some() {
-                                deletion.clone()
-                            } else {
-                                None
-                            },
-                            deletion_before: deletion_before_edit,
+                            deletion_snapshots,
                         });
                         saved_change = Some(SavedChange::Moved {
                             token: move_sequence,
@@ -893,7 +1055,7 @@ impl Worker {
                         toggle,
                         warning: warning.clone(),
                         preview: false,
-                        can_undo: deletion.is_some(),
+                        can_undo: !deletions.is_empty(),
                         saved_change,
                     })
                     .is_err()

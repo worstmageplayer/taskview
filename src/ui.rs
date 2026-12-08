@@ -6,11 +6,15 @@ use crate::{
 use chrono::{Datelike, Duration, Local, Timelike};
 use eframe::egui::{self, *};
 use eframe::egui::Event;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+    sync::Arc,
+};
 
 mod components;
 use components::{
-    Notification, NotificationBanner, NotificationEvent, TaskCompletion, TaskView, draw_event,
+    Notification, NotificationEvent, NotificationStack, TaskCompletion, TaskView, draw_event,
     draw_reminder, draw_task, draw_timeline_event, draw_timeline_reminder, draw_timeline_task,
     event_height, reminder_height, task_height,
 };
@@ -173,37 +177,23 @@ impl TaskCompletions {
         }
     }
 
-    fn counts(
-        &self,
-        snapshot: &Snapshot,
-        today: Date,
-        excluded: Option<Date>,
-    ) -> (usize, usize, usize) {
+    fn counts(&self, snapshot: &Snapshot, today: Date) -> (usize, usize, usize) {
         let (mut unfinished, mut overdue, mut undated) = (0, 0, 0);
         for id in self.pending.keys() {
             if let Some(task) = snapshot.store.tasks.get(id) {
                 let change = if task.done { 1 } else { -1 };
                 unfinished += change;
                 match task.due {
-                    Some(date) if date < today && Some(date) != excluded => overdue += change,
+                    Some(date) if date < today => overdue += change,
                     None => undated += change,
                     _ => {}
                 }
             }
         }
         let index = &snapshot.index;
-        let hidden_overdue = excluded
-            .filter(|date| *date < today)
-            .and_then(|date| index.counts.get(&date))
-            .copied()
-            .unwrap_or(0);
         (
             index.unfinished.saturating_add_signed(unfinished),
-            index
-                .overdue
-                .len()
-                .saturating_sub(hidden_overdue)
-                .saturating_add_signed(overdue),
+            index.overdue.len().saturating_add_signed(overdue),
             index.unfinished_undated.saturating_add_signed(undated),
         )
     }
@@ -220,6 +210,7 @@ struct CancelledDraft {
 
 #[derive(Clone, Copy)]
 enum TaskNoticeAction {
+    UndoRemove(u64),
     UndoMove(u64),
     RecoverDraft(usize),
     RetryCalendar,
@@ -230,21 +221,22 @@ enum TaskNoticeAction {
 }
 
 impl TaskNoticeAction {
-    fn priority(self) -> u8 {
+    fn singleton_kind(self) -> Option<u8> {
         match self {
-            Self::UndoMove(_) => 6,
-            Self::RecoverDraft(_) => 5,
-            Self::RetryCalendar => 4,
-            Self::CompletionError => 3,
-            Self::StorageError => 2,
-            Self::SaveWarning => 1,
-            Self::ShowTask(_) => 0,
+            Self::RetryCalendar => Some(0),
+            Self::StorageError => Some(1),
+            Self::SaveWarning => Some(2),
+            Self::UndoRemove(_)
+            | Self::UndoMove(_)
+            | Self::RecoverDraft(_)
+            | Self::CompletionError
+            | Self::ShowTask(_) => None,
         }
     }
 
     fn label(self) -> Option<&'static str> {
         match self {
-            Self::UndoMove(_) => Some("Undo"),
+            Self::UndoRemove(_) | Self::UndoMove(_) => Some("Undo"),
             Self::RecoverDraft(_) => Some("Recover Draft"),
             Self::RetryCalendar => Some("Retry Calendar"),
             Self::ShowTask(_) => Some("Show Task"),
@@ -355,15 +347,15 @@ pub struct CalendarApp {
     rollback_snapshot: Option<Arc<Snapshot>>,
     submitted_editor: Option<Editor>,
     recoverable_drafts: Vec<Editor>,
-    cancelled_draft: Option<CancelledDraft>,
+    cancelled_drafts: Vec<CancelledDraft>,
     notice_sequence: u64,
-    banner: NotificationBanner,
-    deletion_notice: Option<Notification>,
+    banner: NotificationStack,
     submitted_deletion: Option<Notification>,
     task_notices: Vec<TaskNotice>,
     added_task: Option<Id>,
-    undo_in_flight: bool,
+    undo_in_flight: Option<u64>,
     undo_move_in_flight: Option<u64>,
+    queued_undos: VecDeque<Command>,
     can_undo: bool,
     undo_queued: bool,
     completions: TaskCompletions,
@@ -374,7 +366,6 @@ pub struct CalendarApp {
     calendar_sidebar: Rows,
     day_rows: Rows,
     day_timeline: DayTimelineState,
-    day_flights: sidebar_motion::DaySidebarFlights,
     list_state: ListState,
     hidden_rows_dirty: bool,
     view_switch_started: Option<f64>,
@@ -436,15 +427,15 @@ impl CalendarApp {
             rollback_snapshot: None,
             submitted_editor: None,
             recoverable_drafts: Vec::new(),
-            cancelled_draft: None,
+            cancelled_drafts: Vec::new(),
             notice_sequence: 0,
-            banner: NotificationBanner::default(),
-            deletion_notice: None,
+            banner: NotificationStack::default(),
             submitted_deletion: None,
             task_notices: Vec::new(),
             added_task: None,
-            undo_in_flight: false,
+            undo_in_flight: None,
             undo_move_in_flight: None,
+            queued_undos: VecDeque::new(),
             can_undo: false,
             undo_queued: false,
             completions: TaskCompletions::default(),
@@ -455,7 +446,6 @@ impl CalendarApp {
             calendar_sidebar: Rows::default(),
             day_rows: Rows::default(),
             day_timeline: DayTimelineState::default(),
-            day_flights: sidebar_motion::DaySidebarFlights::default(),
             list_state: ListState::default(),
             hidden_rows_dirty: true,
             view_switch_started: None,
@@ -567,7 +557,10 @@ impl CalendarApp {
             )),
             _ => None,
         };
-        let restoring = matches!(command, Command::UndoRemove);
+        let restoring = match &command {
+            Command::UndoRemove(token) => Some(*token),
+            _ => None,
+        };
         let undo_move = match &command {
             Command::UndoMove(token) => Some(*token),
             _ => None,
@@ -582,9 +575,6 @@ impl CalendarApp {
             }
             self.undo_in_flight = restoring;
             self.undo_move_in_flight = undo_move;
-            if self.submitted_deletion.is_some() || restoring {
-                self.can_undo = false;
-            }
             self.context.request_repaint();
             true
         } else {
@@ -614,25 +604,36 @@ impl CalendarApp {
         action: TaskNoticeAction,
         lifetime: Option<std::time::Duration>,
     ) {
-        self.task_notices
-            .retain(|entry| entry.action.priority() != action.priority());
+        if let Some(kind) = action.singleton_kind() {
+            self.task_notices
+                .retain(|entry| entry.action.singleton_kind() != Some(kind));
+        }
         let notice = self.new_notice(message, lifetime);
         self.task_notices.push(TaskNotice { notice, action });
     }
 
     fn error_notice(&mut self, message: String, action: TaskNoticeAction) {
-        self.task_notices
-            .retain(|entry| entry.action.priority() != action.priority());
+        if let Some(kind) = action.singleton_kind() {
+            self.task_notices
+                .retain(|entry| entry.action.singleton_kind() != Some(kind));
+        }
         self.notice_sequence += 1;
         let notice = Notification::error(self.notice_sequence, message);
         self.task_notices.push(TaskNotice { notice, action });
     }
 
-    fn undo_deletion(&mut self) {
-        if self.pending {
-            self.undo_queued = true;
-        } else {
-            self.send(Command::UndoRemove);
+    fn queue_or_send_undo(&mut self, command: Command) {
+        if !self.pending {
+            self.send(command);
+            return;
+        }
+        let duplicate = self.queued_undos.iter().any(|existing| match (existing, &command) {
+            (Command::UndoRemove(a), Command::UndoRemove(b))
+            | (Command::UndoMove(a), Command::UndoMove(b)) => a == b,
+            _ => false,
+        });
+        if !duplicate {
+            self.queued_undos.push_back(command);
         }
     }
 
@@ -704,6 +705,7 @@ impl CalendarApp {
             let reopened_overdue = overdue.filter(|task| task.done).map(|task| task.id);
             let refresh_after_edit = reply.mutation && !is_toggle;
             let mut submitted = None;
+            let mut undone_remove = None;
             let mut undone_move = None;
             let refresh_sidebar = if let Some(id) = reply.toggle {
                 self.completions
@@ -712,7 +714,7 @@ impl CalendarApp {
                     .is_some_and(|completion| completion.refresh_sidebar)
             } else {
                 self.pending = false;
-                self.undo_in_flight = false;
+                undone_remove = self.undo_in_flight.take();
                 undone_move = self.undo_move_in_flight.take();
                 submitted = self.submitted_editor.take();
                 false
@@ -752,6 +754,7 @@ impl CalendarApp {
                     }
                     let has_failed_completion = !self.completions.failed.is_empty();
                     self.task_notices.retain(|entry| match entry.action {
+                        TaskNoticeAction::UndoRemove(token) => Some(token) != undone_remove,
                         TaskNoticeAction::UndoMove(token) => Some(token) != undone_move,
                         TaskNoticeAction::ShowTask(id) => snapshot.store.tasks.contains_key(&id),
                         TaskNoticeAction::RecoverDraft(_) | TaskNoticeAction::SaveWarning => true,
@@ -759,8 +762,10 @@ impl CalendarApp {
                         TaskNoticeAction::StorageError => is_toggle,
                         TaskNoticeAction::CompletionError => has_failed_completion,
                     });
+                    let mut removed_token = None;
                     match reply.saved_change {
                         Some(SavedChange::Added(id)) => self.added_task = Some(id),
+                        Some(SavedChange::Removed(token)) => removed_token = Some(token),
                         Some(SavedChange::Moved { token, title, due }) => {
                             let title = notice_title(&title);
                             let message = due.map_or_else(
@@ -777,13 +782,27 @@ impl CalendarApp {
                     }
                     if !is_toggle {
                         self.rollback_snapshot = None;
-                        if let Some(notice) = self.submitted_deletion.take() {
-                            self.deletion_notice = (!notice.expired()).then_some(notice);
-                        } else if !self.can_undo {
-                            self.deletion_notice = None;
+                        if let Some(notice) = self.submitted_deletion.take()
+                            && let Some(token) = removed_token
+                        {
+                            if std::mem::take(&mut self.undo_queued) {
+                                self.send(Command::UndoRemove(token));
+                            } else if notice.expired() {
+                                let _ = self.worker.send.send(Command::ForgetRemove(token));
+                            } else {
+                                self.task_notices.push(TaskNotice {
+                                    notice,
+                                    action: TaskNoticeAction::UndoRemove(token),
+                                });
+                            }
+                        } else {
+                            if let Some(token) = undone_move {
+                            self.task_notices.retain(|entry| {
+                                !matches!(entry.action, TaskNoticeAction::UndoMove(t) if t == token)
+                            });
+                            let _ = self.worker.send.send(Command::ForgetMove(token));
                         }
-                        if std::mem::take(&mut self.undo_queued) && self.can_undo {
-                            self.send(Command::UndoRemove);
+                        self.undo_queued = false;
                         }
                     }
                     let unchanged = self
@@ -855,6 +874,12 @@ impl CalendarApp {
                             self.refresh_later();
                         }
                     } else {
+                        if let Some(token) = undone_move {
+                            self.task_notices.retain(|entry| {
+                                !matches!(entry.action, TaskNoticeAction::UndoMove(t) if t == token)
+                            });
+                            let _ = self.worker.send.send(Command::ForgetMove(token));
+                        }
                         self.undo_queued = false;
                         let save_failed = self.submitted_deletion.take().is_none();
                         if let Some(snapshot) = self.rollback_snapshot.take() {
@@ -888,13 +913,11 @@ impl CalendarApp {
                 }
             }
         }
-    }
-
-    fn deletion_banner_available(&self) -> bool {
-        self.can_undo
-            && !self.undo_in_flight
-            && !self.undo_queued
-            && (self.submitted_deletion.is_none() || self.rollback_snapshot.is_some())
+        if !self.pending
+            && let Some(command) = self.queued_undos.pop_front()
+        {
+            self.send(command);
+        }
     }
 
     fn show_task(&mut self, id: Id) {
@@ -924,7 +947,6 @@ impl CalendarApp {
             } else {
                 self.refresh(true);
             }
-            self.day_flights.settle(self.stage == Stage::Day);
             self.day_rows.reveal_task(id, same_view);
         } else {
             self.calendar_sidebar.reveal_task(id, true);
@@ -932,104 +954,87 @@ impl CalendarApp {
     }
 
     fn catch_notification(&mut self, ui: &mut Ui) {
-        let can_catch = self.editor.is_none()
-            && self.banner.moving_notice().is_some_and(|id| {
-                self.cancelled_draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.notice.id == id)
-                    || (self.deletion_banner_available()
+        let modal_closed = self.editor.is_none() && self.ics_import.is_none();
+        let submitted_ok = self.rollback_snapshot.is_some() && !self.undo_queued;
+        let caught = self.banner.catch_flight(ui.ctx(), |id| {
+            modal_closed
+                && (self
+                    .cancelled_drafts
+                    .iter()
+                    .any(|draft| draft.notice.id == id)
+                    || (submitted_ok
                         && self
                             .submitted_deletion
                             .as_ref()
-                            .or(self.deletion_notice.as_ref())
                             .is_some_and(|notice| notice.id == id && !notice.expired()))
-                    || self.task_notices.iter().any(|entry| entry.notice.id == id)
-            });
-        if self.banner.catch_flight(ui.ctx(), can_catch) {
+                    || self.task_notices.iter().any(|entry| entry.notice.id == id))
+        });
+        if caught {
             ui.visuals_mut().disabled_alpha = 1.0;
             ui.disable();
         }
     }
 
-    fn show_notification_banner(&mut self, ctx: &Context, bottom_edge: f32) -> Option<Id> {
-        if self.editor.is_some() {
-            self.banner.clear_exit();
-        }
-        let provisional = self.submitted_deletion.is_some();
-        let deletion_available = self.deletion_banner_available();
+    fn show_notification_banner(
+        &mut self,
+        ctx: &Context,
+        bottom_edge: f32,
+        modal_shown: bool,
+    ) -> Option<Id> {
         let now = ctx.input(|input| input.time);
-        if (provisional || !deletion_available)
-            && let Some(previous) = &mut self.deletion_notice
+        let behind_modal = modal_shown || self.editor.is_some() || self.ics_import.is_some();
+        let submitted_visible = self.rollback_snapshot.is_some() && !self.undo_queued;
+        if !submitted_visible
+            && let Some(notice) = &mut self.submitted_deletion
         {
-            previous.pause(now);
+            notice.pause(now);
         }
-        let deletion = if !deletion_available {
-            None
-        } else if provisional {
-            self.submitted_deletion.as_mut()
-        } else {
-            self.deletion_notice.as_mut()
+        let mut notices: Vec<(&mut Notification, Option<&str>)> = Vec::new();
+        for draft in &mut self.cancelled_drafts {
+            notices.push((&mut draft.notice, Some("Undo")));
         }
-        .filter(|notice| !notice.expired());
-        let draft = self.cancelled_draft.as_mut().map(|draft| &mut draft.notice);
-        let active = self.banner.active_notice();
-        let show_draft = draft.as_ref().is_some_and(|draft| {
-            deletion.as_ref().is_none_or(|deletion| {
-                active == Some(draft.id) || (active != Some(deletion.id) && draft.id > deletion.id)
-            })
-        });
-        let notice = if self.editor.is_some() {
-            if let Some(notice) = draft {
-                notice.pause(now);
-            }
-            if let Some(notice) = deletion {
-                notice.pause(now);
-            }
-            None
-        } else if show_draft {
-            if let Some(notice) = deletion {
-                notice.pause(now);
-            }
-            draft
-        } else {
-            if let Some(notice) = draft {
-                notice.pause(now);
-            }
-            deletion
-        };
-        let task_notice = self
-            .task_notices
-            .iter()
-            .enumerate()
-            .filter(|(_, entry)| {
-                !self.pending || !matches!(entry.action, TaskNoticeAction::UndoMove(_))
-            })
-            .max_by_key(|(_, entry)| (active == Some(entry.notice.id), entry.action.priority()))
-            .map(|(index, _)| index);
-        let show_task_notice = self.editor.is_none()
-            && (notice.is_none()
-                || active.is_some_and(|id| {
-                    task_notice.is_some_and(|index| self.task_notices[index].notice.id == id)
-                }));
-        let task_notice = task_notice.filter(|_| show_task_notice);
-        for (index, entry) in self.task_notices.iter_mut().enumerate() {
-            if Some(index) != task_notice {
+        if submitted_visible
+            && let Some(notice) = self
+                .submitted_deletion
+                .as_mut()
+                .filter(|notice| !notice.expired())
+        {
+            notices.push((notice, Some("Undo")));
+        }
+        for entry in &mut self.task_notices {
+            let blocked = match entry.action {
+                TaskNoticeAction::UndoRemove(token) => {
+                    self.undo_in_flight == Some(token)
+                        || self
+                            .queued_undos
+                            .iter()
+                            .any(|cmd| matches!(cmd, Command::UndoRemove(t) if *t == token))
+                }
+                TaskNoticeAction::UndoMove(token) => {
+                    self.undo_move_in_flight == Some(token)
+                        || self
+                            .queued_undos
+                            .iter()
+                            .any(|cmd| matches!(cmd, Command::UndoMove(t) if *t == token))
+                }
+                _ => false,
+            };
+            if blocked {
                 entry.notice.pause(now);
+            } else {
+                notices.push((&mut entry.notice, entry.action.label()));
             }
         }
-        let notice = if let Some(index) = task_notice {
-            if let Some(notice) = notice {
-                notice.pause(now);
-            }
-            let entry = &mut self.task_notices[index];
-            Some((&mut entry.notice, entry.action.label()))
-        } else {
-            notice.map(|notice| (notice, Some("Undo")))
-        };
-        let event = self
-            .banner
-            .show(ctx, egui::Id::unique("undo_banner"), bottom_edge, notice);
-        if let Some(event) = event {
+        notices.sort_by_key(|(notice, _)| notice.id);
+        let events = self.banner.show(
+            ctx,
+            egui::Id::unique("undo_banner"),
+            bottom_edge,
+            behind_modal,
+            &mut notices,
+        );
+        let mut revealed = None;
+        for event in events {
             let id = match event {
                 NotificationEvent::Action(id) | NotificationEvent::Dismissed(id) => id,
             };
@@ -1038,15 +1043,24 @@ impl CalendarApp {
                 .iter()
                 .position(|entry| entry.notice.id == id)
             {
-                if let TaskNoticeAction::UndoMove(token) = self.task_notices[index].action
-                    && matches!(event, NotificationEvent::Action(_))
-                {
-                    self.send(Command::UndoMove(token));
-                    ctx.request_repaint();
-                    return None;
+                match (self.task_notices[index].action, event) {
+                    (TaskNoticeAction::UndoRemove(token), NotificationEvent::Action(_)) => {
+                        self.queue_or_send_undo(Command::UndoRemove(token));
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    (TaskNoticeAction::UndoMove(token), NotificationEvent::Action(_)) => {
+                        self.queue_or_send_undo(Command::UndoMove(token));
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    _ => {}
                 }
                 let entry = self.task_notices.remove(index);
                 match (entry.action, event) {
+                    (TaskNoticeAction::UndoRemove(token), NotificationEvent::Dismissed(_)) => {
+                        let _ = self.worker.send.send(Command::ForgetRemove(token));
+                    }
                     (TaskNoticeAction::UndoMove(token), NotificationEvent::Dismissed(_)) => {
                         let _ = self.worker.send.send(Command::ForgetMove(token));
                     }
@@ -1070,57 +1084,46 @@ impl CalendarApp {
                     (TaskNoticeAction::SaveWarning, NotificationEvent::Dismissed(_)) => {
                         self.save_warning = None;
                     }
-                    (TaskNoticeAction::ShowTask(id), NotificationEvent::Action(_)) => {
-                        self.show_task(id);
-                        ctx.request_repaint();
-                        return Some(id);
+                    (TaskNoticeAction::ShowTask(task_id), NotificationEvent::Action(_)) => {
+                        self.show_task(task_id);
+                        revealed = Some(task_id);
                     }
                     _ => {}
                 }
                 ctx.request_repaint();
-                return None;
+                continue;
             }
+            match event {
+                NotificationEvent::Action(id) => {
+                    if let Some(index) = self
+                        .cancelled_drafts
+                        .iter()
+                        .position(|draft| draft.notice.id == id)
+                    {
+                        let draft = self.cancelled_drafts.remove(index);
+                        self.reopen_draft(draft.editor, draft.focus);
+                    } else if self
+                        .submitted_deletion
+                        .as_ref()
+                        .is_some_and(|notice| notice.id == id)
+                    {
+                        self.undo_queued = true;
+                    }
+                }
+                NotificationEvent::Dismissed(id) => {
+                    self.cancelled_drafts.retain(|draft| draft.notice.id != id);
+                    if let Some(notice) = self
+                        .submitted_deletion
+                        .as_mut()
+                        .filter(|notice| notice.id == id)
+                    {
+                        notice.expire();
+                    }
+                }
+            }
+            ctx.request_repaint();
         }
-        match event {
-            Some(NotificationEvent::Action(id)) => {
-                if let Some(draft) = self.cancelled_draft.take_if(|draft| draft.notice.id == id) {
-                    self.reopen_draft(draft.editor, draft.focus);
-                } else if self
-                    .submitted_deletion
-                    .as_ref()
-                    .or(self.deletion_notice.as_ref())
-                    .is_some_and(|notice| notice.id == id)
-                {
-                    self.undo_deletion();
-                }
-            }
-            Some(NotificationEvent::Dismissed(id)) => {
-                if self
-                    .cancelled_draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.notice.id == id)
-                {
-                    self.cancelled_draft = None;
-                }
-                if let Some(notice) = self
-                    .submitted_deletion
-                    .as_mut()
-                    .filter(|notice| notice.id == id)
-                {
-                    notice.expire();
-                }
-                if self
-                    .deletion_notice
-                    .as_ref()
-                    .is_some_and(|notice| notice.id == id)
-                {
-                    self.deletion_notice = None;
-                }
-            }
-            None => return None,
-        }
-        ctx.request_repaint();
-        None
+        revealed
     }
     fn refresh(&mut self, sidebar: bool) {
         if sidebar {
@@ -1164,8 +1167,6 @@ impl CalendarApp {
         self.prev_screen = current;
         self.calendar_sidebar.sidebar_motion = None;
         self.calendar_sidebar.reveal = None;
-        self.day_flights
-            .settle(target == Screen::Calendar && self.stage == Stage::Day);
         self.list_state.clear_motion();
         self.day_rows.reveal = None;
         self.list = target == Screen::List;
@@ -1213,11 +1214,7 @@ impl CalendarApp {
                 .filter(|id| !s.store.reminders[id].is_auto_completed(self.today, self.now_time))
                 .collect();
             let today_tasks = s.index.on(self.today);
-            if self.sidebar_excluded_date() != Some(self.today)
-                && (!today_events.is_empty()
-                    || !today_reminders.is_empty()
-                    || !today_tasks.is_empty())
-            {
+            if !today_events.is_empty() || !today_reminders.is_empty() || !today_tasks.is_empty() {
                 rows.push(Row::Today);
                 let mut today_rows: Vec<Row> = today_events
                     .iter()
@@ -1264,16 +1261,6 @@ impl CalendarApp {
             .collect();
         self.day_timeline
             .set_items(self.selected, &s.store, day_items);
-        self.day_flights.prepare_refresh(
-            &self.context,
-            &s,
-            self.today,
-            &mut self.calendar_sidebar,
-            next_sidebar.as_deref(),
-            &self.day_rows,
-            &next_day,
-            self.stage == Stage::Day,
-        );
         if let Some(rows) = next_sidebar {
             self.calendar_sidebar.set(rows);
         } else {
@@ -1289,10 +1276,6 @@ impl CalendarApp {
             .filter(|task| task.due.is_some_and(|date| date < self.today))
     }
 
-    fn sidebar_excluded_date(&self) -> Option<Date> {
-        (self.is_calendar() && self.stage == Stage::Day).then_some(self.selected)
-    }
-
     fn current_time(&self) -> Time {
         #[cfg(test)]
         if let Some(fixed) = self.fixed_now_time {
@@ -1302,49 +1285,25 @@ impl CalendarApp {
     }
 
     fn later_sidebar_event_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
-        let mut ids = snapshot.index.later_events(&snapshot.store, self.today);
-        if let Some(day) = self
-            .sidebar_excluded_date()
-            .filter(|date| *date > self.today)
-        {
-            ids.retain(|id| snapshot.store.events[id].start != day);
-        }
-        ids
+        snapshot.index.later_events(&snapshot.store, self.today)
     }
 
     fn later_sidebar_reminder_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
-        let mut ids = snapshot
+        snapshot
             .index
-            .later_reminders(&snapshot.store, self.today, self.now_time);
-        if let Some(day) = self
-            .sidebar_excluded_date()
-            .filter(|date| *date > self.today)
-        {
-            ids.retain(|id| snapshot.store.reminders[id].effective_date() != day);
-        }
-        ids
+            .later_reminders(&snapshot.store, self.today, self.now_time)
     }
 
     fn later_sidebar_ids(&self, snapshot: &Snapshot) -> Vec<Id> {
-        let mut ids = snapshot
+        snapshot
             .index
             .later_with(&snapshot.store, self.today, |task| {
                 self.completions.done(task)
-            });
-        if let Some(day) = self
-            .sidebar_excluded_date()
-            .filter(|date| *date > self.today)
-        {
-            ids.retain(|id| snapshot.store.tasks[id].due != Some(day));
-        }
-        ids
+            })
     }
 
     fn has_active_overdue(&self, snapshot: &Snapshot) -> bool {
-        self.completions
-            .counts(snapshot, self.today, self.sidebar_excluded_date())
-            .1
-            > 0
+        self.completions.counts(snapshot, self.today).1 > 0
     }
 
     fn overdue_rows(&self, snapshot: &Snapshot) -> Vec<Row> {
@@ -1361,12 +1320,6 @@ impl CalendarApp {
             {
                 ids.insert(position, *id);
             }
-        }
-        if let Some(day) = self
-            .sidebar_excluded_date()
-            .filter(|date| *date < self.today)
-        {
-            ids.retain(|id| snapshot.store.tasks[id].due != Some(day));
         }
         if ids.is_empty() {
             return Vec::new();
@@ -1739,10 +1692,6 @@ impl CalendarApp {
                     self.reset_calendar();
                 }
             }
-            if ordinary_scroll {
-                self.day_flights
-                    .settle(self.is_calendar() && self.stage == Stage::Day);
-            }
             self.stop_transition();
         } else if self.stage_zoom.as_ref().is_some_and(|z| {
             z.started
@@ -1863,10 +1812,10 @@ impl CalendarApp {
         let blocked = self.editor.is_some() || self.ics_import.is_some() || self.snapshot.is_none();
         let mut actions = Vec::new();
         let mut prepare_next = None;
-        let (_, overdue, undated) = self.snapshot.as_ref().map_or((0, 0, 0), |s| {
-            self.completions
-                .counts(s, self.today, self.sidebar_excluded_date())
-        });
+        let (_, overdue, undated) = self
+            .snapshot
+            .as_ref()
+            .map_or((0, 0, 0), |s| self.completions.counts(s, self.today));
         let toolbar = Panel::top("toolbar")
             .show_separator_line(false)
             .frame(
@@ -2022,16 +1971,6 @@ impl CalendarApp {
                 .then(|| self.finance_state.report(&snapshot.store, self.today));
             if self.list {
                 self.list_state.begin_frame();
-                self.day_flights.settle(false);
-            } else if self.finance {
-                self.day_flights.settle(false);
-            } else {
-                self.day_flights.begin_frame(
-                    frame_time,
-                    &mut self.calendar_sidebar,
-                    &mut self.day_rows,
-                    motion::reduced(&ctx),
-                );
             }
             if let Some(report) = &finance_report
                 && !report.undated_ids.is_empty()
@@ -2224,16 +2163,6 @@ impl CalendarApp {
                         actions.push(Action::New(None));
                     }
                 });
-            if self.is_calendar() {
-                self.day_flights.finish_frame(
-                    ui,
-                    &snapshot,
-                    (self.today, frame_time),
-                    &mut self.calendar_sidebar,
-                    &self.day_rows,
-                    &self.completions,
-                );
-            }
         } else {
             CentralPanel::default()
                 .frame(Frame::new().fill(PAPER))
@@ -2248,6 +2177,7 @@ impl CalendarApp {
         if self.list {
             self.list_state.paint_flights(&ctx, frame_time);
         }
+        let ics_import_shown = self.ics_import.is_some();
         self.show_ics_import_modal(&ctx);
         for action in finance_actions {
             match action {
@@ -2325,7 +2255,7 @@ impl CalendarApp {
                 Some(SHOW_TASK_LIFETIME),
             );
         }
-        self.show_notification_banner(&ctx, ctx.content_rect().bottom());
+        self.show_notification_banner(&ctx, ctx.content_rect().bottom(), ics_import_shown);
         self.show_editor(&ctx);
         components::focus_feedback(&ctx);
     }

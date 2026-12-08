@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Row {
@@ -89,9 +88,6 @@ pub(super) struct Rows {
     pub(super) values: Vec<Row>,
     pub(super) offsets: Vec<f32>,
     pub(super) width: f32,
-    pub(super) origin: Pos2,
-    pub(super) hidden: BTreeSet<Id>,
-    pub(super) suppress_leaving: BTreeSet<Id>,
 }
 
 impl Rows {
@@ -121,48 +117,6 @@ impl Rows {
     pub(super) fn set(&mut self, values: Vec<Row>) {
         self.values = values;
         self.width = 0.0;
-    }
-
-    pub(super) fn day_task_rect(&self, id: Id) -> Option<Rect> {
-        if self.width <= 0.0 || self.offsets.len() != self.values.len() + 1 {
-            return None;
-        }
-        let index = self.values.iter().position(|r| *r == Row::Task(id))?;
-        let top = self.offsets[index];
-        let bottom = self.offsets[index + 1];
-        Some(Rect::from_min_size(
-            self.origin + vec2(0.0, top),
-            vec2(self.width, (bottom - top - TASK_GAP).max(0.0)),
-        ))
-    }
-
-    pub(super) fn sidebar_task_rect(
-        &mut self,
-        ctx: &Context,
-        snapshot: &Snapshot,
-        today: Date,
-        id: Id,
-    ) -> Option<Rect> {
-        if self.width <= 0.0 || self.sidebar_heights.len() != self.values.len() {
-            return None;
-        }
-        let index = self.values.iter().position(|r| *r == Row::Task(id))?;
-        let width = self.width;
-        if index < 256 {
-            let upto = self.sidebar_heights.top(index);
-            let values = &self.values;
-            self.sidebar_heights.prepare(0.0, upto, &|i| {
-                values[i].height_in_ctx(ctx, snapshot, width, today, false, TaskView::Sidebar)
-            });
-        }
-        let top = self.sidebar_heights.top(index);
-        let row_h = self.sidebar_heights.row_height(index).unwrap_or_else(|| {
-            self.values[index].height_in_ctx(ctx, snapshot, width, today, false, TaskView::Sidebar)
-        });
-        Some(Rect::from_min_size(
-            self.origin + vec2(0.0, top),
-            vec2(width, (row_h - TASK_GAP).max(0.0)),
-        ))
     }
 
     pub(super) fn layout(
@@ -283,7 +237,6 @@ pub(super) fn render_rows(
     let result = scroll.show_viewport(ui, |ui, viewport| {
         ui.set_min_height(extent);
         let origin = ui.min_rect().min;
-        rows.origin = origin;
         let start = rows
             .offsets
             .partition_point(|y| *y < viewport.min.y - 12.0)
@@ -291,9 +244,6 @@ pub(super) fn render_rows(
         for n in start..rows.values.len() {
             if rows.offsets[n] > viewport.max.y + 12.0 {
                 break;
-            }
-            if matches!(rows.values[n], Row::Task(id) if rows.hidden.contains(&id)) {
-                continue;
             }
             let top = rows.offsets[n];
             let bottom = rows.offsets[n + 1];

@@ -37,7 +37,7 @@ Implement product behaviour from [PLAN.md](PLAN.md); tune visual values in the s
 | Calendar days and dates | Day-surface styling, Year/Month/Day/transition date markers, and Day view 24-hour timeline | [calendar_style.rs](src/ui/calendar_style.rs), [month.rs](src/ui/month.rs), [year.rs](src/ui/year.rs), [day_timeline.rs](src/ui/day_timeline.rs), [ui.rs](src/ui.rs) |
 | View navigation | Sliding selection control for Calendar/List/Finance and Year/Month/Day | [components.rs](src/ui/components.rs), [ui.rs](src/ui.rs), [transition.rs](src/ui/transition.rs) |
 | Finance view | Unified interactive balance chart, summary strip, Monthly and Weekly Cashflow (P&L) tables, and category-filtered Ledger | [finance.rs](src/ui/finance.rs) |
-| Task lists and sidebar | Indexed variable-height rows, section headings, and scroll/flight animations | [list.rs](src/ui/list.rs), [rows.rs](src/ui/rows.rs), [sidebar_motion.rs](src/ui/sidebar_motion.rs) |
+| Task lists and sidebar | Indexed variable-height rows, section headings, and scroll/shift animations | [list.rs](src/ui/list.rs), [rows.rs](src/ui/rows.rs), [sidebar_motion.rs](src/ui/sidebar_motion.rs) |
 | UI motion | Shared easing curves, colour feedback, and short transitions | [motion.rs](src/ui/motion.rs) |
 
 ### Visual language and tokens
@@ -73,9 +73,9 @@ Implement product behaviour from [PLAN.md](PLAN.md); tune visual values in the s
 
 ### Notification banner and everyday motion
 
-- **Banner**: bottom-left anchored (`Mauve` notice / `Red` error), with message, `×` Dismiss (mauve hover/focus, no hover tooltip), and at most one action. Draggable/throwable with pointer; gentle release returns to slot; deliberate flick or `×` exits and falls away (instant in reduced motion).
-- **Queue & timers**: deletion and draft-discard **Undo** (`8 s`, paused on hover, button focus, hold/flight, open editor, or higher-priority banner) take priority over date-move **Undo**, **Recover Draft**, **Retry Calendar**, completion/storage errors, durability warnings, and **Show Task** (`6 s`). Error notifications do not auto-expire.
-- **Motion & reduced motion**: read system reduced-motion preference (or `TASKVIEW_REDUCED_MOTION=1`) at launch to snap views, rows, highlights, and banners immediately. Otherwise: `30 ms` hover-in / `240 ms` hover-out, `90 ms` press/text feedback, `140 ms` card/highlight shifts, `180 ms` sidebar section shifts and `Day ↔ Sidebar` card flights, and curved arc flight into **Completed** on List completion.
+- **Banner stack**: bottom-left anchored (`Mauve` notice / `Red` error), with message, `×` Dismiss (mauve hover/focus, no hover tooltip), and at most one action. New notifications append at the bottom in chronological arrival order, launching upward from below the bottom edge to physically bump existing notifications up (`12 px` gap) with a brief vertical overshoot that cascades up the stack; when a lower card leaves, upper cards drop vertically under gravity with a subtle landing bounce (instant snap in reduced motion). Draggable/throwable with pointer; gentle release returns to slot; deliberate flick or `×` exits and falls away (instant in reduced motion). Cards pushed above the viewport are never discarded and preserve their falling exit animation from above the screen.
+- **Stack timers**: persistent error notifications (**Recover Draft**, **Retry Calendar**, completion/storage errors, durability warnings) do not auto-expire and are skipped by the timer chain. Expiring notifications (**Undo** `8 s`, **Show Task** `6 s`) run sequentially starting with the oldest expiring notice; any expiring notice that waited behind an earlier expiring notice uses half its base lifetime (`4 s` / `3 s`) once active. Hovering, focusing, or dragging/flinging any notification—or opening the editor—pauses the active auto-dismiss timer.
+- **Motion & reduced motion**: read system reduced-motion preference (or `TASKVIEW_REDUCED_MOTION=1`) at launch to snap views, rows, highlights, and banners immediately. Otherwise: `30 ms` hover-in / `240 ms` hover-out, `90 ms` press/text feedback, `140 ms` card/highlight shifts, `180 ms` sidebar section shifts, and curved arc flight into **Completed** on List completion.
 
 ### Interface verification
 

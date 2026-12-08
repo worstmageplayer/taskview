@@ -300,9 +300,10 @@ fn day_timeline_packs_overlaps_and_stretches_hour_only_for_overflowing_cards() {
             t.contains("Short note") || t.contains("Line one") || t.contains("09:00–10:00")
         })
     );
-    let sync_pos = label_center(&out, "Quick Sync");
-    let workshop_pos = label_center(&out, "Design Workshop");
-    let lunch_y_rest = label_center(&out, "Lunch Break").y;
+    let day_pane = Rect::from_min_max(Pos2::ZERO, pos2(680.0, 650.0));
+    let sync_pos = crate::test_support::label_center_in(&out, "Quick Sync", day_pane);
+    let workshop_pos = crate::test_support::label_center_in(&out, "Design Workshop", day_pane);
+    let lunch_y_rest = crate::test_support::label_center_in(&out, "Lunch Break", day_pane).y;
     let hour_12_y_rest = label_center(&out, "12:00").y;
     assert!(sync_pos.x < workshop_pos.x);
 
@@ -335,8 +336,16 @@ fn day_timeline_packs_overlaps_and_stretches_hour_only_for_overflowing_cards() {
         .expect("overflowing hovered card expands");
     assert_eq!(exp.item, DayItem::Event(dense_event));
     assert!(exp.extra > 10.0);
-    assert!((label_center(&expanded, "Design Workshop").y - workshop_pos.y).abs() < 1.0);
-    assert!(label_center(&expanded, "Lunch Break").y > lunch_y_rest + 10.0);
+    assert!(
+        (crate::test_support::label_center_in(&expanded, "Design Workshop", day_pane).y
+            - workshop_pos.y)
+            .abs()
+            < 1.0
+    );
+    assert!(
+        crate::test_support::label_center_in(&expanded, "Lunch Break", day_pane).y
+            > lunch_y_rest + 10.0
+    );
     assert!(label_center(&expanded, "12:00").y > hour_12_y_rest + 10.0);
 
     harness.timed_frame(0.02, vec![Event::PointerMoved(pos2(10.0, 10.0))], Modifiers::NONE);
@@ -348,7 +357,12 @@ fn day_timeline_packs_overlaps_and_stretches_hour_only_for_overflowing_cards() {
             .any(|t| t.contains("Line one"))
     );
     assert!(harness.app.day_timeline.active_expansion.is_none());
-    assert!((label_center(&collapsed, "Lunch Break").y - lunch_y_rest).abs() < 1.0);
+    assert!(
+        (crate::test_support::label_center_in(&collapsed, "Lunch Break", day_pane).y
+            - lunch_y_rest)
+            .abs()
+            < 1.0
+    );
 }
 
 #[test]

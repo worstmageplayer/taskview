@@ -242,6 +242,24 @@ pub(crate) fn label_center(output: &FullOutput, label: &str) -> Pos2 {
     find_label_center(output, label).expect(label)
 }
 
+pub(crate) fn label_center_in(output: &FullOutput, label: &str, bounds: Rect) -> Pos2 {
+    fn find(shape: &Shape, label: &str, bounds: Rect) -> Option<Pos2> {
+        match shape {
+            Shape::Text(text) if text.galley.text() == label => {
+                let center = text.pos + text.galley.size() / 2.0;
+                bounds.contains(center).then_some(center)
+            }
+            Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, label, bounds)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, label, bounds))
+        .expect(label)
+}
+
 pub(crate) fn collect_texts(output: &FullOutput) -> Vec<String> {
     fn visit(shape: &Shape, out: &mut Vec<String>) {
         match shape {

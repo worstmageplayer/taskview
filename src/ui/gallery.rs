@@ -310,7 +310,7 @@ impl Gallery {
             });
         if self
             .sample
-            .show_notification_banner(&ctx, ctx.content_rect().bottom())
+            .show_notification_banner(&ctx, ctx.content_rect().bottom(), false)
             .is_some()
         {
             self.preview = true;

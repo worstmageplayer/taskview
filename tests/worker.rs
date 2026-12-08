@@ -5,7 +5,7 @@ use std::sync::Arc;
 use taskview::{
     model::*,
     persistence::TaskFile,
-    worker::{Command, Worker},
+    worker::{Command, SavedChange, Worker},
 };
 
 fn today() -> Date {
@@ -286,9 +286,12 @@ fn worker_handles_transaction_lifecycle_undo_and_conversion() {
         .unwrap();
     let after_remove = receive(&worker);
     assert!(after_remove.can_undo);
+    let Some(SavedChange::Removed(tx_token)) = after_remove.saved_change else {
+        panic!("expected removal token");
+    };
     assert!(after_remove.snapshot.unwrap().store.transactions.is_empty());
 
-    let after_undo = command(&worker, Command::UndoRemove);
+    let after_undo = command(&worker, Command::UndoRemove(tx_token));
     assert!(after_undo.store.transactions.contains_key(&tx_id));
 
     let after_convert = command(
@@ -346,9 +349,12 @@ fn worker_handles_event_lifecycle_undo_and_conversion() {
         .unwrap();
     let after_remove = receive(&worker);
     assert!(after_remove.can_undo);
+    let Some(SavedChange::Removed(event_token)) = after_remove.saved_change else {
+        panic!("expected removal token");
+    };
     assert!(after_remove.snapshot.unwrap().store.events.is_empty());
 
-    let after_undo = command(&worker, Command::UndoRemove);
+    let after_undo = command(&worker, Command::UndoRemove(event_token));
     assert_eq!(after_undo.store.events.len(), 2);
 
     let after_convert = command(
@@ -420,10 +426,17 @@ fn worker_handles_reminder_lifecycle_and_undo() {
         Some(Time::from_hms_opt(16, 30, 0).unwrap())
     );
 
-    let after_remove = command(&worker, Command::RemoveReminder(id, false));
-    assert!(after_remove.store.reminders.is_empty());
+    worker
+        .send
+        .send(Command::RemoveReminder(id, false))
+        .unwrap();
+    let after_remove = receive(&worker);
+    let Some(SavedChange::Removed(reminder_token)) = after_remove.saved_change else {
+        panic!("expected removal token");
+    };
+    assert!(after_remove.snapshot.unwrap().store.reminders.is_empty());
 
-    let after_undo = command(&worker, Command::UndoRemove);
+    let after_undo = command(&worker, Command::UndoRemove(reminder_token));
     assert_eq!(after_undo.store.reminders.len(), 1);
     assert_eq!(after_undo.store.reminders[&id].title, "Dentist Appointment");
 }

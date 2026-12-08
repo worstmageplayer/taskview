@@ -1,11 +1,5 @@
-use super::{
-    Row, Rows, TaskCompletions, components::draw_flying_task, motion, s_starts_overdue,
-    transition::paint_index,
-};
-use crate::{
-    model::{Date, Id},
-    worker::Snapshot,
-};
+use super::{Row, motion, s_starts_overdue, transition::paint_index};
+use crate::model::Id;
 use eframe::egui::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,7 +32,14 @@ impl Section {
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) struct Key {
     pub(super) section: Section,
-    pub(super) task: Option<Id>,
+    pub(super) item: Option<Id>,
+}
+
+fn row_item_id(row: &Row) -> Option<Id> {
+    match row {
+        Row::Task(id) | Row::Event(id, _) | Row::Reminder(id) => Some(*id),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,7 +123,6 @@ impl SidebarMotion {
         height: f32,
         changed_layout: bool,
         settle: bool,
-        suppress_leaving: &BTreeSet<Id>,
     ) {
         let viewport = ui.clip_rect();
         let changed_view = self.frame.as_ref().is_some_and(|frame| {
@@ -145,7 +145,7 @@ impl SidebarMotion {
         if settle || changed_view {
             self.animation = None;
         } else if self.initialized && layout_changed {
-            self.animation = self.transition(ui, &frame, suppress_leaving);
+            self.animation = self.transition(ui, &frame);
         }
         self.frame = Some(frame);
         self.initialized = true;
@@ -161,12 +161,7 @@ impl SidebarMotion {
         }
     }
 
-    fn transition(
-        &self,
-        ui: &Ui,
-        next: &Frame,
-        suppress_leaving: &BTreeSet<Id>,
-    ) -> Option<Animation> {
+    fn transition(&self, ui: &Ui, next: &Frame) -> Option<Animation> {
         let prior = self.frame.as_ref();
         let previous: BTreeMap<_, _> = prior
             .into_iter()
@@ -177,12 +172,12 @@ impl SidebarMotion {
         let crossed: BTreeSet<_> = previous
             .keys()
             .filter_map(|key| {
-                key.task.filter(|id| {
+                key.item.filter(|id| {
                     Section::ALL.into_iter().any(|section| {
                         section != key.section
                             && following.contains_key(&Key {
                                 section,
-                                task: Some(*id),
+                                item: Some(*id),
                             })
                     })
                 })
@@ -197,7 +192,7 @@ impl SidebarMotion {
         for (&key, &to) in &following {
             let existed = previous.get(&key).copied();
             let painted = self.painted.get(&key).map(|row| row.rect);
-            let crosses = key.task.is_some_and(|id| crossed.contains(&id));
+            let crosses = key.item.is_some_and(|id| crossed.contains(&id));
             let new_section =
                 previous_sections.is_none_or(|sections| !sections.contains_key(&key.section));
             let clip = new_section.then(|| next.sections[&key.section]);
@@ -233,12 +228,10 @@ impl SidebarMotion {
 
         let mut leaving = BTreeMap::new();
         for (&key, painted) in &self.painted {
-            if following.contains_key(&key)
-                || key.task.is_some_and(|id| suppress_leaving.contains(&id))
-            {
+            if following.contains_key(&key) {
                 continue;
             }
-            let crosses = key.task.is_some_and(|id| crossed.contains(&id));
+            let crosses = key.item.is_some_and(|id| crossed.contains(&id));
             let old_section = previous_sections
                 .and_then(|sections| sections.get(&key.section))
                 .copied()
@@ -384,19 +377,6 @@ pub(super) struct SidebarHeights {
     measured: Vec<Option<Vec<f32>>>,
 }
 impl SidebarHeights {
-    pub(super) fn len(&self) -> usize {
-        self.len
-    }
-
-    pub(super) fn row_height(&self, row: usize) -> Option<f32> {
-        let block = row / BLOCK_ROWS;
-        let local = row % BLOCK_ROWS;
-        self.measured
-            .get(block)
-            .and_then(|b| b.as_ref())
-            .map(|offsets| offsets[local + 1] - offsets[local])
-    }
-
     fn reset(&mut self, len: usize) {
         self.len = len;
         let count = len.div_ceil(BLOCK_ROWS);
@@ -487,8 +467,8 @@ pub(super) fn render(
             let row = frame
                 .rows
                 .iter()
-                .find(|r| r.rect.bottom() >= frame.viewport.top() && r.key.task.is_some())?;
-            Some((row.key.task?, frame.viewport.top() - row.rect.top()))
+                .find(|r| r.rect.bottom() >= frame.viewport.top() && r.key.item.is_some())?;
+            Some((row.key.item?, frame.viewport.top() - row.rect.top()))
         })
         .flatten();
     if changed_layout {
@@ -514,7 +494,7 @@ pub(super) fn render(
     let anchor_row = anchor.and_then(|(id, inset)| {
         rows.values
             .iter()
-            .position(|r| *r == Row::Task(id))
+            .position(|r| row_item_id(r) == Some(id))
             .map(|i| (i, inset))
     });
     if let Some(target) = &mut rows.reveal
@@ -564,7 +544,6 @@ pub(super) fn render(
     }
     let result = scroll.show_viewport(ui, |ui, view| {
         let origin = ui.min_rect().min;
-        rows.origin = origin;
         let working = view.expand(view.height() * 0.5);
         heights.prepare(working.top(), working.bottom(), &|i| height(ui, i));
         let first = heights.row_at(working.top());
@@ -591,14 +570,11 @@ pub(super) fn render(
                 .take(last.min(end))
                 .skip(first.max(start))
             {
-                let task = match row {
-                    Row::Task(id) => Some(*id),
-                    _ => None,
-                };
+                let item = row_item_id(row);
                 let rect = rect(index, index + 1)
                     .with_max_y(origin.y + heights.top(index + 1) - super::TASK_GAP);
                 candidates.push(Target {
-                    key: Key { section, task },
+                    key: Key { section, item },
                     rect,
                 });
                 indices.push(index);
@@ -612,7 +588,6 @@ pub(super) fn render(
             heights.top(heights.len),
             changed_layout,
             reveal.is_some() || manual_scroll || super::motion::reduced(ui.ctx()),
-            &rows.suppress_leaving,
         );
 
         ui.set_min_height(motion.content_height());
@@ -621,13 +596,10 @@ pub(super) fn render(
         for (position, index) in indices.into_iter().enumerate() {
             let target = motion.targets()[position];
             let (rect, clip) = motion.place(target);
-            if let Some(task) = target.key.task.and_then(|id| snapshot.store.tasks.get(&id))
+            if let Some(task) = target.key.item.and_then(|id| snapshot.store.tasks.get(&id))
                 && ui.is_rect_visible(target.rect)
             {
                 super::transition::task_date(ui, task, completions.done(task));
-            }
-            if target.key.task.is_some_and(|id| rows.hidden.contains(&id)) {
-                continue;
             }
             let clip = clip.intersect(rect);
             if !clip.is_positive() {
@@ -666,279 +638,6 @@ pub(super) fn render(
         result.content_size.y,
     );
     rows.record_scroll(ui, result.state, reveal);
-}
-
-const DAY_FLIGHT_DURATION: f32 = 0.18;
-const MAX_DAY_FLIGHTS: usize = 32;
-
-pub(super) struct BoundaryFlight {
-    pub(super) id: Id,
-    pub(super) from: Rect,
-    pub(super) to: Rect,
-    pub(super) last_rect: Rect,
-    pub(super) to_day: bool,
-    pub(super) started: f64,
-    pub(super) duration: f32,
-}
-
-impl BoundaryFlight {
-    fn raw_progress(&self, now: f64) -> f32 {
-        ((now - self.started).max(0.0) as f32 / self.duration).clamp(0.0, 1.0)
-    }
-}
-
-struct PendingFlight {
-    id: Id,
-    from: Rect,
-    to_day: bool,
-}
-
-#[derive(Default)]
-pub(super) struct DaySidebarFlights {
-    pub(super) active: Vec<BoundaryFlight>,
-    pending: Vec<PendingFlight>,
-    last_day_active: bool,
-}
-
-impl DaySidebarFlights {
-    pub(super) fn settle(&mut self, day_active: bool) {
-        self.active.clear();
-        self.pending.clear();
-        self.last_day_active = day_active;
-    }
-
-    fn take_active_rect(&mut self, id: Id) -> Option<Rect> {
-        let idx = self.active.iter().position(|f| f.id == id)?;
-        Some(self.active.swap_remove(idx).last_rect)
-    }
-
-    fn push_pending(&mut self, item: PendingFlight) {
-        self.pending.retain(|existing| existing.id != item.id);
-        if self.pending.len() < MAX_DAY_FLIGHTS {
-            self.pending.push(item);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn prepare_refresh(
-        &mut self,
-        ctx: &Context,
-        snapshot: &Snapshot,
-        today: Date,
-        old_sidebar: &mut Rows,
-        new_sidebar_values: Option<&[Row]>,
-        old_day: &Rows,
-        new_day_values: &[Row],
-        is_day: bool,
-    ) {
-        let was_day = self.last_day_active;
-        self.last_day_active = is_day;
-        if motion::reduced(ctx) || !was_day || !is_day {
-            self.active.clear();
-            self.pending.clear();
-            return;
-        }
-        let sidebar_unchanged = new_sidebar_values.is_none();
-        let next_sidebar = new_sidebar_values.unwrap_or(&old_sidebar.values);
-        let old_day_ids: BTreeSet<Id> = old_day
-            .values
-            .iter()
-            .filter_map(|row| match row {
-                Row::Task(id) => Some(*id),
-                _ => None,
-            })
-            .take(MAX_DAY_FLIGHTS)
-            .collect();
-        let new_day_ids: BTreeSet<Id> = new_day_values
-            .iter()
-            .filter_map(|row| match row {
-                Row::Task(id) => Some(*id),
-                _ => None,
-            })
-            .take(MAX_DAY_FLIGHTS)
-            .collect();
-
-        let mut to_sidebar_candidates: BTreeSet<Id> =
-            old_day_ids.difference(&new_day_ids).copied().collect();
-        if !to_sidebar_candidates.is_empty() {
-            for row in next_sidebar {
-                if let Row::Task(id) = row
-                    && to_sidebar_candidates.remove(id)
-                {
-                    let from = self
-                        .take_active_rect(*id)
-                        .or_else(|| old_day.day_task_rect(*id));
-                    if let Some(from) = from {
-                        self.push_pending(PendingFlight {
-                            id: *id,
-                            from,
-                            to_day: false,
-                        });
-                    }
-                    if to_sidebar_candidates.is_empty() {
-                        break;
-                    }
-                }
-            }
-        }
-
-        let mut to_day_candidates: BTreeSet<Id> =
-            new_day_ids.difference(&old_day_ids).copied().collect();
-        if !to_day_candidates.is_empty() && !sidebar_unchanged {
-            let mut in_old_sidebar = Vec::new();
-            for row in &old_sidebar.values {
-                if let Row::Task(id) = row
-                    && to_day_candidates.remove(id)
-                {
-                    in_old_sidebar.push(*id);
-                    if to_day_candidates.is_empty() {
-                        break;
-                    }
-                }
-            }
-            if !in_old_sidebar.is_empty() {
-                let mut still_in_new_sidebar = BTreeSet::new();
-                let mut remaining: BTreeSet<Id> = in_old_sidebar.iter().copied().collect();
-                for row in next_sidebar {
-                    if let Row::Task(id) = row
-                        && remaining.remove(id)
-                    {
-                        still_in_new_sidebar.insert(*id);
-                        if remaining.is_empty() {
-                            break;
-                        }
-                    }
-                }
-                for id in in_old_sidebar {
-                    if !still_in_new_sidebar.contains(&id) {
-                        let from = self
-                            .take_active_rect(id)
-                            .or_else(|| old_sidebar.sidebar_task_rect(ctx, snapshot, today, id));
-                        if let Some(from) = from {
-                            self.push_pending(PendingFlight {
-                                id,
-                                from,
-                                to_day: true,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pub(super) fn begin_frame(
-        &mut self,
-        now: f64,
-        sidebar: &mut Rows,
-        day: &mut Rows,
-        reduced: bool,
-    ) {
-        sidebar.hidden.clear();
-        sidebar.suppress_leaving.clear();
-        day.hidden.clear();
-        if reduced {
-            self.active.clear();
-            self.pending.clear();
-            return;
-        }
-        self.active.retain(|flight| flight.raw_progress(now) < 1.0);
-
-        for pending in &self.pending {
-            if pending.to_day {
-                sidebar.suppress_leaving.insert(pending.id);
-                day.hidden.insert(pending.id);
-            } else {
-                sidebar.hidden.insert(pending.id);
-            }
-        }
-        for flight in &self.active {
-            if flight.to_day {
-                day.hidden.insert(flight.id);
-            } else {
-                sidebar.hidden.insert(flight.id);
-            }
-        }
-    }
-
-    pub(super) fn finish_frame(
-        &mut self,
-        ui: &Ui,
-        snapshot: &Snapshot,
-        (today, now): (Date, f64),
-        sidebar: &mut Rows,
-        day: &Rows,
-        completions: &TaskCompletions,
-    ) {
-        let ctx = ui.ctx();
-        for pending in self.pending.drain(..) {
-            let to = if pending.to_day {
-                day.day_task_rect(pending.id)
-            } else {
-                sidebar.sidebar_task_rect(ctx, snapshot, today, pending.id)
-            };
-            if let Some(to) = to
-                && pending.from != to
-            {
-                self.active.retain(|f| f.id != pending.id);
-                self.active.push(BoundaryFlight {
-                    id: pending.id,
-                    from: pending.from,
-                    to,
-                    last_rect: pending.from,
-                    to_day: pending.to_day,
-                    started: now,
-                    duration: DAY_FLIGHT_DURATION,
-                });
-            }
-        }
-
-        if self.active.is_empty() {
-            return;
-        }
-        let layer = LayerId::new(
-            Order::Foreground,
-            eframe::egui::Id::unique("day_sidebar_flights"),
-        );
-        let painter = ctx.layer_painter(layer);
-        let screen = ctx.content_rect();
-        let expanded = screen.expand(240.0);
-        for flight in &mut self.active {
-            let raw = flight.raw_progress(now);
-            let u = motion::ease_out(raw);
-            let arc_y = if (flight.to.center().x - flight.from.center().x).abs() > 40.0 {
-                -16.0 * (4.0 * u * (1.0 - u))
-            } else {
-                0.0
-            };
-            let arc = vec2(0.0, arc_y);
-            let rect = Rect::from_min_max(
-                flight.from.min.lerp(flight.to.min, u) + arc,
-                flight.from.max.lerp(flight.to.max, u) + arc,
-            );
-            flight.last_rect = rect;
-            if !rect.intersects(expanded) {
-                continue;
-            }
-            let Some(task) = snapshot.store.tasks.get(&flight.id) else {
-                continue;
-            };
-            draw_flying_task(
-                ui,
-                &painter.with_clip_rect(screen),
-                task,
-                flight.from,
-                flight.to,
-                rect,
-                today,
-                flight.to_day,
-                u,
-                1.0,
-                completions.state(flight.id),
-            );
-        }
-        ctx.request_repaint();
-    }
 }
 
 #[cfg(test)]
@@ -1164,5 +863,82 @@ mod tests {
         assert!((Fixture::location(&rollback, "First task").unwrap() - outgoing).length() < 1.0);
         let restored = f.draw(0.2, vec![]).0;
         assert_eq!(Fixture::location(&restored, "First task"), Some(full));
+    }
+
+    #[test]
+    fn later_events_and_reminders_shift_smoothly_when_task_leaves_sidebar() {
+        let mut f = Fixture::new();
+        let mut store = f.snapshot.store.clone();
+        let d2 = f.today + Duration::days(2);
+        let d3 = f.today + Duration::days(3);
+        let d4 = f.today + Duration::days(4);
+        let first_event = store
+            .add_event(&crate::test_support::event_draft("First event", d2))
+            .unwrap();
+        let second_event = store
+            .add_event(&crate::test_support::event_draft("Second event", d3))
+            .unwrap();
+        let reminder = store
+            .add_reminder(&crate::test_support::reminder_draft(
+                "Later reminder",
+                d4,
+            ))
+            .unwrap();
+        let mut trailing_events = Vec::new();
+        for offset in 5..14 {
+            let date = f.today + Duration::days(offset);
+            let id = store
+                .add_event(&crate::test_support::event_draft(
+                    &format!("Trailing event {offset}"),
+                    date,
+                ))
+                .unwrap();
+            trailing_events.push((id, date));
+        }
+        f.snapshot = Snapshot::new(store, f.today);
+
+        let mut initial = vec![
+            Row::Later,
+            Row::Task(f.third),
+            Row::Event(first_event, d2),
+            Row::Event(second_event, d3),
+            Row::Reminder(reminder),
+        ];
+        initial.extend(trailing_events.iter().map(|&(id, date)| Row::Event(id, date)));
+        f.rows.set(initial);
+        let rest = f.draw(0.01, vec![]).0;
+        let before_e1 = Fixture::location(&rest, "First event").unwrap();
+        let before_e2 = Fixture::location(&rest, "Second event").unwrap();
+        let before_rem = Fixture::location(&rest, "Later reminder").unwrap();
+        assert!(before_e1.y < before_e2.y && before_e2.y < before_rem.y);
+
+        let mut after_removal = vec![
+            Row::Later,
+            Row::Event(first_event, d2),
+            Row::Event(second_event, d3),
+            Row::Reminder(reminder),
+        ];
+        after_removal.extend(trailing_events.iter().map(|&(id, date)| Row::Event(id, date)));
+        f.rows.set(after_removal);
+
+        let start = f.draw(0.01, vec![]).0;
+        assert_eq!(Fixture::location(&start, "First event"), Some(before_e1));
+        assert_eq!(Fixture::location(&start, "Second event"), Some(before_e2));
+        assert_eq!(Fixture::location(&start, "Later reminder"), Some(before_rem));
+
+        let middle = f.draw(0.06, vec![]).0;
+        let mid_e1 = Fixture::location(&middle, "First event").unwrap();
+        let mid_e2 = Fixture::location(&middle, "Second event").unwrap();
+        let mid_rem = Fixture::location(&middle, "Later reminder").unwrap();
+
+        let settled = f.draw(0.2, vec![]).0;
+        let end_e1 = Fixture::location(&settled, "First event").unwrap();
+        let end_e2 = Fixture::location(&settled, "Second event").unwrap();
+        let end_rem = Fixture::location(&settled, "Later reminder").unwrap();
+
+        assert!(end_e1.y < mid_e1.y && mid_e1.y < before_e1.y);
+        assert!(end_e2.y < mid_e2.y && mid_e2.y < before_e2.y);
+        assert!(end_rem.y < mid_rem.y && mid_rem.y < before_rem.y);
+        assert!(mid_e1.y < mid_e2.y && mid_e2.y < mid_rem.y);
     }
 }

@@ -132,7 +132,7 @@ fn reminders_auto_complete_live_in_sidebar_and_list_while_staying_on_calendar() 
     harness.app.stage = Stage::Day;
     harness.app.selected = today;
     harness.app.refresh_rows(true);
-    let out = harness.frame(vec![], Modifiers::NONE);
+    let out = harness.timed_frame(0.25, vec![], Modifiers::NONE);
     let pos = label_center(&out, "Take Medication");
     harness.click(pos);
     harness.frame(vec![], Modifiers::NONE);

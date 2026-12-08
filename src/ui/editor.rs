@@ -1669,7 +1669,7 @@ impl CalendarApp {
         }
         if editor.changed() {
             let notice = self.undo_notice("Draft Discarded");
-            self.cancelled_draft = Some(CancelledDraft {
+            self.cancelled_drafts.push(CancelledDraft {
                 editor,
                 focus,
                 notice,

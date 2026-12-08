@@ -127,7 +127,7 @@ fn today_sidebar_stays_on_the_current_date_and_preserves_priority_order() {
 }
 
 #[test]
-fn day_sidebar_excludes_selected_tasks_after_navigation_and_series_completion() {
+fn day_sidebar_retains_selected_date_tasks_across_navigation_and_series_completion() {
     let ctx = Context::default();
     let today = Local::now().date_naive();
     let mut store = Store::default();
@@ -135,11 +135,11 @@ fn day_sidebar_excludes_selected_tasks_after_navigation_and_series_completion() 
         title: "Call".into(),
         notes: String::new(),
         due: Some(today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
+        due_time: None,
+        timezone: None,
+        location: None,
+        url: None,
+        ics_uid: None,
         priority: 5,
         rule: None,
         finance: None,
@@ -164,10 +164,16 @@ fn day_sidebar_excludes_selected_tasks_after_navigation_and_series_completion() 
         CalendarApp::with_worker(&ctx, today, Worker::start_sample(store, today, ctx.clone()));
     app.stage = Stage::Day;
     ready(&mut app, &ctx);
-    assert!(!app.calendar_sidebar.values.contains(&Row::Today));
-    assert!(app.calendar_sidebar.values.contains(&Row::Task(series)));
+    let expected = [
+        Row::Today,
+        Row::Task(today_task),
+        Row::Later,
+        Row::Task(one_off),
+        Row::Task(series),
+    ];
+    assert_eq!(app.calendar_sidebar.values, expected);
     app.navigate(1);
-    assert!(app.calendar_sidebar.values == [Row::Today, Row::Task(today_task)]);
+    assert_eq!(app.calendar_sidebar.values, expected);
     assert!(app.day_rows.values.contains(&Row::Task(one_off)));
     assert!(app.day_rows.values.contains(&Row::Task(series)));
     app.act(Action::Toggle(series));
@@ -180,7 +186,7 @@ fn day_sidebar_excludes_selected_tasks_after_navigation_and_series_completion() 
         .on(today + Duration::days(2))[0];
     assert!(app.calendar_sidebar.values.contains(&Row::Task(next)));
     app.navigate(1);
-    assert!(!app.calendar_sidebar.values.contains(&Row::Task(next)));
+    assert!(app.calendar_sidebar.values.contains(&Row::Task(next)));
     assert!(app.calendar_sidebar.values.contains(&Row::Task(one_off)));
 }
 
@@ -474,7 +480,9 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
             .unwrap();
     };
 
-    frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    let initial = frame(&mut app, &ctx, vec![], Modifiers::NONE);
+    label_center(&initial, "Overdue · 1");
+    assert!(app.calendar_sidebar.values.contains(&Row::Task(overdue)));
     app.act(Action::Toggle(overdue));
     assert!(app.calendar_sidebar.values == [Row::Later, Row::Task(later)]);
     let output = frame(&mut app, &ctx, vec![], Modifiers::NONE);
@@ -484,15 +492,9 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
     reply(Err("Disk is full".into()));
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
-    assert!(find_label_center(&output, "Overdue · 1").is_none());
-    assert!(!app.calendar_sidebar.values.contains(&Row::Task(overdue)));
-    app.navigate(1);
-    frame(&mut app, &ctx, vec![], Modifiers::NONE);
-    let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
     label_center(&output, "Overdue · 1");
     assert!(app.calendar_sidebar.values.contains(&Row::Task(overdue)));
 
-    app.navigate(-1);
     app.act(Action::Toggle(overdue));
     store.toggle(overdue).unwrap();
     reply(Ok(Arc::new(Snapshot::new(store, today))));
@@ -501,11 +503,6 @@ fn completing_the_last_overdue_task_hides_the_section_and_reopening_restores_it(
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
     click_label(&mut app, &ctx, "Past-due meeting");
-    frame(&mut app, &ctx, vec![], Modifiers::NONE);
-    let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
-    assert!(find_label_center(&output, "Overdue · 1").is_none());
-    assert!(!app.calendar_sidebar.values.contains(&Row::Task(overdue)));
-    app.navigate(1);
     frame(&mut app, &ctx, vec![], Modifiers::NONE);
     let output = timed_frame(&mut app, &ctx, 0.2, vec![], Modifiers::NONE);
     label_center(&output, "Overdue · 1");
@@ -624,214 +621,3 @@ fn undated_sidebar_keeps_exact_position_when_switching_between_calendar_and_list
         "expected centered List feed, got x={today_x}"
     );
 }
-
-#[test]
-fn day_and_sidebar_fly_tasks_across_the_boundary_on_stage_and_date_changes() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = Context::default();
-    let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
-    ready(&mut app, &ctx);
-
-    let today = app.today;
-    let tomorrow = today + Duration::days(1);
-    let mut store = Store::default();
-    let today_id = store
-        .add(&Draft {
-            title: "Today Flight Task".into(),
-            notes: "Day panel notes".into(),
-            due: Some(today),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 2,
-            rule: None,
-            finance: None,
-        })
-        .unwrap();
-    let tomorrow_id = store
-        .add(&Draft {
-            title: "Tomorrow Flight Task".into(),
-            notes: String::new(),
-            due: Some(tomorrow),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
-        })
-        .unwrap();
-    store
-        .add(&Draft {
-            title: "Keep Sidebar Open".into(),
-            notes: String::new(),
-            due: None,
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            priority: 5,
-            rule: None,
-            finance: None,
-        })
-        .unwrap();
-
-    app.snapshot = Some(Arc::new(Snapshot::new(store, today)));
-    app.selected = today;
-    app.reset_calendar();
-    app.go_to_today();
-    for _ in 0..20 {
-        timed_frame(&mut app, &ctx, 0.05, vec![], Modifiers::NONE);
-    }
-
-    app.set_stage(Stage::Day);
-    timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
-    timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
-    assert!(app.day_flights.active.is_empty());
-    finish_transition(&mut app, &ctx);
-    assert!(app.day_flights.active.is_empty());
-
-    app.navigate(1);
-    let mid = timed_frame(&mut app, &ctx, 0.05, vec![], Modifiers::NONE);
-    let leaving_today = app
-        .day_flights
-        .active
-        .iter()
-        .find(|f| f.id == today_id)
-        .expect("today_id should fly Day -> Sidebar");
-    let entering_tomorrow = app
-        .day_flights
-        .active
-        .iter()
-        .find(|f| f.id == tomorrow_id)
-        .expect("tomorrow_id should fly Sidebar -> Day");
-    assert!(!leaving_today.to_day);
-    assert!(leaving_today.from.center().x < leaving_today.to.center().x);
-    assert!(entering_tomorrow.to_day);
-    assert!(entering_tomorrow.from.center().x > entering_tomorrow.to.center().x);
-    assert!(app.day_rows.hidden.contains(&tomorrow_id));
-    assert!(app.calendar_sidebar.hidden.contains(&today_id));
-    assert!(!mid.shapes.is_empty());
-
-    for _ in 0..5 {
-        timed_frame(&mut app, &ctx, 0.06, vec![], Modifiers::NONE);
-    }
-    assert!(app.day_flights.active.is_empty());
-    assert!(app.day_rows.hidden.is_empty());
-    assert!(app.calendar_sidebar.hidden.is_empty());
-
-    app.set_stage(Stage::Month);
-    timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
-    timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
-    assert!(app.day_flights.active.is_empty());
-    finish_transition(&mut app, &ctx);
-    assert!(app.day_flights.active.is_empty());
-}
-
-#[test]
-fn day_sidebar_flights_handle_offscreen_virtual_rects_edits_and_reduced_motion() {
-    let dir = tempfile::tempdir().unwrap();
-    let ctx = Context::default();
-    let mut app = CalendarApp::from_context(&ctx, dir.path().join("tasks.json"));
-    ready(&mut app, &ctx);
-
-    let today = app.today;
-    let later = today + Duration::days(3);
-    for i in 0..24 {
-        app.send(Command::Add(Draft {
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-            title: format!("Undated filler {i}"),
-            notes: String::new(),
-            due: None,
-            priority: 5,
-            rule: None,
-            finance: None,
-        }));
-        ready(&mut app, &ctx);
-    }
-    app.send(Command::Add(Draft {
-        title: "Offscreen Later Task".into(),
-        notes: String::new(),
-        due: Some(later),
-                due_time: None,
-                timezone: None,
-                location: None,
-                url: None,
-                ics_uid: None,
-        priority: 3,
-        rule: None,
-        finance: None,
-    }));
-    ready(&mut app, &ctx);
-    let offscreen_id = *app
-        .snapshot
-        .as_ref()
-        .unwrap()
-        .store
-        .tasks
-        .iter()
-        .find(|(_, t)| t.title == "Offscreen Later Task")
-        .unwrap()
-        .0;
-
-    app.stage = Stage::Day;
-    app.selected = later - Duration::days(1);
-    app.reset_calendar();
-    for _ in 0..3 {
-        timed_frame(&mut app, &ctx, 0.03, vec![], Modifiers::NONE);
-    }
-
-    app.navigate(1);
-    timed_frame(&mut app, &ctx, 0.01, vec![], Modifiers::NONE);
-    let flight = app
-        .day_flights
-        .active
-        .iter()
-        .find(|f| f.id == offscreen_id)
-        .expect("offscreen sidebar task should still launch a flight in Day <-> Day");
-    assert!(
-        flight.from.top() > 650.0,
-        "expected virtual offscreen start y > 650, got {}",
-        flight.from.top()
-    );
-    for _ in 0..5 {
-        timed_frame(&mut app, &ctx, 0.06, vec![], Modifiers::NONE);
-    }
-    assert!(app.day_flights.active.is_empty());
-
-    app.act(Action::Edit(offscreen_id));
-    let mut editor = app.editor.take().unwrap();
-    editor.form.choose_date(DateChoice::Date, today);
-    editor.form.due = (later + Duration::days(1)).to_string();
-    let draft = editor.form.draft(true).unwrap();
-    app.send(Command::Edit(offscreen_id, draft, false));
-    ready(&mut app, &ctx);
-    let edit_flight = app
-        .day_flights
-        .active
-        .iter()
-        .find(|f| f.id == offscreen_id)
-        .expect("due-date edit off selected Day should fly card back to sidebar");
-    assert!(!edit_flight.to_day);
-    for _ in 0..6 {
-        timed_frame(&mut app, &ctx, 0.06, vec![], Modifiers::NONE);
-    }
-    assert!(app.day_flights.active.is_empty());
-
-    ctx.global_style_mut(|s| s.animation_time = 0.0);
-    app.navigate(1);
-    timed_frame(&mut app, &ctx, 0.02, vec![], Modifiers::NONE);
-    assert!(app.day_flights.active.is_empty());
-    assert!(app.day_rows.hidden.is_empty());
-    assert!(app.calendar_sidebar.hidden.is_empty());
-}
-
