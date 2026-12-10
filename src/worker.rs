@@ -36,6 +36,10 @@ pub enum Command {
     RemoveTransaction(Id, bool),
     ConvertTaskToTransaction(Id, TransactionDraft, bool),
     ConvertTransactionToTask(Id, Draft, bool),
+    AddBudget(BudgetDraft),
+    EditBudget(Id, BudgetDraft),
+    RemoveBudget(Id),
+    SetFinancePrefs(FinancePrefs),
     UndoRemove(u64),
     ForgetRemove(u64),
     UndoMove(u64),
@@ -81,6 +85,7 @@ enum EntityKind {
     Event,
     Reminder,
     Transaction,
+    Budget,
 }
 
 #[derive(Clone)]
@@ -89,6 +94,7 @@ enum DeletedItems {
     Events(Vec<Event>),
     Reminders(Vec<Reminder>),
     Transactions(Vec<Transaction>),
+    Budget(Budget),
 }
 
 #[derive(Clone)]
@@ -111,6 +117,7 @@ fn later_occurrence(store: &Store, kind: EntityKind, id: Id, future: bool) -> Op
         EntityKind::Event => store.events.get(&id).and_then(|e| e.occurrence.clone()),
         EntityKind::Reminder => store.reminders.get(&id).and_then(|r| r.occurrence.clone()),
         EntityKind::Transaction => store.transactions.get(&id).and_then(|t| t.occurrence.clone()),
+        EntityKind::Budget => None,
     }?;
     Some(LaterEdit { kind, occurrence })
 }
@@ -406,6 +413,7 @@ impl Deletion {
             DeletedItems::Events(_) => EntityKind::Event,
             DeletedItems::Reminders(_) => EntityKind::Reminder,
             DeletedItems::Transactions(_) => EntityKind::Transaction,
+            DeletedItems::Budget(_) => EntityKind::Budget,
         }
     }
 
@@ -446,6 +454,7 @@ impl Deletion {
                 );
                 Self { items: DeletedItems::Transactions(items), schedule }
             }
+            EntityKind::Budget => unreachable!(),
         }
     }
 
@@ -467,6 +476,9 @@ impl Deletion {
                 items, self.schedule, &mut store.transactions, &mut store.transaction_series,
                 |t| t.id, |s| s.stopped_before, |s, stop| s.stopped_before = stop,
             ),
+            DeletedItems::Budget(budget) => {
+                store.budgets.insert(budget.id, budget.clone());
+            }
         }
     }
 
@@ -503,6 +515,7 @@ impl Deletion {
             DeletedItems::Transactions(items) => {
                 would_clamp_or_drop(self.schedule, items, &edit.occurrence, |_| false, |t| t.occurrence.as_ref())
             }
+            DeletedItems::Budget(_) => false,
         }
     }
 
@@ -523,6 +536,7 @@ impl Deletion {
             DeletedItems::Transactions(items) => {
                 clamp_schedule_and_retain(&mut self.schedule, items, &edit.occurrence, |_| false, |t| t.occurrence.as_ref());
             }
+            DeletedItems::Budget(_) => {}
         }
     }
 }
@@ -801,6 +815,20 @@ impl Worker {
                         candidate
                             .convert_transaction_to_task(id, &d, future, through)
                             .map(|_| ())
+                    }
+                    Command::AddBudget(d) => candidate.add_budget(&d).map(|id| {
+                        added = Some((id, None));
+                    }),
+                    Command::EditBudget(id, d) => candidate.edit_budget(id, &d),
+                    Command::RemoveBudget(id) => candidate.remove_budget(id).map(|budget| {
+                        removed = Some(Deletion {
+                            items: DeletedItems::Budget(budget),
+                            schedule: None,
+                        });
+                    }),
+                    Command::SetFinancePrefs(prefs) => {
+                        candidate.set_finance_prefs(prefs);
+                        Ok(())
                     }
                     Command::UndoRemove(token) => deletions
                         .iter()

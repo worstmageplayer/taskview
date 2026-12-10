@@ -141,10 +141,6 @@ impl Rows {
             self.offsets.push(y);
         }
     }
-
-    pub(super) fn total_height(&self) -> f32 {
-        self.offsets.last().copied().unwrap_or(0.0)
-    }
 }
 
 pub(super) struct TaskReveal {

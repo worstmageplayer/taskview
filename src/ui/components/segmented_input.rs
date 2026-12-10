@@ -12,6 +12,7 @@ pub(super) struct SegmentSpec<'a> {
     pub(super) label: &'a str,
     pub(super) hint: &'a str,
     pub(super) width: f32,
+    pub(super) compact: bool,
     pub(super) numeric_only: bool,
     pub(super) char_limit: Option<usize>,
     pub(super) normalize: fn(&mut String),
@@ -31,13 +32,18 @@ pub(super) fn show_segment(
         .scope(|ui| {
             ui.visuals_mut().selection.bg_fill = text_selection();
             ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
+            let margin = if spec.compact {
+                vec2(3.0, 5.0)
+            } else {
+                vec2(6.0, 9.0)
+            };
             let mut edit = TextEdit::singleline(value)
                 .id(spec.id)
                 .frame(Frame::NONE)
                 .align(Align2::CENTER_CENTER)
                 .hint_text(spec.hint)
                 .desired_width(spec.width)
-                .margin(vec2(6.0, 9.0));
+                .margin(margin);
             if let Some(limit) = spec.char_limit {
                 edit = edit.char_limit(limit);
             }
@@ -96,6 +102,14 @@ pub(super) fn segmented_frame(invalid: bool) -> Frame {
         .stroke(Stroke::new(1.0, if invalid { RED } else { FIELD_STROKE }))
         .corner_radius(CONTROL_RADIUS)
         .inner_margin(4)
+}
+
+pub(super) fn segmented_frame_compact(invalid: bool) -> Frame {
+    Frame::new()
+        .fill(if invalid { ERROR_FILL } else { PAPER })
+        .stroke(Stroke::new(1.0, if invalid { RED } else { FIELD_STROKE }))
+        .corner_radius(CONTROL_RADIUS)
+        .inner_margin(Margin::symmetric(4, 3))
 }
 
 pub(super) fn segment_key_events(

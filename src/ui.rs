@@ -28,6 +28,8 @@ use day_timeline::*;
 pub(crate) mod editor;
 use editor::*;
 mod finance;
+mod finance_overview;
+mod finance_sheet;
 use finance::*;
 pub mod gallery;
 mod list;
@@ -344,6 +346,7 @@ pub struct CalendarApp {
     finance_state: FinanceState,
     list_view: ListView,
     pending: bool,
+    pending_since: Option<std::time::Instant>,
     rollback_snapshot: Option<Arc<Snapshot>>,
     submitted_editor: Option<Editor>,
     recoverable_drafts: Vec<Editor>,
@@ -424,6 +427,7 @@ impl CalendarApp {
             finance_state: FinanceState::default(),
             list_view: ListView::Tasks,
             pending: false,
+            pending_since: None,
             rollback_snapshot: None,
             submitted_editor: None,
             recoverable_drafts: Vec::new(),
@@ -482,39 +486,157 @@ impl CalendarApp {
         self.list || self.finance || self.visible_stage() != Stage::Year
     }
     fn resolve_pending_projected(&mut self) {
-        let Some(pending) = self.finance_state.pending_projected else {
+        let Some(pending) = self.finance_state.pending_projected.clone() else {
             return;
         };
-        let Some(snap) = &self.snapshot else {
+        let Some(snap) = self.snapshot.clone() else {
             return;
         };
         match pending {
-            PendingProjected::Task { series, index } => {
+            PendingProjected::Task { series, index, op } => {
                 if let Some((&task_id, _)) = snap.store.tasks.iter().find(|(_, task)| {
                     task.occurrence
                         .as_ref()
                         .is_some_and(|o| o.series == series && o.index == index)
                 }) {
                     self.finance_state.pending_projected = None;
-                    if self.editor.is_none() {
-                        self.editor = Some(Editor::edit(task_id, &snap.store, self.today));
+                    match op {
+                        ProjectedOp::OpenEditor => {
+                            if self.editor.is_none() {
+                                self.editor =
+                                    Some(Editor::edit(task_id, &snap.store, self.today));
+                            }
+                        }
+                        ProjectedOp::InlineUpdate {
+                            title,
+                            date,
+                            finance,
+                            future,
+                        } => {
+                            self.apply_inline_task_update(
+                                &snap.store,
+                                task_id,
+                                title,
+                                date,
+                                finance,
+                                future,
+                            );
+                        }
+                        ProjectedOp::Delete { future } => {
+                            self.send(Command::Remove(task_id, future));
+                        }
                     }
                 }
             }
-            PendingProjected::Transaction { series, index } => {
+            PendingProjected::Transaction { series, index, op } => {
                 if let Some((&tx_id, _)) = snap.store.transactions.iter().find(|(_, tx)| {
                     tx.occurrence
                         .as_ref()
                         .is_some_and(|o| o.series == series && o.index == index)
                 }) {
                     self.finance_state.pending_projected = None;
-                    if self.editor.is_none() {
-                        self.editor =
-                            Some(Editor::edit_transaction(tx_id, &snap.store, self.today));
+                    match op {
+                        ProjectedOp::OpenEditor => {
+                            if self.editor.is_none() {
+                                self.editor = Some(Editor::edit_transaction(
+                                    tx_id,
+                                    &snap.store,
+                                    self.today,
+                                ));
+                            }
+                        }
+                        ProjectedOp::InlineUpdate {
+                            title,
+                            date,
+                            finance,
+                            future,
+                        } => {
+                            self.apply_inline_transaction_update(
+                                &snap.store,
+                                tx_id,
+                                title,
+                                date,
+                                finance,
+                                future,
+                            );
+                        }
+                        ProjectedOp::Delete { future } => {
+                            self.send(Command::RemoveTransaction(tx_id, future));
+                        }
                     }
                 }
             }
         }
+    }
+
+    fn apply_inline_transaction_update(
+        &mut self,
+        store: &Store,
+        id: Id,
+        title: String,
+        date: Date,
+        finance: FinanceEntry,
+        future: bool,
+    ) {
+        let Some(tx) = store.transactions.get(&id) else {
+            return;
+        };
+        let rule = if future {
+            tx.occurrence.as_ref().and_then(|o| {
+                store
+                    .transaction_series
+                    .get(&o.series)
+                    .map(|s| editor::remaining_series_rule(&s.rule, s.start, o.index))
+            })
+        } else {
+            None
+        };
+        let draft = TransactionDraft {
+            title,
+            notes: tx.notes.clone(),
+            date,
+            rule,
+            finance,
+        };
+        self.send(Command::EditTransaction(id, draft, future));
+    }
+
+    fn apply_inline_task_update(
+        &mut self,
+        store: &Store,
+        id: Id,
+        title: String,
+        date: Date,
+        finance: FinanceEntry,
+        future: bool,
+    ) {
+        let Some(task) = store.tasks.get(&id) else {
+            return;
+        };
+        let rule = if future {
+            task.occurrence.as_ref().and_then(|o| {
+                store
+                    .series
+                    .get(&o.series)
+                    .map(|s| editor::remaining_series_rule(&s.rule, s.start, o.index))
+            })
+        } else {
+            None
+        };
+        let draft = Draft {
+            title,
+            notes: task.notes.clone(),
+            due: Some(date),
+            due_time: task.due_time,
+            timezone: task.timezone.clone(),
+            location: task.location.clone(),
+            url: task.url.clone(),
+            ics_uid: task.ics_uid.clone(),
+            priority: task.priority,
+            rule,
+            finance: Some(finance),
+        };
+        self.send(Command::Edit(id, draft, future));
     }
     fn send(&mut self, command: Command) -> bool {
         if self.pending {
@@ -555,6 +677,23 @@ impl CalendarApp {
                     .map(|tx| tx.title.as_str()),
                 "Transaction Deleted",
             )),
+            Command::RemoveBudget(id) => {
+                match self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|s| s.store.budgets.get(id))
+                {
+                    Some(Budget {
+                        target: BudgetTarget::Overall,
+                        ..
+                    }) => Some("Overall Cap Budget Deleted".to_owned()),
+                    Some(Budget {
+                        target: BudgetTarget::Category(cat),
+                        ..
+                    }) => Some(deleted_msg(Some(cat.as_str()), "Budget Deleted")),
+                    None => Some("Budget Deleted".to_owned()),
+                }
+            }
             _ => None,
         };
         let restoring = match &command {
@@ -567,6 +706,7 @@ impl CalendarApp {
         };
         if self.worker.send.send(command).is_ok() {
             self.pending = true;
+            self.pending_since = Some(std::time::Instant::now());
             self.error = None;
             self.task_notices
                 .retain(|entry| !matches!(entry.action, TaskNoticeAction::StorageError));
@@ -714,6 +854,7 @@ impl CalendarApp {
                     .is_some_and(|completion| completion.refresh_sidebar)
             } else {
                 self.pending = false;
+                self.pending_since = None;
                 undone_remove = self.undo_in_flight.take();
                 undone_move = self.undo_move_in_flight.take();
                 submitted = self.submitted_editor.take();
@@ -1761,7 +1902,11 @@ impl CalendarApp {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
         }
-        if self.editor.is_none() && self.ics_import.is_none() && self.snapshot.is_some() {
+        if self.editor.is_none()
+            && self.ics_import.is_none()
+            && !self.finance_state.has_modal()
+            && self.snapshot.is_some()
+        {
             let wheel = ctx.input(|i| {
                 if self.is_calendar()
                     && i.modifiers.alt
@@ -1791,23 +1936,42 @@ impl CalendarApp {
                 ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
             }
             if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::N)) {
-                self.act(Action::New(None));
+                if self.finance
+                    && matches!(
+                        self.finance_state.tab,
+                        FinanceTab::Overview | FinanceTab::Ledger
+                    )
+                {
+                    self.finance_state.focus_quick_entry(self.today);
+                } else {
+                    self.act(Action::New(None));
+                }
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowUp)) {
-                self.zoom(-1);
+            if self.is_calendar() {
+                if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowUp)) {
+                    self.zoom(-1);
+                }
+                if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowDown)) {
+                    self.zoom(1);
+                }
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.zoom(-1);
+                }
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
+                    self.navigate(-1);
+                }
+                if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
+                    self.navigate(1);
+                }
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::ALT, Key::ArrowDown)) {
-                self.zoom(1);
-            }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-                self.zoom(-1);
-            }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowLeft)) {
-                self.navigate(-1);
-            }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowRight)) {
-                self.navigate(1);
-            }
+        }
+        let finance_saving = (self.pending
+            && self
+                .pending_since
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(120)))
+            || self.finance_state.pending_projected.is_some();
+        if self.pending && !finance_saving {
+            ctx.request_repaint_after(std::time::Duration::from_millis(125));
         }
         let blocked = self.editor.is_some() || self.ics_import.is_some() || self.snapshot.is_none();
         let mut actions = Vec::new();
@@ -1879,7 +2043,8 @@ impl CalendarApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if self.finance {
-                                self.finance_state.render_toolbar_controls(ui, self.today);
+                                self.finance_state
+                                    .render_toolbar_controls(ui, frame_time, finance_saving);
                             } else if self.list {
                                 let active = self.list_view == ListView::Completed;
                                 if self
@@ -1966,21 +2131,40 @@ impl CalendarApp {
                     .unwrap_or(0)
                     .saturating_add_signed(changes.get(&date).copied().unwrap_or(0))
             };
-            let finance_report = self
-                .finance
+            if self.finance {
+                self.finance_state
+                    .overview
+                    .sync_prefs(&snapshot.store.finance_prefs);
+            }
+            let finance_overview_report =
+                (self.finance && self.finance_state.tab == FinanceTab::Overview)
+                    .then(|| self.finance_state.overview_report(&snapshot.store, self.today));
+            let finance_report = (self.finance && self.finance_state.tab == FinanceTab::Trends)
                 .then(|| self.finance_state.report(&snapshot.store, self.today));
+            let finance_ledger_report =
+                (self.finance && self.finance_state.tab == FinanceTab::Ledger)
+                    .then(|| self.finance_state.ledger_report(&snapshot.store, self.today));
             if self.list {
                 self.list_state.begin_frame();
             }
-            if let Some(report) = &finance_report
-                && !report.undated_ids.is_empty()
+            let finance_undated: Option<&[Id]> = if let Some(overview) = &finance_overview_report {
+                Some(&overview.undated_ids)
+            } else if let Some(report) = &finance_report {
+                Some(&report.undated_ids)
+            } else if let Some(ledger) = &finance_ledger_report {
+                Some(&ledger.undated_ids)
+            } else {
+                None
+            };
+            if let Some(undated_ids) = finance_undated
+                && !undated_ids.is_empty()
             {
                 let sidebar_width = self.list_sidebar_width(ui.available_width());
                 show_sidebar_rail(ui, sidebar_width, blocked, |ui| {
                     self.finance_state.render_sidebar(
                         ui,
                         &snapshot.store,
-                        report,
+                        undated_ids,
                         &mut finance_actions,
                     );
                 });
@@ -2044,7 +2228,7 @@ impl CalendarApp {
                         pane_rect.right_bottom(),
                     );
                     let mut bounds = pane_rect;
-                    if self.list || self.finance {
+                    if self.list {
                         bounds.max.y = action_row.top() - 8.0;
                     } else if self.stage == Stage::Day {
                         bounds.max += vec2(DAY_ACTION_GAP, DAY_ACTION_GAP);
@@ -2078,11 +2262,19 @@ impl CalendarApp {
                             ui.disable();
                         }
                         ui.add_enabled_ui(!blocked, |ui| {
-                            if let Some(report) = &finance_report {
+                            if self.finance {
+                                let report_ref = finance_overview_report
+                                    .as_ref()
+                                    .map(FinanceReportRef::Overview)
+                                    .or_else(|| {
+                                        finance_ledger_report.as_ref().map(FinanceReportRef::Ledger)
+                                    })
+                                    .or_else(|| finance_report.as_ref().map(FinanceReportRef::Trends));
                                 self.finance_state.render_main(
                                     ui,
-                                    report,
+                                    report_ref,
                                     self.today,
+                                    !self.pending,
                                     &mut finance_actions,
                                 );
                             } else if self.is_calendar() && self.stage == Stage::Day {
@@ -2169,7 +2361,11 @@ impl CalendarApp {
                 .show(ui, |ui| {
                     if self.error.is_none() {
                         ui.centered_and_justified(|ui| {
-                            ui.label(RichText::new("Opening Your Calendar…").color(MUTED));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.add(Spinner::new().size(16.0).color(MUTED));
+                                ui.label(RichText::new("Opening Your Calendar…").color(MUTED));
+                            });
                         });
                     }
                 });
@@ -2187,14 +2383,168 @@ impl CalendarApp {
                     series,
                     index,
                     date,
-                } => self.schedule_projected_edit(PendingProjected::Task { series, index }, date),
+                } => self.schedule_projected_edit(
+                    PendingProjected::Task {
+                        series,
+                        index,
+                        op: ProjectedOp::OpenEditor,
+                    },
+                    date,
+                ),
                 FinanceAction::EditProjectedTransaction {
                     series,
                     index,
                     date,
-                } => self
-                    .schedule_projected_edit(PendingProjected::Transaction { series, index }, date),
+                } => self.schedule_projected_edit(
+                    PendingProjected::Transaction {
+                        series,
+                        index,
+                        op: ProjectedOp::OpenEditor,
+                    },
+                    date,
+                ),
                 FinanceAction::ToggleTask(id) => actions.push(Action::Toggle(id)),
+                FinanceAction::QuickAddTransaction {
+                    title,
+                    date,
+                    finance,
+                } => {
+                    self.send(Command::AddTransaction(TransactionDraft {
+                        title,
+                        notes: String::new(),
+                        date,
+                        rule: None,
+                        finance,
+                    }));
+                }
+                FinanceAction::InlineUpdateTransaction {
+                    id,
+                    title,
+                    date,
+                    finance,
+                    future,
+                } => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        self.apply_inline_transaction_update(
+                            &snap.store,
+                            id,
+                            title,
+                            date,
+                            finance,
+                            future,
+                        );
+                    }
+                }
+                FinanceAction::InlineUpdateTask {
+                    id,
+                    title,
+                    date,
+                    finance,
+                    future,
+                } => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        self.apply_inline_task_update(
+                            &snap.store,
+                            id,
+                            title,
+                            date,
+                            finance,
+                            future,
+                        );
+                    }
+                }
+                FinanceAction::InlineUpdateProjectedTransaction {
+                    series,
+                    index,
+                    orig_date,
+                    title,
+                    date,
+                    finance,
+                    future,
+                } => self.schedule_projected_edit(
+                    PendingProjected::Transaction {
+                        series,
+                        index,
+                        op: ProjectedOp::InlineUpdate {
+                            title,
+                            date,
+                            finance,
+                            future,
+                        },
+                    },
+                    orig_date,
+                ),
+                FinanceAction::InlineUpdateProjectedTask {
+                    series,
+                    index,
+                    orig_date,
+                    title,
+                    date,
+                    finance,
+                    future,
+                } => self.schedule_projected_edit(
+                    PendingProjected::Task {
+                        series,
+                        index,
+                        op: ProjectedOp::InlineUpdate {
+                            title,
+                            date,
+                            finance,
+                            future,
+                        },
+                    },
+                    orig_date,
+                ),
+                FinanceAction::DeleteTransaction { id, future } => {
+                    self.send(Command::RemoveTransaction(id, future));
+                }
+                FinanceAction::DeleteTask { id, future } => {
+                    self.send(Command::Remove(id, future));
+                }
+                FinanceAction::DeleteProjectedTransaction {
+                    series,
+                    index,
+                    orig_date,
+                    future,
+                } => self.schedule_projected_edit(
+                    PendingProjected::Transaction {
+                        series,
+                        index,
+                        op: ProjectedOp::Delete { future },
+                    },
+                    orig_date,
+                ),
+                FinanceAction::DeleteProjectedTask {
+                    series,
+                    index,
+                    orig_date,
+                    future,
+                } => self.schedule_projected_edit(
+                    PendingProjected::Task {
+                        series,
+                        index,
+                        op: ProjectedOp::Delete { future },
+                    },
+                    orig_date,
+                ),
+                FinanceAction::AddBudget(draft) => {
+                    self.send(Command::AddBudget(draft));
+                }
+                FinanceAction::EditBudget(id, draft) => {
+                    self.send(Command::EditBudget(id, draft));
+                }
+                FinanceAction::RemoveBudget(id) => {
+                    self.send(Command::RemoveBudget(id));
+                }
+                FinanceAction::SetFinancePrefs(prefs) => {
+                    self.send(Command::SetFinancePrefs(prefs));
+                }
+                FinanceAction::OpenLedgerFiltered { period, category } => {
+                    self.finance_state.tab = FinanceTab::Ledger;
+                    self.finance_state
+                        .sheet
+                        .apply_external_filter(period, category);
+                }
             }
         }
         for action in actions {
@@ -2261,6 +2611,9 @@ impl CalendarApp {
     }
 
     fn new_task_action(&self, pane: &mut Ui, row: Rect, now: f64, blocked: bool) -> bool {
+        if self.finance {
+            return false;
+        }
         let visibility = if let Some(zoom) = &self.stage_zoom {
             let elapsed = zoom
                 .started
@@ -2295,11 +2648,7 @@ impl CalendarApp {
         components::action_with_icon(
             &mut ui,
             components::Icon::Plus,
-            if self.finance {
-                "New Transaction"
-            } else {
-                "New Task"
-            },
+            "New Task",
             components::ButtonKind::Primary,
         )
         .clicked()

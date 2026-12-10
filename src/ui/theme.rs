@@ -29,6 +29,8 @@ pub(super) const FINANCE_POSITIVE: Color32 = Color32::from_rgb(45, 122, 86);
 pub(super) const FINANCE_POSITIVE_FORECAST: Color32 = Color32::from_rgb(136, 183, 160);
 pub(super) const FINANCE_NEGATIVE_FORECAST: Color32 = Color32::from_rgb(206, 136, 152);
 pub(super) const FINANCE_NEUTRAL_FORECAST: Color32 = Color32::from_rgb(167, 161, 181);
+pub(super) const FINANCE_WARNING: Color32 = EVENT_AMBER;
+pub(super) const FINANCE_WARNING_FORECAST: Color32 = Color32::from_rgb(219, 186, 136);
 pub(super) const ON_ACCENT: Color32 = BASE;
 
 pub(super) const TASK_FILL: Color32 = Color32::from_rgb(230, 233, 250);

@@ -5,7 +5,7 @@ use super::{
     SELECTION, StepDelta, action, period_action, picker_frame,
     segmented_input::{
         SegmentKeyEvents, SegmentSpec, focus_segment, segment_key_events, segment_stepper,
-        segmented_frame, show_segment, strip_separator_text,
+        segmented_frame, segmented_frame_compact, show_segment, strip_separator_text,
     },
     strong_text, surface,
 };
@@ -16,6 +16,12 @@ use eframe::egui::*;
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+
+pub(crate) struct DateInputInlineResponse {
+    pub(crate) has_focus: bool,
+    pub(crate) lost_focus: bool,
+    pub(crate) popup_open: bool,
+}
 
 pub(crate) struct DateInput {
     day: String,
@@ -75,11 +81,16 @@ impl DateInput {
         NaiveDate::from_ymd_opt(year, month, parse_day(&self.day)?)
     }
 
-    fn set(&mut self, date: NaiveDate) {
+    pub(crate) fn set(&mut self, date: NaiveDate) {
         self.day = format_day(date.day());
         self.month = format_month(date.month());
         self.year = format_year(date.year());
         self.viewed_month = crate::model::month(date);
+    }
+
+    pub(crate) fn focus_day(&self, ui: &Ui, id: &str) {
+        let day_id = ui.make_persistent_id(id).with("day");
+        focus_segment(ui.ctx(), day_id, &self.day);
     }
 
     fn resolved_year(&self, today: NaiveDate) -> i32 {
@@ -142,11 +153,47 @@ impl DateInput {
         today: NaiveDate,
         overdue_past: bool,
     ) {
+        self.show_inner(ui, id, today, overdue_past, true);
+    }
+
+    pub(crate) fn show_inline(
+        &mut self,
+        ui: &mut Ui,
+        id: &str,
+        today: NaiveDate,
+    ) -> DateInputInlineResponse {
+        self.show_inner(ui, id, today, false, false)
+    }
+
+    fn show_inner(
+        &mut self,
+        ui: &mut Ui,
+        id: &str,
+        today: NaiveDate,
+        overdue_past: bool,
+        show_caption: bool,
+    ) -> DateInputInlineResponse {
         ui.push_id(id, |ui| {
             let before = self.value();
             let invalid = before.is_none();
             let popup_id = ui.make_persistent_id("calendar_popup");
-            let frame = segmented_frame(invalid).show(ui, |ui| {
+            let mut has_focus = false;
+            let mut lost_focus = false;
+            let compact = !show_caption;
+            let frame_style = if compact {
+                segmented_frame_compact(invalid)
+            } else {
+                segmented_frame(invalid)
+            };
+            let (day_w, month_w, year_w) = if compact {
+                (26.0, 38.0, 44.0)
+            } else {
+                (44.0, 64.0, 70.0)
+            };
+            let frame = frame_style.show(ui, |ui| {
+                if compact {
+                    ui.spacing_mut().interact_size.y = 32.0;
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let day_id = ui.make_persistent_id("day");
@@ -174,7 +221,8 @@ impl DateInput {
                             id: day_id,
                             label: "Day",
                             hint: "DD",
-                            width: 44.0,
+                            width: day_w,
+                            compact,
                             numeric_only: true,
                             char_limit: None,
                             normalize: normalize_day,
@@ -188,7 +236,8 @@ impl DateInput {
                             id: month_id,
                             label: "Month",
                             hint: "MMM",
-                            width: 64.0,
+                            width: month_w,
+                            compact,
                             numeric_only: false,
                             char_limit: None,
                             normalize: normalize_month,
@@ -202,7 +251,8 @@ impl DateInput {
                             id: year_id,
                             label: "Year",
                             hint: "YYYY",
-                            width: 70.0,
+                            width: year_w,
+                            compact,
                             numeric_only: true,
                             char_limit: None,
                             normalize: normalize_year,
@@ -283,9 +333,24 @@ impl DateInput {
                         focus_segment(ui.ctx(), day_id, &self.day);
                     }
 
-                    let button = action(ui, "  ", ButtonKind::Quiet)
-                        .on_hover_cursor(CursorIcon::PointingHand)
-                        .on_hover_text("Choose Date from Calendar");
+                    let button = if compact {
+                        let (btn_rect, resp) =
+                            ui.allocate_exact_size(vec2(30.0, 32.0), Sense::click());
+                        super::focus_radius(ui.ctx(), resp.id, CONTROL_RADIUS.saturating_sub(3));
+                        if resp.hovered() {
+                            ui.painter().rect_filled(
+                                btn_rect,
+                                CONTROL_RADIUS.saturating_sub(3),
+                                super::HOVER,
+                            );
+                        }
+                        resp.on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Choose Date from Calendar")
+                    } else {
+                        action(ui, "  ", ButtonKind::Quiet)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Choose Date from Calendar")
+                    };
                     button.widget_info(|| {
                         WidgetInfo::labeled(
                             Role::Button,
@@ -302,10 +367,19 @@ impl DateInput {
                         ui.painter(),
                         super::Icon::Calendar,
                         button.rect.center(),
-                        1.45,
+                        if compact { 1.15 } else { 1.45 },
                         super::IconWeight::Regular,
                         icon_color,
                     );
+                    has_focus = day_response.has_focus()
+                        || month_response.has_focus()
+                        || year_response.has_focus()
+                        || button.has_focus();
+                    lost_focus = (day_response.lost_focus()
+                        || month_response.lost_focus()
+                        || year_response.lost_focus()
+                        || button.lost_focus())
+                        && !has_focus;
                     button
                 })
                 .inner
@@ -336,16 +410,26 @@ impl DateInput {
                     button.request_focus();
                 }
             }
-            if let Some(date) = self.value() {
-                super::date_caption_with_overdue(ui, date, Some(today), overdue_past);
-            } else {
-                super::balanced_label(
-                    ui,
-                    RichText::new("Enter a valid day, month and year (1–9999), or choose a date.")
+            if show_caption {
+                if let Some(date) = self.value() {
+                    super::date_caption_with_overdue(ui, date, Some(today), overdue_past);
+                } else {
+                    super::balanced_label(
+                        ui,
+                        RichText::new(
+                            "Enter a valid day, month and year (1–9999), or choose a date.",
+                        )
                         .color(RED),
-                );
+                    );
+                }
             }
-        });
+            DateInputInlineResponse {
+                has_focus,
+                lost_focus,
+                popup_open: Popup::is_id_open(ui.ctx(), popup_id),
+            }
+        })
+        .inner
     }
 
     fn calendar(&mut self, ui: &mut Ui, today: NaiveDate) -> bool {

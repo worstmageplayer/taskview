@@ -1,8 +1,8 @@
 use super::theme::*;
 use super::{
-    Action, Row, Rows, TASK_GAP, TaskCompletions, TaskView, components, draw_row,
+    Action, Rows, TASK_GAP, TaskCompletions, TaskReveal, TaskView, components, draw_row,
     draw_timeline_event, draw_timeline_reminder, draw_timeline_task, event_height, motion,
-    paint_aligned_text, reminder_height, render_rows, task_height,
+    paint_aligned_text, reminder_height, task_height,
 };
 use crate::model::{Date, DayItem, Store, Time};
 use crate::worker::Snapshot;
@@ -21,6 +21,9 @@ const GUTTER_WIDTH: f32 = 52.0;
 const COLUMN_GAP: f32 = 4.0;
 const PINNED_TOGGLE_HEIGHT: f32 = 28.0;
 const PINNED_DIVIDER_GAP: f32 = 8.0;
+const PINNED_COLLAPSED_MAX_RATIO: f32 = 0.38;
+const PINNED_EXPANDED_MAX_RATIO: f32 = 0.68;
+const PINNED_MIN_TIMELINE_HEIGHT: f32 = 180.0;
 
 pub(super) struct DayRenderCtx<'a> {
     pub(super) selected: Date,
@@ -378,23 +381,44 @@ impl DayTimelineState {
             self.pinned_expanded = true;
         }
         let has_overflow = total > PINNED_COLLAPSED_LIMIT;
-        let max_strip_height = (rect.height() * 0.38).max(96.0);
-        if has_overflow && !self.pinned_expanded {
-            let width = rect.width();
-            let mut y = rect.top();
-            for row in &day_rows.values[..PINNED_COLLAPSED_LIMIT] {
-                if !matches!(row, Row::Event(..) | Row::Reminder(_) | Row::Task(_)) {
-                    continue;
-                }
-                let h =
-                    row.height(ui, ctx.snapshot, width, ctx.today, true, TaskView::Day) - TASK_GAP;
+        let collapsed = has_overflow && !self.pinned_expanded;
+        let visible_count = if collapsed {
+            PINNED_COLLAPSED_LIMIT
+        } else {
+            total
+        };
+        let max_strip_height = if self.pinned_expanded {
+            (rect.height() * PINNED_EXPANDED_MAX_RATIO)
+                .min((rect.height() - PINNED_MIN_TIMELINE_HEIGHT).max(96.0))
+                .max(96.0)
+        } else {
+            (rect.height() * PINNED_COLLAPSED_MAX_RATIO).max(96.0)
+        };
+        let toggle_space = if has_overflow {
+            PINNED_TOGGLE_HEIGHT + TASK_GAP
+        } else {
+            0.0
+        };
+        let rows_budget = (max_strip_height - toggle_space).max(48.0);
+        let width = rect.width();
+        day_rows.layout(ui, ctx.snapshot, width, ctx.today, true, TaskView::Day);
+        let content_height = (day_rows.offsets[visible_count] - TASK_GAP).max(0.0);
+        let needs_scroll = content_height > rows_budget + 0.5;
+        let rows_bottom = if !needs_scroll {
+            day_rows.scroll_top = 0.0;
+            let focus = day_rows.reveal.take().map(|r| r.id);
+            for n in 0..visible_count {
+                let top = day_rows.offsets[n];
+                let bottom = day_rows.offsets[n + 1];
+                let h = bottom - top - TASK_GAP;
                 if h <= 0.0 {
                     continue;
                 }
-                let item_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(width, h));
+                let item_rect =
+                    Rect::from_min_size(pos2(rect.left(), rect.top() + top), vec2(width, h));
                 draw_row(
                     ui,
-                    row,
+                    &day_rows.values[n],
                     item_rect,
                     ctx.snapshot,
                     ctx.today,
@@ -404,15 +428,90 @@ impl DayTimelineState {
                     false,
                     true,
                     TaskView::Day,
-                    None,
+                    focus,
                     ctx.completions,
                     actions,
                 );
-                y += h + TASK_GAP;
             }
+            rect.top() + content_height
+        } else {
+            let rows_rect = Rect::from_min_size(rect.min, vec2(width, rows_budget));
+            ui.scope_builder(UiBuilder::new().max_rect(rows_rect), |ui| {
+                ui.set_clip_rect(ui.clip_rect().intersect(rows_rect));
+                let reveal = TaskReveal::offset(
+                    &mut day_rows.reveal,
+                    ui,
+                    &day_rows.values[..visible_count],
+                    day_rows.scroll_top,
+                    content_height,
+                    |index| day_rows.offsets[index],
+                );
+                let mut scroll = ScrollArea::vertical()
+                    .id_salt((TaskView::Day.salt(), self.pinned_expanded))
+                    .max_height(rows_budget)
+                    .auto_shrink([false, false]);
+                if let Some((offset, _)) = reveal {
+                    scroll = scroll.vertical_scroll_offset(offset);
+                }
+                let result = scroll.show_viewport(ui, |ui, viewport| {
+                    ui.set_min_height(content_height);
+                    let origin = ui.min_rect().min;
+                    let offsets = &day_rows.offsets[..=visible_count];
+                    let start = offsets
+                        .partition_point(|y| *y < viewport.min.y - 12.0)
+                        .saturating_sub(1);
+                    for n in start..visible_count {
+                        if day_rows.offsets[n] > viewport.max.y + 12.0 {
+                            break;
+                        }
+                        let top = day_rows.offsets[n];
+                        let bottom = day_rows.offsets[n + 1];
+                        let h = bottom - top - TASK_GAP;
+                        if h <= 0.0 {
+                            continue;
+                        }
+                        let item_rect =
+                            Rect::from_min_size(origin + vec2(0.0, top), vec2(width, h));
+                        draw_row(
+                            ui,
+                            &day_rows.values[n],
+                            item_rect,
+                            ctx.snapshot,
+                            ctx.today,
+                            ctx.now_time,
+                            0,
+                            0,
+                            false,
+                            true,
+                            TaskView::Day,
+                            reveal.and_then(|(_, focus)| focus),
+                            ctx.completions,
+                            actions,
+                        );
+                    }
+                });
+                components::paint_scroll_edge_fades(
+                    ui.painter(),
+                    result.inner_rect,
+                    BASE,
+                    true,
+                    true,
+                    result.state.clamped_offset().y,
+                    result.content_size.y,
+                );
+                day_rows.record_scroll(ui, result.state, reveal);
+            });
+            rows_rect.bottom()
+        };
+        if !has_overflow {
+            return rows_bottom;
+        }
+        let toggle_rect = Rect::from_min_size(
+            pos2(rect.left(), rows_bottom + TASK_GAP),
+            vec2(width, PINNED_TOGGLE_HEIGHT),
+        );
+        if collapsed {
             let hidden = total - PINNED_COLLAPSED_LIMIT;
-            let toggle_rect =
-                Rect::from_min_size(pos2(rect.left(), y), vec2(width, PINNED_TOGGLE_HEIGHT));
             if self.paint_pinned_toggle(
                 ui,
                 toggle_rect,
@@ -421,53 +520,10 @@ impl DayTimelineState {
             ) {
                 self.pinned_expanded = true;
             }
-            return toggle_rect.bottom();
+        } else if self.paint_pinned_toggle(ui, toggle_rect, "Show fewer untimed", ctx.selected) {
+            self.pinned_expanded = false;
         }
-        let toggle_space = if has_overflow {
-            PINNED_TOGGLE_HEIGHT + TASK_GAP
-        } else {
-            0.0
-        };
-        let rows_budget = (max_strip_height - toggle_space).max(48.0);
-        day_rows.layout(
-            ui,
-            ctx.snapshot,
-            rect.width(),
-            ctx.today,
-            true,
-            TaskView::Day,
-        );
-        let natural_height = day_rows.total_height().max(0.0);
-        let rows_height = natural_height.min(rows_budget);
-        let rows_rect = Rect::from_min_size(rect.min, vec2(rect.width(), rows_height));
-        ui.scope_builder(UiBuilder::new().max_rect(rows_rect), |ui| {
-            ui.set_clip_rect(ui.clip_rect().intersect(rows_rect));
-            render_rows(
-                ui,
-                TaskView::Day,
-                day_rows,
-                ctx.snapshot,
-                ctx.today,
-                ctx.now_time,
-                true,
-                0,
-                0,
-                ctx.completions,
-                actions,
-            );
-        });
-        let mut bottom = rows_rect.bottom();
-        if has_overflow {
-            let toggle_rect = Rect::from_min_size(
-                pos2(rect.left(), bottom + TASK_GAP * 0.5),
-                vec2(rect.width(), PINNED_TOGGLE_HEIGHT),
-            );
-            if self.paint_pinned_toggle(ui, toggle_rect, "Show fewer untimed", ctx.selected) {
-                self.pinned_expanded = false;
-            }
-            bottom = toggle_rect.bottom();
-        }
-        bottom
+        toggle_rect.bottom()
     }
 
     fn paint_pinned_toggle(&self, ui: &mut Ui, rect: Rect, label: &str, selected: Date) -> bool {

@@ -610,7 +610,7 @@ pub(crate) struct Editor {
     pub(super) details_expanded: bool,
 }
 
-fn remaining_series_rule(rule: &Rule, start: Date, index: u32) -> Rule {
+pub(super) fn remaining_series_rule(rule: &Rule, start: Date, index: u32) -> Rule {
     let mut remaining = rule.clone();
     remaining.ending = remaining.remaining_ending(start, index);
     remaining

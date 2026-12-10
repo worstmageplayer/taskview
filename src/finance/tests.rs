@@ -632,3 +632,573 @@ fn weekly_cashflow_groups_monday_to_sunday_trims_edges_and_orders_newest_first()
     assert_eq!(report.months[0].expense_categories[0].label, "Housing");
     assert_eq!(report.months[0].expense_categories[1].label, "Groceries");
 }
+
+#[test]
+fn sheet_amount_parser_defaults_to_expense_and_evaluates_inline_math() {
+    let cases = [
+        ("45.50", FlowKind::Expense, 4_550),
+        ("-45.50", FlowKind::Expense, 4_550),
+        ("$1,200.25", FlowKind::Expense, 120_025),
+        ("+2000", FlowKind::Income, 200_000),
+        ("+$2,500.50", FlowKind::Income, 250_050),
+        ("12.50+4.20", FlowKind::Expense, 1_670),
+        ("=12.50 + 4.20", FlowKind::Expense, 1_670),
+        ("35*2", FlowKind::Expense, 7_000),
+        ("(10+5)*2", FlowKind::Expense, 3_000),
+        ("100/4", FlowKind::Expense, 2_500),
+        ("=+100*2+50", FlowKind::Income, 25_000),
+    ];
+    for (input, kind, cents) in cases {
+        let parsed = parse_sheet_amount(input).unwrap_or_else(|e| panic!("{input}: {e}"));
+        assert_eq!(parsed, (kind, cents), "input={input}");
+    }
+    assert_eq!(format_sheet_amount(FlowKind::Expense, 4_550), "-$45.50");
+    assert_eq!(format_sheet_amount(FlowKind::Income, 200_000), "+$2,000");
+    for bad in ["", "0", "10/0", "12+", "(10+5", "abc"] {
+        assert!(parse_sheet_amount(bad).is_err(), "expected err for {bad}");
+    }
+}
+
+#[test]
+fn ledger_view_filters_sorts_and_toggles_running_balance() {
+    let today = d("2026-12-10");
+    let mut store = Store::default();
+    store
+        .add_transaction(&tx_draft(
+            "Coffee",
+            d("2026-12-05"),
+            FlowKind::Expense,
+            600,
+            Some("Food"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Salary",
+            d("2026-12-08"),
+            FlowKind::Income,
+            300_000,
+            Some("Salary"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Future Rent",
+            d("2026-12-20"),
+            FlowKind::Expense,
+            150_000,
+            Some("Housing"),
+            None,
+        ))
+        .unwrap();
+
+    let default_view = build_ledger_view(&store, today, &LedgerQuery::default());
+    assert_eq!(default_view.rows.len(), 2);
+    assert_eq!(default_view.rows[0].item.title, "Salary");
+    assert_eq!(default_view.rows[1].item.title, "Coffee");
+    assert_eq!(default_view.hidden_forecast_count, 1);
+    assert!(default_view.show_running_balance);
+    assert_eq!(default_view.filtered_in_cents, 300_000);
+    assert_eq!(default_view.filtered_out_cents, 600);
+    assert_eq!(default_view.filtered_net_cents, 299_400);
+
+    let forecast_view = build_ledger_view(
+        &store,
+        today,
+        &LedgerQuery {
+            include_forecast: true,
+            ..LedgerQuery::default()
+        },
+    );
+    assert_eq!(forecast_view.rows.len(), 3);
+    assert_eq!(forecast_view.rows[0].item.title, "Future Rent");
+    assert_eq!(forecast_view.hidden_forecast_count, 0);
+
+    let searched_view = build_ledger_view(
+        &store,
+        today,
+        &LedgerQuery {
+            search: "cof".to_owned(),
+            ..LedgerQuery::default()
+        },
+    );
+    assert_eq!(searched_view.rows.len(), 1);
+    assert_eq!(searched_view.rows[0].item.title, "Coffee");
+    assert!(!searched_view.show_running_balance);
+
+    let sorted_by_title = build_ledger_view(
+        &store,
+        today,
+        &LedgerQuery {
+            sort_column: LedgerSortColumn::Title,
+            sort_direction: SortDirection::Asc,
+            ..LedgerQuery::default()
+        },
+    );
+    assert_eq!(sorted_by_title.rows[0].item.title, "Coffee");
+    assert_eq!(sorted_by_title.rows[1].item.title, "Salary");
+    assert!(!sorted_by_title.show_running_balance);
+}
+
+#[test]
+fn budgets_validate_uniqueness_roundtrip_and_undo_removal() {
+    use crate::model::{BudgetCadence, BudgetDraft, BudgetTarget, FinancePrefs, OverviewPeriodKind};
+    use crate::test_support::{receive, send_command};
+    use crate::worker::{Command, SavedChange, Worker};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.json");
+    let mut store = Store::default();
+    let groc_id = store
+        .add_budget(&BudgetDraft {
+            target: BudgetTarget::Category("  Groceries  ".into()),
+            cents: 15_000,
+            cadence: BudgetCadence::Weekly,
+            rollover: false,
+            start_date: d("2026-12-01"),
+        })
+        .unwrap();
+    assert_eq!(
+        store.budgets[&groc_id].target,
+        BudgetTarget::Category("Groceries".into())
+    );
+    assert!(
+        store
+            .add_budget(&BudgetDraft {
+                target: BudgetTarget::Category("groceries".into()),
+                cents: 10_000,
+                cadence: BudgetCadence::Weekly,
+                rollover: false,
+                start_date: d("2026-12-01"),
+            })
+            .is_err()
+    );
+
+    let overall_id = store
+        .add_budget(&BudgetDraft {
+            target: BudgetTarget::Overall,
+            cents: 100_000,
+            cadence: BudgetCadence::Fortnightly,
+            rollover: true,
+            start_date: d("2026-12-01"),
+        })
+        .unwrap();
+    assert!(
+        store
+            .add_budget(&BudgetDraft {
+                target: BudgetTarget::Overall,
+                cents: 50_000,
+                cadence: BudgetCadence::Weekly,
+                rollover: false,
+                start_date: d("2026-12-01"),
+            })
+            .is_err()
+    );
+    store.set_finance_prefs(FinancePrefs {
+        overview_period: OverviewPeriodKind::PayCycle,
+        pay_cycle_source: None,
+    });
+
+    let file = TaskFile::open(&path).unwrap().0;
+    file.save(&store).unwrap();
+    drop(file);
+    let (_file2, loaded) = TaskFile::open(&path).unwrap();
+    assert_eq!(loaded.budgets.len(), 2);
+    assert!(loaded.budgets[&overall_id].rollover);
+    assert_eq!(loaded.finance_prefs.overview_period, OverviewPeriodKind::PayCycle);
+
+    let legacy_json = serde_json::json!({
+        "version": 3,
+        "next_id": 1,
+        "tasks": {},
+        "series": {}
+    });
+    let legacy_store: Store = serde_json::from_value(legacy_json).unwrap();
+    legacy_store.validate().unwrap();
+    assert!(legacy_store.budgets.is_empty());
+    assert_eq!(legacy_store.finance_prefs, FinancePrefs::default());
+
+    let worker_path = dir.path().join("worker_tasks.json");
+    let worker = Worker::start(worker_path, d("2026-12-10"), eframe::egui::Context::default());
+    let _init = receive(&worker);
+    worker
+        .send
+        .send(Command::AddBudget(BudgetDraft {
+            target: BudgetTarget::Category("Food".into()),
+            cents: 8_000,
+            cadence: BudgetCadence::Weekly,
+            rollover: false,
+            start_date: d("2026-12-01"),
+        }))
+        .unwrap();
+    let add_reply = receive(&worker);
+    let food_id = match add_reply.saved_change {
+        Some(SavedChange::Added(id)) => id,
+        _ => panic!("expected Added"),
+    };
+    worker.send.send(Command::RemoveBudget(food_id)).unwrap();
+    let rm_reply = receive(&worker);
+    let token = match rm_reply.saved_change {
+        Some(SavedChange::Removed(tok)) => tok,
+        _ => panic!("expected Removed"),
+    };
+    assert!(rm_reply.snapshot.unwrap().store.budgets.is_empty());
+    let undo_snap = send_command(&worker, Command::UndoRemove(token));
+    assert_eq!(undo_snap.store.budgets.len(), 1);
+}
+
+#[test]
+fn pay_cycle_discovers_income_series_and_computes_windows_with_fallback() {
+    use crate::model::{OverviewPeriodKind, PayCycleSource};
+
+    let mut store = Store::default();
+    let today = d("2026-12-10");
+    assert!(recurring_income_sources(&store).is_empty());
+    assert_eq!(resolve_pay_cycle_source(&store, None), None);
+    let (_ws, _we, _lbl, active) =
+        overview_period_window(&store, today, OverviewPeriodKind::PayCycle, None, 0);
+    assert!(!active);
+
+    let pay_rule = Rule {
+        frequency: Frequency::Weeks {
+            weekdays: BTreeSet::from([2]),
+        },
+        interval: 2,
+        ending: Ending::Never,
+    };
+    let tx_series_id = store
+        .add_transaction(&tx_draft(
+            "Salary",
+            d("2026-12-02"),
+            FlowKind::Income,
+            240_000,
+            Some("Salary"),
+            Some(pay_rule.clone()),
+        ))
+        .unwrap();
+
+    let sources = recurring_income_sources(&store);
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].source, PayCycleSource::TransactionSeries(tx_series_id));
+    assert_eq!(
+        resolve_pay_cycle_source(&store, None),
+        Some(PayCycleSource::TransactionSeries(tx_series_id))
+    );
+
+    let (p_start, p_end, _label, active) =
+        overview_period_window(&store, today, OverviewPeriodKind::PayCycle, None, 0);
+    assert!(active);
+    assert_eq!(p_start, d("2026-12-02"));
+    assert_eq!(p_end, d("2026-12-15"));
+
+    let (next_start, next_end, _, _) =
+        overview_period_window(&store, today, OverviewPeriodKind::PayCycle, None, 1);
+    assert_eq!(next_start, d("2026-12-16"));
+    assert_eq!(next_end, d("2026-12-29"));
+
+    let task_series_id = store
+        .add(&priced_draft(
+            "Side Retainer",
+            Some(d("2026-12-01")),
+            FlowKind::Income,
+            50_000,
+            Some("Salary"),
+            Some(Rule {
+                frequency: Frequency::Months,
+                interval: 1,
+                ending: Ending::Never,
+            }),
+        ))
+        .unwrap();
+    assert_eq!(recurring_income_sources(&store).len(), 2);
+    assert_eq!(resolve_pay_cycle_source(&store, None), None);
+    assert_eq!(
+        resolve_pay_cycle_source(&store, Some(PayCycleSource::TaskSeries(task_series_id))),
+        Some(PayCycleSource::TaskSeries(task_series_id))
+    );
+}
+
+#[test]
+fn budget_progress_scales_cadences_splits_scheduled_and_applies_rollover() {
+    use crate::model::{BudgetCadence, BudgetDraft, BudgetTarget, OverviewPeriodKind};
+
+    let mut store = Store::default();
+    let today = d("2026-12-10");
+
+    assert_eq!(
+        scaled_budget_cents(15_000, BudgetCadence::Weekly, d("2026-12-07"), d("2026-12-13")),
+        15_000
+    );
+    assert_eq!(
+        scaled_budget_cents(15_000, BudgetCadence::Weekly, d("2026-12-07"), d("2026-12-20")),
+        30_000
+    );
+    assert_eq!(
+        scaled_budget_cents(90_000, BudgetCadence::Fortnightly, d("2026-12-07"), d("2026-12-13")),
+        45_000
+    );
+
+    store
+        .add_budget(&BudgetDraft {
+            target: BudgetTarget::Category("Groceries".into()),
+            cents: 10_000,
+            cadence: BudgetCadence::Weekly,
+            rollover: true,
+            start_date: d("2026-11-30"),
+        })
+        .unwrap();
+    store
+        .add_budget(&BudgetDraft {
+            target: BudgetTarget::Category("Food".into()),
+            cents: 10_000,
+            cadence: BudgetCadence::Weekly,
+            rollover: false,
+            start_date: d("2026-12-07"),
+        })
+        .unwrap();
+
+    store
+        .add_transaction(&tx_draft(
+            "Last Week Groceries",
+            d("2026-12-02"),
+            FlowKind::Expense,
+            7_500,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Midweek Groceries",
+            d("2026-12-09"),
+            FlowKind::Expense,
+            6_000,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Weekend Groceries",
+            d("2026-12-12"),
+            FlowKind::Expense,
+            4_500,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Lunch",
+            d("2026-12-08"),
+            FlowKind::Expense,
+            8_500,
+            Some("Food"),
+            None,
+        ))
+        .unwrap();
+
+    let report = build_overview_report(
+        &store,
+        today,
+        OverviewPeriodKind::Week,
+        None,
+        0,
+        &OverviewFilter::All,
+    );
+    let groc = report
+        .category_budgets
+        .iter()
+        .find(|b| b.budget.target == BudgetTarget::Category("Groceries".into()))
+        .unwrap();
+    assert_eq!(groc.carried_cents, 2_500);
+    assert_eq!(groc.effective_limit_cents, 12_500);
+    assert_eq!(groc.actual_cents, 6_000);
+    assert_eq!(groc.scheduled_cents, 4_500);
+    assert_eq!(groc.total_spent_cents, 10_500);
+    assert_eq!(groc.status, BudgetStatus::Nearing);
+
+    let food = report
+        .category_budgets
+        .iter()
+        .find(|b| b.budget.target == BudgetTarget::Category("Food".into()))
+        .unwrap();
+    assert_eq!(food.carried_cents, 0);
+    assert_eq!(food.effective_limit_cents, 10_000);
+    assert_eq!(food.status, BudgetStatus::Nearing);
+
+    store
+        .add_transaction(&tx_draft(
+            "Dinner",
+            d("2026-12-10"),
+            FlowKind::Expense,
+            2_000,
+            Some("Food"),
+            None,
+        ))
+        .unwrap();
+    let report_over = build_overview_report(
+        &store,
+        today,
+        OverviewPeriodKind::Week,
+        None,
+        0,
+        &OverviewFilter::All,
+    );
+    let food_over = report_over
+        .category_budgets
+        .iter()
+        .find(|b| b.budget.target == BudgetTarget::Category("Food".into()))
+        .unwrap();
+    assert_eq!(food_over.status, BudgetStatus::Over);
+    assert_eq!(food_over.remaining_cents, -500);
+}
+
+#[test]
+fn overview_report_filters_categories_and_aggregates_unbudgeted_spending() {
+    use crate::model::{BudgetCadence, BudgetDraft, BudgetTarget, OverviewPeriodKind};
+
+    let mut store = Store::default();
+    let today = d("2026-12-10");
+    store
+        .add_budget(&BudgetDraft {
+            target: BudgetTarget::Category("Groceries".into()),
+            cents: 20_000,
+            cadence: BudgetCadence::Weekly,
+            rollover: false,
+            start_date: d("2026-12-07"),
+        })
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Market",
+            d("2026-12-09"),
+            FlowKind::Expense,
+            5_000,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Bus Pass",
+            d("2026-12-09"),
+            FlowKind::Expense,
+            3_000,
+            Some("Transport"),
+            None,
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Misc",
+            d("2026-12-10"),
+            FlowKind::Expense,
+            1_200,
+            None,
+            None,
+        ))
+        .unwrap();
+
+    let all_rep = build_overview_report(
+        &store,
+        today,
+        OverviewPeriodKind::Week,
+        None,
+        0,
+        &OverviewFilter::All,
+    );
+    assert_eq!(all_rep.other_spending_total_cents, 4_200);
+    assert_eq!(all_rep.other_spending.len(), 2);
+    assert_eq!(all_rep.transactions.len(), 3);
+
+    let groc_rep = build_overview_report(
+        &store,
+        today,
+        OverviewPeriodKind::Week,
+        None,
+        0,
+        &OverviewFilter::Category("groceries".into()),
+    );
+    assert_eq!(groc_rep.transactions.len(), 1);
+    assert_eq!(groc_rep.transactions[0].item.title, "Market");
+
+    let other_rep = build_overview_report(
+        &store,
+        today,
+        OverviewPeriodKind::Week,
+        None,
+        0,
+        &OverviewFilter::OtherUnbudgeted,
+    );
+    assert_eq!(other_rep.transactions.len(), 2);
+}
+
+#[test]
+fn ledger_and_trends_support_weekly_fortnightly_and_pay_cycle_periods() {
+    let mut store = Store::default();
+    let today = d("2026-12-10");
+    let pay_rule = Rule {
+        frequency: Frequency::Weeks {
+            weekdays: BTreeSet::from([2]),
+        },
+        interval: 2,
+        ending: Ending::Never,
+    };
+    store
+        .add_transaction(&tx_draft(
+            "Pay",
+            d("2026-12-02"),
+            FlowKind::Income,
+            200_000,
+            Some("Salary"),
+            Some(pay_rule),
+        ))
+        .unwrap();
+    store
+        .add_transaction(&tx_draft(
+            "Groceries",
+            d("2026-12-09"),
+            FlowKind::Expense,
+            12_000,
+            Some("Groceries"),
+            None,
+        ))
+        .unwrap();
+
+    let week_ledger = build_ledger_view(
+        &store,
+        today,
+        &LedgerQuery {
+            period: LedgerPeriod::ThisWeek,
+            ..LedgerQuery::default()
+        },
+    );
+    assert_eq!(week_ledger.period_start, d("2026-12-07"));
+    assert!(week_ledger.pay_cycle_active);
+    assert_eq!(week_ledger.rows.len(), 1);
+
+    let pay_ledger = build_ledger_view(
+        &store,
+        today,
+        &LedgerQuery {
+            period: LedgerPeriod::PayCycle,
+            include_forecast: true,
+            ..LedgerQuery::default()
+        },
+    );
+    assert_eq!(pay_ledger.period_start, d("2026-12-02"));
+    assert_eq!(pay_ledger.period_end, d("2026-12-15"));
+    assert_eq!(pay_ledger.rows.len(), 2);
+
+    let trends = build_report(
+        &store,
+        today,
+        FinanceViewport::new(d("2026-11-18"), 42),
+        &CategoryFilter::All,
+    );
+    assert_eq!(trends.pay_cycle_cashflow_label, "Pay Cycle");
+    assert!(!trends.fortnights.is_empty());
+}

@@ -509,6 +509,114 @@ pub fn parse_amount_cents(raw: &str) -> Result<u64> {
     Ok(cents)
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum BudgetCadence {
+    Weekly,
+    Fortnightly,
+    Monthly,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum BudgetTarget {
+    Overall,
+    Category(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Budget {
+    pub id: Id,
+    pub target: BudgetTarget,
+    pub cents: u64,
+    pub cadence: BudgetCadence,
+    #[serde(default)]
+    pub rollover: bool,
+    pub start_date: Date,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetDraft {
+    pub target: BudgetTarget,
+    pub cents: u64,
+    pub cadence: BudgetCadence,
+    pub rollover: bool,
+    pub start_date: Date,
+}
+
+impl BudgetDraft {
+    pub fn normalized(&self) -> Self {
+        let target = match &self.target {
+            BudgetTarget::Overall => BudgetTarget::Overall,
+            BudgetTarget::Category(s) => BudgetTarget::Category(s.trim().to_owned()),
+        };
+        Self {
+            target,
+            cents: self.cents,
+            cadence: self.cadence,
+            rollover: self.rollover,
+            start_date: self.start_date,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        validate_budget_fields(&self.target, self.cents, self.start_date, false)
+    }
+}
+
+fn validate_budget_fields(
+    target: &BudgetTarget,
+    cents: u64,
+    start_date: Date,
+    require_trimmed: bool,
+) -> Result<()> {
+    if cents == 0 {
+        return Err("Amount must be greater than $0.".into());
+    }
+    if cents > MAX_FINANCE_CENTS {
+        return Err("Amount is too large.".into());
+    }
+    if !(1..=9999).contains(&start_date.year()) {
+        return Err("Choose a date between years 1 and 9999.".into());
+    }
+    if let BudgetTarget::Category(cat) = target {
+        if cat.trim().is_empty() {
+            return Err("Category cannot be blank.".into());
+        }
+        if require_trimmed && cat.trim() != cat {
+            return Err("Budget category must be trimmed.".into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum PayCycleSource {
+    TransactionSeries(Id),
+    TaskSeries(Id),
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum OverviewPeriodKind {
+    #[default]
+    Week,
+    Fortnight,
+    Month,
+    PayCycle,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FinancePrefs {
+    #[serde(default)]
+    pub overview_period: OverviewPeriodKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pay_cycle_source: Option<PayCycleSource>,
+}
+
+impl FinancePrefs {
+    pub fn is_default(&self) -> bool {
+        self.overview_period == OverviewPeriodKind::default() && self.pay_cycle_source.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Occurrence {
     pub series: Id,
@@ -815,6 +923,10 @@ pub struct Store {
     pub transactions: BTreeMap<Id, Transaction>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub transaction_series: BTreeMap<Id, TransactionSeries>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub budgets: BTreeMap<Id, Budget>,
+    #[serde(default, skip_serializing_if = "FinancePrefs::is_default")]
+    pub finance_prefs: FinancePrefs,
 }
 impl Default for Store {
     fn default() -> Self {
@@ -829,6 +941,8 @@ impl Default for Store {
             reminder_series: BTreeMap::new(),
             transactions: BTreeMap::new(),
             transaction_series: BTreeMap::new(),
+            budgets: BTreeMap::new(),
+            finance_prefs: FinancePrefs::default(),
         }
     }
 }
@@ -1860,6 +1974,27 @@ impl Store {
             |t| validate_transaction_fields(&t.title, t.date, None, &t.finance),
             |s| validate_transaction_fields(&s.title, s.start, Some(&s.rule), &s.finance),
         )?;
+        let mut seen_overall_budget = false;
+        let mut seen_budget_categories = BTreeSet::new();
+        for (&id, budget) in &self.budgets {
+            if id != budget.id || id >= self.next_id || !seen_ids.insert(id) {
+                return Err("Invalid budget ID.".into());
+            }
+            validate_budget_fields(&budget.target, budget.cents, budget.start_date, true)?;
+            match &budget.target {
+                BudgetTarget::Overall => {
+                    if seen_overall_budget {
+                        return Err("An overall budget already exists.".into());
+                    }
+                    seen_overall_budget = true;
+                }
+                BudgetTarget::Category(cat) => {
+                    if !seen_budget_categories.insert(cat.to_lowercase()) {
+                        return Err(format!("A budget for \"{cat}\" already exists."));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1978,6 +2113,76 @@ impl Store {
 
     pub fn remove_transaction(&mut self, id: Id, future: bool) -> Result<()> {
         remove_from(&mut self.transactions, &mut self.transaction_series, id, future)
+    }
+
+    fn ensure_unique_budget_target(
+        &self,
+        target: &BudgetTarget,
+        exclude_id: Option<Id>,
+    ) -> Result<()> {
+        for budget in self.budgets.values() {
+            if exclude_id == Some(budget.id) {
+                continue;
+            }
+            match (target, &budget.target) {
+                (BudgetTarget::Overall, BudgetTarget::Overall) => {
+                    return Err("An overall budget already exists.".into());
+                }
+                (BudgetTarget::Category(a), BudgetTarget::Category(b))
+                    if a.to_lowercase() == b.to_lowercase() =>
+                {
+                    return Err(format!("A budget for \"{a}\" already exists."));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn add_budget(&mut self, draft: &BudgetDraft) -> Result<Id> {
+        let normalized = draft.normalized();
+        validate_budget_fields(&normalized.target, normalized.cents, normalized.start_date, true)?;
+        self.ensure_unique_budget_target(&normalized.target, None)?;
+        let id = alloc_id(&mut self.next_id)?;
+        self.budgets.insert(
+            id,
+            Budget {
+                id,
+                target: normalized.target,
+                cents: normalized.cents,
+                cadence: normalized.cadence,
+                rollover: normalized.rollover,
+                start_date: normalized.start_date,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn edit_budget(&mut self, id: Id, draft: &BudgetDraft) -> Result<()> {
+        if !self.budgets.contains_key(&id) {
+            return Err("Missing budget.".into());
+        }
+        let normalized = draft.normalized();
+        validate_budget_fields(&normalized.target, normalized.cents, normalized.start_date, true)?;
+        self.ensure_unique_budget_target(&normalized.target, Some(id))?;
+        if let Some(budget) = self.budgets.get_mut(&id) {
+            budget.target = normalized.target;
+            budget.cents = normalized.cents;
+            budget.cadence = normalized.cadence;
+            budget.rollover = normalized.rollover;
+            budget.start_date = normalized.start_date;
+        }
+        Ok(())
+    }
+
+    pub fn remove_budget(&mut self, id: Id) -> Result<Budget> {
+        self.budgets
+            .remove(&id)
+            .ok_or_else(|| "Missing budget.".into())
+    }
+
+    pub fn set_finance_prefs(&mut self, prefs: FinancePrefs) {
+        self.finance_prefs = prefs;
     }
 
     pub fn convert_task_to_transaction(

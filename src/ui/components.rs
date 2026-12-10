@@ -1034,6 +1034,69 @@ pub(super) fn inline_text_input(
     inline_text_input_inner(ui, None, None, text, field, desired_width)
 }
 
+pub(super) struct SheetCellInputSpec<'a> {
+    pub(super) id: Id,
+    pub(super) hint: &'a str,
+    pub(super) size: Vec2,
+    pub(super) invalid: bool,
+    pub(super) align_right: bool,
+    pub(super) font_size: Option<f32>,
+}
+
+#[allow(clippy::disallowed_types)]
+pub(super) fn sheet_cell_input(
+    ui: &mut Ui,
+    text: &mut String,
+    spec: SheetCellInputSpec<'_>,
+) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = spec.size.y;
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
+        ui.visuals_mut().selection.bg_fill = text_selection();
+        ui.visuals_mut().selection.stroke = Stroke::new(0.0, INK);
+        let pad_y = if spec.size.y <= 30.0 { 2 } else { 4 };
+        let mut input = TextEdit::singleline(text)
+            .id(spec.id)
+            .hint_text(spec.hint)
+            .min_size(spec.size)
+            .desired_width(spec.size.x)
+            .align(if spec.align_right {
+                Align2::RIGHT_CENTER
+            } else {
+                Align2::LEFT_CENTER
+            })
+            .margin(Margin {
+                left: 10,
+                right: 10,
+                top: pad_y,
+                bottom: pad_y,
+            });
+        if let Some(px) = spec.font_size {
+            input = input.font(FontId::proportional(px));
+        }
+        let response = ui.add(input);
+        consume_escape_on_blur(ui, &response);
+        focus_radius(ui.ctx(), response.id, CONTROL_RADIUS);
+        if ui.is_rect_visible(response.rect) {
+            let stroke = if spec.invalid {
+                Stroke::new(1.5, RED)
+            } else if response.has_focus() {
+                Stroke::new(1.5, FOCUS)
+            } else if response.hovered() {
+                Stroke::new(1.0, MUTED)
+            } else {
+                Stroke::new(1.0, FIELD_STROKE)
+            };
+            ui.painter()
+                .rect_stroke(response.rect, CONTROL_RADIUS, stroke, StrokeKind::Inside);
+        }
+        response
+    })
+    .inner
+}
+
 pub(super) fn formatted_text_input_with_prefix_and_id(
     ui: &mut Ui,
     id: Id,
@@ -1196,7 +1259,7 @@ fn dropdown_arrow(ui: &Ui, button: &Response) {
     );
 }
 
-fn menu_with_width(
+pub(super) fn menu_with_width(
     ui: &mut Ui,
     id: &str,
     selected: &mut usize,
@@ -1241,16 +1304,39 @@ fn menu_with_width(
                 .data_mut(|data| data.insert_temp(highlight_id, keyboard_highlight));
         }
         let resting = if open { SELECTION } else { PAPER };
-        let button = surface(ui, resting, |ui| {
+        let trigger_w = ui.available_width().min(width);
+        let btn_font = ui
+            .style()
+            .text_styles
+            .get(&TextStyle::Button)
+            .cloned()
+            .unwrap_or_else(|| FontId::proportional(15.0));
+        let trigger_max_w = (trigger_w - 38.0).max(24.0);
+        let mut trigger_job = text::LayoutJob::single_section(
+            options[*selected].to_owned(),
+            TextFormat::simple(btn_font.clone(), INK),
+        );
+        trigger_job.wrap = text::TextWrapping {
+            max_width: trigger_max_w,
+            max_rows: 1,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let trigger_galley = ui.painter().layout_job(trigger_job);
+        let trigger_elided = trigger_galley.elided;
+        let mut button = surface(ui, resting, |ui| {
             ui.add_sized(
-                [ui.available_width().min(width), ACTION_HEIGHT],
-                Button::new(options[*selected])
+                [trigger_w, ACTION_HEIGHT],
+                Button::new(trigger_galley)
                     .right_text("  ")
                     .selected(open)
                     .fill(Color32::TRANSPARENT),
             )
             .on_hover_cursor(CursorIcon::PointingHand)
         });
+        if trigger_elided {
+            button = button.on_hover_text(options[*selected]);
+        }
         button.widget_info(|| {
             WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), options[*selected])
         });
@@ -1295,15 +1381,31 @@ fn menu_with_width(
                                 Color32::TRANSPARENT
                             };
                             let row_radius = concentric_radius(CARD_RADIUS, 6);
+                            let opt_max_w = (ui.available_width() - 28.0).max(40.0);
+                            let mut opt_job = text::LayoutJob::single_section(
+                                (*option).to_owned(),
+                                TextFormat::simple(btn_font.clone(), INK),
+                            );
+                            opt_job.wrap = text::TextWrapping {
+                                max_width: opt_max_w,
+                                max_rows: 1,
+                                break_anywhere: false,
+                                overflow_character: Some('…'),
+                            };
+                            let opt_galley = ui.painter().layout_job(opt_job);
+                            let opt_elided = opt_galley.elided;
                             let mut row = surface_with_radius(ui, resting, row_radius, |ui| {
                                 ui.add(
-                                    Button::selectable(is_selected, *option)
+                                    Button::selectable(is_selected, opt_galley)
                                         .corner_radius(row_radius)
                                         .right_text("")
                                         .fill(Color32::TRANSPARENT),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand)
                             });
+                            if opt_elided {
+                                row = row.on_hover_text(*option);
+                            }
                             if row.hovered()
                                 && keyboard_highlight.is_some()
                                 && ui.input(|i| i.pointer.delta() != Vec2::ZERO)

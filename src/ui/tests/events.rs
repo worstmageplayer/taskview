@@ -391,6 +391,107 @@ fn day_pinned_untimed_strip_collapses_overflow_and_toggles_open() {
 }
 
 #[test]
+fn day_pinned_untimed_strip_does_not_scroll_when_entries_fit() {
+    let today = Local::now().date_naive();
+    let mut store = Store::default();
+    for n in 1..=2 {
+        store
+            .add(&draft(&format!("Untimed Item {n}"), Some(today)))
+            .unwrap();
+    }
+
+    let mut harness = AppHarness::sample(store, today);
+    harness.screen_size = [1000.0, 900.0];
+    harness.app.stage = Stage::Day;
+    harness.app.selected = today;
+    harness.app.reset_calendar();
+
+    let day_pane = Rect::from_min_max(Pos2::ZERO, pos2(680.0, 900.0));
+    let first = harness.frame(vec![], Modifiers::NONE);
+    let item_pos = crate::test_support::label_center_in(&first, "Untimed Item 1", day_pane);
+
+    let after_wheel = harness.frame(
+        vec![
+            egui::Event::PointerMoved(item_pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                delta: vec2(0.0, -120.0),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    let settled = harness.frame(vec![], Modifiers::NONE);
+
+    assert_eq!(harness.app.day_rows.scroll_top, 0.0);
+    assert!(
+        (crate::test_support::label_center_in(&after_wheel, "Untimed Item 1", day_pane).y
+            - item_pos.y)
+            .abs()
+            < 0.5
+    );
+    assert!(
+        (crate::test_support::label_center_in(&settled, "Untimed Item 1", day_pane).y
+            - item_pos.y)
+            .abs()
+            < 0.5
+    );
+}
+
+#[test]
+fn day_pinned_untimed_strip_scrolls_when_expanded_entries_exceed_height_cap() {
+    let today = Local::now().date_naive();
+    let mut store = Store::default();
+    for n in 1..=12 {
+        store
+            .add(&draft(&format!("Untimed Item {n}"), Some(today)))
+            .unwrap();
+    }
+
+    let mut harness = AppHarness::sample(store, today);
+    harness.screen_size = [1000.0, 900.0];
+    harness.app.stage = Stage::Day;
+    harness.app.selected = today;
+    harness.app.reset_calendar();
+
+    let day_pane = Rect::from_min_max(Pos2::ZERO, pos2(680.0, 900.0));
+    let collapsed = harness.frame(vec![], Modifiers::NONE);
+    let toggle_pos = label_center(&collapsed, "+9 more untimed");
+    harness.click(toggle_pos);
+    let expanded = harness.frame(vec![], Modifiers::NONE);
+    let collapse_pos = label_center(&expanded, "Show fewer untimed");
+    assert!(collapse_pos.y > toggle_pos.y + 80.0);
+    let item_pos = crate::test_support::label_center_in(&expanded, "Untimed Item 1", day_pane);
+
+    harness.frame(
+        vec![
+            egui::Event::PointerMoved(item_pos),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                delta: vec2(0.0, -240.0),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        Modifiers::NONE,
+    );
+    harness.frame(vec![], Modifiers::NONE);
+    assert!(harness.app.day_rows.scroll_top > 0.0);
+
+    let collapse_pos = label_center(
+        &harness.frame(vec![], Modifiers::NONE),
+        "Show fewer untimed",
+    );
+    harness.click(collapse_pos);
+    harness.frame(vec![], Modifiers::NONE);
+    assert!(!harness.app.day_timeline.pinned_expanded);
+    assert_eq!(harness.app.day_rows.scroll_top, 0.0);
+}
+
+#[test]
 fn day_timeline_clicking_empty_slot_opens_event_editor_with_prefilled_time() {
     let today = Local::now().date_naive();
     let mut harness = AppHarness::sample(Store::default(), today);
