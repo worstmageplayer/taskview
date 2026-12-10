@@ -1219,12 +1219,32 @@ impl OverviewState {
                 }
                 ui.add_space(2.0);
             } else {
-                for (idx, row) in report.transactions.iter().enumerate() {
-                    render_overview_tx_row(ui, inner_w, &cols, row, today, out_actions);
+                let row_pitch = 38.0 + 1.0;
+                let total_h = (report.transactions.len() as f32 * row_pitch - 1.0).max(0.0);
+                let (list_rect, _) = ui.allocate_exact_size(vec2(inner_w, total_h), Sense::hover());
+                let clip = ui.clip_rect();
+                let first = ((clip.min.y - list_rect.top()) / row_pitch)
+                    .floor()
+                    .max(0.0) as usize;
+                let first = first.min(report.transactions.len());
+                let last = (((clip.max.y - list_rect.top()) / row_pitch)
+                    .ceil()
+                    .max(0.0) as usize
+                    + 1)
+                    .min(report.transactions.len());
+                for idx in first..last {
+                    let row = &report.transactions[idx];
+                    let row_rect = Rect::from_min_size(
+                        pos2(list_rect.left(), list_rect.top() + idx as f32 * row_pitch),
+                        vec2(inner_w, 38.0),
+                    );
+                    ui.scope_builder(UiBuilder::new().max_rect(row_rect), |ui| {
+                        render_overview_tx_row(ui, inner_w, &cols, row, today, out_actions);
+                    });
                     if idx + 1 < report.transactions.len() {
-                        let sep = ui.allocate_space(vec2(inner_w, 1.0)).1;
+                        let sep_y = row_rect.bottom() + 0.5;
                         ui.painter().line_segment(
-                            [sep.left_center(), sep.right_center()],
+                            [pos2(list_rect.left(), sep_y), pos2(list_rect.right(), sep_y)],
                             Stroke::new(1.0, LINE),
                         );
                     }

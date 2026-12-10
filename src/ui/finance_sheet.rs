@@ -431,7 +431,7 @@ impl LedgerSheetState {
                 let scroll = ScrollArea::vertical()
                     .id_salt("finance_sheet_rows_scroll")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                    .show_viewport(ui, |ui, viewport| {
                         ui.set_width(content_w);
                         if report.rows.is_empty() {
                             ui.add_space(20.0);
@@ -470,9 +470,26 @@ impl LedgerSheetState {
                             return;
                         }
 
-                        for (idx, row) in report.rows.iter().enumerate() {
-                            let (cat_anchor, date_anchor) =
-                                self.render_data_row(ui, &cols, row, today, out_actions);
+                        let row_pitch = ROW_HEIGHT + 1.0;
+                        let total_h = (report.rows.len() as f32 * row_pitch - 1.0).max(0.0) + 16.0;
+                        ui.set_min_height(total_h);
+                        let origin = ui.min_rect().min;
+                        let first = ((viewport.min.y / row_pitch).floor().max(0.0) as usize)
+                            .min(report.rows.len());
+                        let last = (((viewport.max.y / row_pitch).ceil().max(0.0) as usize) + 1)
+                            .min(report.rows.len());
+
+                        for idx in first..last {
+                            let row = &report.rows[idx];
+                            let row_rect = Rect::from_min_size(
+                                origin + vec2(0.0, idx as f32 * row_pitch),
+                                vec2(content_w, ROW_HEIGHT),
+                            );
+                            let (cat_anchor, date_anchor) = ui
+                                .scope_builder(UiBuilder::new().max_rect(row_rect), |ui| {
+                                    self.render_data_row(ui, &cols, row, today, out_actions)
+                                })
+                                .inner;
                             if let Some(anchor) = cat_anchor {
                                 let text = self
                                     .editing
@@ -485,10 +502,13 @@ impl LedgerSheetState {
                                 date_edit_anchor = Some((anchor, idx));
                             }
                             if idx + 1 < report.rows.len() {
-                                paint_divider(ui, content_w);
+                                let sep_y = row_rect.bottom() + 0.5;
+                                ui.painter().line_segment(
+                                    [pos2(origin.x, sep_y), pos2(origin.x + content_w, sep_y)],
+                                    Stroke::new(1.0, LINE),
+                                );
                             }
                         }
-                        ui.add_space(16.0);
                     });
 
                 components::paint_scroll_edge_fades(
