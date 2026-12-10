@@ -1,10 +1,10 @@
 use super::*;
 use crate::finance::{
     BalancePoint, CashflowCategory, CashflowItem, CategoryFilter, FinanceReport, FinanceTimeframe,
-    FinanceViewport, LedgerPeriod, LedgerViewReport, MAX_SPAN_DAYS, MIN_SPAN_DAYS,
-    OverviewReport, build_ledger_view, build_overview_report, build_report,
+    FinanceViewport, LedgerPeriod, LedgerQuery, LedgerViewReport, MAX_SPAN_DAYS, MIN_SPAN_DAYS,
+    OverviewFilter, OverviewReport, build_ledger_view, build_overview_report, build_report,
 };
-use crate::model::{BudgetDraft, FinancePrefs};
+use crate::model::{BudgetDraft, FinancePrefs, OverviewPeriodKind, PayCycleSource};
 use std::collections::BTreeSet;
 
 const CHART_HEIGHT: f32 = 270.0;
@@ -166,6 +166,39 @@ pub(super) enum CashflowPeriod {
     Weekly,
 }
 
+type OverviewCacheKey = (
+    Date,
+    OverviewPeriodKind,
+    Option<PayCycleSource>,
+    i32,
+    OverviewFilter,
+);
+type TrendsCacheKey = (Date, FinanceViewport, CategoryFilter);
+type LedgerCacheKey = (Date, LedgerQuery);
+
+#[derive(Default)]
+pub(super) struct FinanceReportCache {
+    snapshot: Option<Arc<Snapshot>>,
+    overview: Option<(OverviewCacheKey, Arc<OverviewReport>)>,
+    trends: Option<(TrendsCacheKey, Arc<FinanceReport>)>,
+    ledger: Option<(LedgerCacheKey, Arc<LedgerViewReport>)>,
+}
+
+impl FinanceReportCache {
+    fn sync_snapshot(&mut self, snapshot: &Arc<Snapshot>) {
+        if self
+            .snapshot
+            .as_ref()
+            .is_none_or(|cached| !Arc::ptr_eq(cached, snapshot))
+        {
+            self.snapshot = Some(snapshot.clone());
+            self.overview = None;
+            self.trends = None;
+            self.ledger = None;
+        }
+    }
+}
+
 pub(super) struct FinanceState {
     pub(super) tab: FinanceTab,
     pub(super) prev_tab: FinanceTab,
@@ -185,6 +218,7 @@ pub(super) struct FinanceState {
     pub(super) expanded_months: BTreeSet<Date>,
     pub(super) expanded_fortnights: BTreeSet<Date>,
     pub(super) expanded_weeks: BTreeSet<Date>,
+    report_cache: FinanceReportCache,
 }
 
 impl Default for FinanceState {
@@ -208,6 +242,7 @@ impl Default for FinanceState {
             expanded_months: BTreeSet::new(),
             expanded_fortnights: BTreeSet::new(),
             expanded_weeks: BTreeSet::new(),
+            report_cache: FinanceReportCache::default(),
         }
     }
 }
@@ -239,23 +274,76 @@ impl FinanceState {
         self.hovered_date = None;
     }
 
-    pub(super) fn overview_report(&self, store: &Store, today: Date) -> OverviewReport {
-        build_overview_report(
-            store,
+    pub(super) fn overview_report(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        today: Date,
+    ) -> Arc<OverviewReport> {
+        self.report_cache.sync_snapshot(snapshot);
+        if let Some((key, report)) = &self.report_cache.overview
+            && key.0 == today
+            && key.1 == self.overview.period
+            && key.2 == self.overview.pay_cycle_source
+            && key.3 == self.overview.period_offset
+            && key.4 == self.overview.filter
+        {
+            return report.clone();
+        }
+        let report = Arc::new(build_overview_report(
+            &snapshot.store,
             today,
             self.overview.period,
             self.overview.pay_cycle_source,
             self.overview.period_offset,
             &self.overview.filter,
-        )
+        ));
+        let key = (
+            today,
+            self.overview.period,
+            self.overview.pay_cycle_source,
+            self.overview.period_offset,
+            self.overview.filter.clone(),
+        );
+        self.report_cache.overview = Some((key, report.clone()));
+        report
     }
 
-    pub(super) fn report(&self, store: &Store, today: Date) -> FinanceReport {
-        build_report(store, today, self.active_viewport(today), &self.category)
+    pub(super) fn report(&mut self, snapshot: &Arc<Snapshot>, today: Date) -> Arc<FinanceReport> {
+        self.report_cache.sync_snapshot(snapshot);
+        let viewport = self.active_viewport(today);
+        if let Some((key, report)) = &self.report_cache.trends
+            && key.0 == today
+            && key.1 == viewport
+            && key.2 == self.category
+        {
+            return report.clone();
+        }
+        let report = Arc::new(build_report(&snapshot.store, today, viewport, &self.category));
+        let key = (today, viewport, self.category.clone());
+        self.report_cache.trends = Some((key, report.clone()));
+        report
     }
 
-    pub(super) fn ledger_report(&self, store: &Store, today: Date) -> LedgerViewReport {
-        build_ledger_view(store, today, &self.sheet.query)
+    pub(super) fn ledger_report(
+        &mut self,
+        snapshot: &Arc<Snapshot>,
+        today: Date,
+    ) -> Arc<LedgerViewReport> {
+        self.report_cache.sync_snapshot(snapshot);
+        if let Some((key, report)) = &self.report_cache.ledger
+            && key.0 == today
+            && key.1 == self.sheet.query
+        {
+            return report.clone();
+        }
+        let report = Arc::new(build_ledger_view(
+            &snapshot.store,
+            today,
+            &self.sheet.query,
+        ));
+        let key = (today, self.sheet.query.clone());
+        self.report_cache.ledger = Some((key, report.clone()));
+        report
     }
 
     pub(super) fn focus_quick_entry(&mut self, today: Date) {

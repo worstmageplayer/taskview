@@ -2138,12 +2138,12 @@ impl CalendarApp {
             }
             let finance_overview_report =
                 (self.finance && self.finance_state.tab == FinanceTab::Overview)
-                    .then(|| self.finance_state.overview_report(&snapshot.store, self.today));
+                    .then(|| self.finance_state.overview_report(&snapshot, self.today));
             let finance_report = (self.finance && self.finance_state.tab == FinanceTab::Trends)
-                .then(|| self.finance_state.report(&snapshot.store, self.today));
+                .then(|| self.finance_state.report(&snapshot, self.today));
             let finance_ledger_report =
                 (self.finance && self.finance_state.tab == FinanceTab::Ledger)
-                    .then(|| self.finance_state.ledger_report(&snapshot.store, self.today));
+                    .then(|| self.finance_state.ledger_report(&snapshot, self.today));
             if self.list {
                 self.list_state.begin_frame();
             }
@@ -2264,12 +2264,16 @@ impl CalendarApp {
                         ui.add_enabled_ui(!blocked, |ui| {
                             if self.finance {
                                 let report_ref = finance_overview_report
-                                    .as_ref()
+                                    .as_deref()
                                     .map(FinanceReportRef::Overview)
                                     .or_else(|| {
-                                        finance_ledger_report.as_ref().map(FinanceReportRef::Ledger)
+                                        finance_ledger_report
+                                            .as_deref()
+                                            .map(FinanceReportRef::Ledger)
                                     })
-                                    .or_else(|| finance_report.as_ref().map(FinanceReportRef::Trends));
+                                    .or_else(|| {
+                                        finance_report.as_deref().map(FinanceReportRef::Trends)
+                                    });
                                 self.finance_state.render_main(
                                     ui,
                                     report_ref,
