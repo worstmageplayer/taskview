@@ -1,6 +1,7 @@
 use crate::model::{
-    Budget, BudgetCadence, BudgetTarget, Date, FinanceEntry, FlowKind, Id, MAX_FINANCE_CENTS,
-    OverviewPeriodKind, PayCycleSource, Rule, Store, month, shift_month,
+    Budget, BudgetCadence, BudgetTarget, Date, FinanceEntry, FlowKind, Frequency, Id,
+    MAX_FINANCE_CENTS, OverviewPeriodKind, PayCycleSource, Rule, Store, cmp_lowercase, month,
+    shift_month,
 };
 use chrono::{Datelike, Duration};
 use std::collections::{BTreeMap, BTreeSet};
@@ -286,7 +287,7 @@ pub fn known_categories(store: &Store) -> Vec<String> {
             used.push(cat.to_owned());
         }
     }
-    used.sort_by_key(|c| c.to_lowercase());
+    used.sort_by(|a, b| cmp_lowercase(a, b));
     for &starter in STARTER_CATEGORIES {
         if seen.insert(starter.to_lowercase()) {
             used.push(starter.to_owned());
@@ -305,22 +306,18 @@ fn for_each_projected_occurrence(
     mut on_occurrence: impl FnMut(u32, Date),
 ) {
     let (window_start, window_end) = window;
-    let mut index = next_index;
-    while stopped_before.is_none_or(|stop| index < stop) {
-        let Some(date) = rule.at(start_date, index) else {
-            break;
-        };
-        if date > window_end {
-            break;
-        }
-        if date >= window_start && !excluded.contains(&index) {
-            on_occurrence(index, date);
-        }
-        let Some(next) = index.checked_add(1) else {
-            break;
-        };
-        index = next;
-    }
+    let _ = rule.for_each_occurrence_from(
+        start_date,
+        next_index,
+        stopped_before,
+        window_end,
+        |index, date| {
+            if date >= window_start && !excluded.contains(&index) {
+                on_occurrence(index, date);
+            }
+            Ok(true)
+        },
+    );
 }
 
 pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<PricedItem> {
@@ -418,7 +415,7 @@ pub fn collect_priced_items(store: &Store, start: Date, end: Date) -> Vec<Priced
         a.date
             .cmp(&b.date)
             .then_with(|| a.priority.cmp(&b.priority))
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| cmp_lowercase(&a.title, &b.title))
             .then_with(|| a.source.cmp(&b.source))
     });
     items
@@ -465,7 +462,7 @@ fn build_period_categories(
         cats.sort_by(|a, b| {
             b.amount_cents
                 .cmp(&a.amount_cents)
-                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| cmp_lowercase(&a.label, &b.label))
         });
     };
     sort_cats(&mut income);
@@ -505,19 +502,95 @@ fn earliest_priced_date(store: &Store) -> Option<Date> {
     earliest
 }
 
-#[derive(Clone, Copy, Default)]
-struct DayTotals {
-    in_cents: u64,
-    out_cents: u64,
-    net_cents: i64,
+struct BalanceAcc {
+    before_date: Option<Date>,
+    today: Date,
+    has_any: bool,
+    before_bal: i64,
+    today_bal: i64,
 }
 
-fn balance_at_date(daily: &BTreeMap<Date, DayTotals>, target: Date) -> i64 {
-    let mut bal: i64 = 0;
-    for (&_date, totals) in daily.range(..=target) {
-        bal = bal.saturating_add(totals.net_cents);
+impl BalanceAcc {
+    fn add(&mut self, date: Date, signed: i64) {
+        self.has_any = true;
+        if let Some(limit) = self.before_date
+            && date <= limit
+        {
+            self.before_bal = self.before_bal.saturating_add(signed);
+        }
+        if date <= self.today {
+            self.today_bal = self.today_bal.saturating_add(signed);
+        }
     }
-    bal
+}
+
+fn balance_summary(store: &Store, before_date: Option<Date>, today: Date) -> (bool, i64, i64) {
+    let mut acc = BalanceAcc {
+        before_date,
+        today,
+        has_any: false,
+        before_bal: 0,
+        today_bal: 0,
+    };
+    let max_proj = before_date.map_or(today, |b| b.max(today));
+
+    for task in store.tasks.values() {
+        if let (Some(date), Some(finance)) = (task.due, task.finance.as_ref()) {
+            acc.add(date, finance.signed_cents());
+        }
+    }
+    for series in store.series.values() {
+        if let Some(finance) = series.finance.as_ref() {
+            let signed = finance.signed_cents();
+            let _ = series.rule.for_each_occurrence_from(
+                series.start,
+                series.next_index,
+                series.stopped_before,
+                max_proj,
+                |index, date| {
+                    if !series.excluded.contains(&index) {
+                        acc.add(date, signed);
+                    }
+                    Ok(true)
+                },
+            );
+            if !acc.has_any
+                && series
+                    .stopped_before
+                    .is_none_or(|stop| series.next_index < stop)
+                && series.rule.at(series.start, series.next_index).is_some()
+            {
+                acc.has_any = true;
+            }
+        }
+    }
+    for tx in store.transactions.values() {
+        acc.add(tx.date, tx.finance.signed_cents());
+    }
+    for series in store.transaction_series.values() {
+        let signed = series.finance.signed_cents();
+        let _ = series.rule.for_each_occurrence_from(
+            series.start,
+            series.next_index,
+            series.stopped_before,
+            max_proj,
+            |index, date| {
+                if !series.excluded.contains(&index) {
+                    acc.add(date, signed);
+                }
+                Ok(true)
+            },
+        );
+        if !acc.has_any
+            && series
+                .stopped_before
+                .is_none_or(|stop| series.next_index < stop)
+            && series.rule.at(series.start, series.next_index).is_some()
+        {
+            acc.has_any = true;
+        }
+    }
+    (acc.has_any, acc.before_bal, acc.today_bal)
 }
 
 fn record_period_category(
@@ -573,48 +646,41 @@ pub fn build_report(
     let start = viewport.start;
     let end = viewport.end();
 
-    let earliest = earliest_priced_date(store);
-    let has_any_activity = earliest.is_some();
-    let collect_start = earliest.map_or(start.min(today), |e| e.min(start).min(today));
-    let collect_end = end.max(today);
-    let all_span_items = collect_priced_items(store, collect_start, collect_end);
-
-    let mut daily: BTreeMap<Date, DayTotals> = BTreeMap::new();
-    for item in &all_span_items {
-        let entry = daily.entry(item.date).or_default();
-        match item.finance.kind {
-            FlowKind::Income => {
-                entry.in_cents = entry.in_cents.saturating_add(item.finance.cents);
-            }
-            FlowKind::Expense => {
-                entry.out_cents = entry.out_cents.saturating_add(item.finance.cents);
-            }
-        }
-        entry.net_cents = entry.net_cents.saturating_add(item.finance.signed_cents());
-    }
-
-    let today_balance_cents = balance_at_date(&daily, today);
     let start_prev = shift_days(start, -1);
-    let start_prev_balance = if start_prev < start {
-        balance_at_date(&daily, start_prev)
-    } else {
-        0
-    };
+    let before_limit = (start_prev < start).then_some(start_prev);
+    let (has_any_activity, start_prev_balance, today_balance_cents) =
+        balance_summary(store, before_limit, today);
+    let window_items = collect_priced_items(store, start, end);
 
     let capacity = viewport.span_days.clamp(0, MAX_SPAN_DAYS) as usize;
+    let mut daily = vec![(0u64, 0u64, 0i64); capacity];
+    for item in &window_items {
+        let idx = (item.date - start).num_days();
+        if idx >= 0 && (idx as usize) < daily.len() {
+            let entry = &mut daily[idx as usize];
+            match item.finance.kind {
+                FlowKind::Income => entry.0 = entry.0.saturating_add(item.finance.cents),
+                FlowKind::Expense => entry.1 = entry.1.saturating_add(item.finance.cents),
+            }
+            entry.2 = entry.2.saturating_add(item.finance.signed_cents());
+        }
+    }
+
     let mut points = Vec::with_capacity(capacity);
     let mut running_day_balance = start_prev_balance;
     let mut cursor = start;
-    while cursor <= end {
-        let totals = daily.get(&cursor).copied().unwrap_or_default();
-        running_day_balance = running_day_balance.saturating_add(totals.net_cents);
+    for &(in_cents, out_cents, net_cents) in &daily {
+        if cursor > end {
+            break;
+        }
+        running_day_balance = running_day_balance.saturating_add(net_cents);
         points.push(BalancePoint {
             date: cursor,
             is_future: cursor > today,
             balance_cents: running_day_balance,
-            in_cents: totals.in_cents,
-            out_cents: totals.out_cents,
-            net_cents: totals.net_cents,
+            in_cents,
+            out_cents,
+            net_cents,
         });
         let Some(next) = cursor.succ_opt() else {
             break;
@@ -652,21 +718,7 @@ pub fn build_report(
 
     let resolved_pay_cycle = resolve_pay_cycle_source(store, store.finance_prefs.pay_cycle_source);
     let (pay_cycle_cashflow_label, fortnight_ranges) = if let Some(src) = resolved_pay_cycle {
-        let mut ranges = Vec::new();
-        let mut seen_starts = BTreeSet::new();
-        let mut offset = 0i32;
-        while let Some((cs, ce)) = pay_cycle_window(store, src, start, offset) {
-            if cs > end || !seen_starts.insert(cs) {
-                break;
-            }
-            if ce >= start {
-                ranges.push((cs, ce));
-            }
-            if ce >= end || ranges.len() >= 120 {
-                break;
-            }
-            offset = offset.saturating_add(1);
-        }
+        let ranges = pay_cycle_ranges_in_window(store, src, start, end);
         if ranges.is_empty() {
             (
                 "Fortnightly".to_owned(),
@@ -689,10 +741,7 @@ pub fn build_report(
 
     let mut ledger = Vec::new();
     let mut running_ledger_balance = start_prev_balance;
-    for item in all_span_items {
-        if item.date < start || item.date > end {
-            continue;
-        }
+    for item in window_items {
         running_ledger_balance = running_ledger_balance.saturating_add(item.finance.signed_cents());
 
         match item.finance.kind {
@@ -901,41 +950,11 @@ pub fn build_report(
     categories.sort_by(|a, b| {
         matches!(a.filter, CategoryFilter::Uncategorized)
             .cmp(&matches!(b.filter, CategoryFilter::Uncategorized))
-            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            .then_with(|| cmp_lowercase(&a.label, &b.label))
     });
 
-    let mut unpaid_due_count = 0usize;
-    let mut unpaid_due_cents = 0u64;
-    for task in store.tasks.values() {
-        if task.done {
-            continue;
-        }
-        let (Some(due), Some(finance)) = (task.due, task.finance.as_ref()) else {
-            continue;
-        };
-        if due <= today && finance.kind == FlowKind::Expense {
-            unpaid_due_count = unpaid_due_count.saturating_add(1);
-            unpaid_due_cents = unpaid_due_cents.saturating_add(finance.cents);
-        }
-    }
-
-    let mut undated: Vec<_> = store
-        .tasks
-        .values()
-        .filter(|t| {
-            t.due.is_none()
-                && t.finance
-                    .as_ref()
-                    .is_some_and(|f| filter.matches(f.category.as_deref()))
-        })
-        .collect();
-    undated.sort_by(|a, b| {
-        a.priority
-            .cmp(&b.priority)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    let undated_ids = undated.into_iter().map(|t| t.id).collect();
+    let (unpaid_due_count, unpaid_due_cents) = unpaid_due_totals(store, today);
+    let undated_ids = undated_priced_ids(store, &CategoryFilter::All);
 
     FinanceReport {
         start,
@@ -1282,10 +1301,14 @@ fn status_sort_rank(status: LedgerStatus) -> u8 {
 }
 
 pub fn build_ledger_view(store: &Store, today: Date, query: &LedgerQuery) -> LedgerViewReport {
-    let earliest = earliest_priced_date(store);
-    let latest_mat = latest_materialized_priced_date(store);
-    let resolved_pay_cycle = resolve_pay_cycle_source(store, store.finance_prefs.pay_cycle_source);
-    let pay_cycle_active = resolved_pay_cycle.is_some();
+    let resolved_pay_cycle = if query.period == LedgerPeriod::PayCycle {
+        resolve_pay_cycle_source(store, store.finance_prefs.pay_cycle_source)
+    } else {
+        None
+    };
+    let pay_cycle_active = resolved_pay_cycle.is_some()
+        || (query.period != LedgerPeriod::PayCycle
+            && resolve_pay_cycle_source(store, store.finance_prefs.pay_cycle_source).is_some());
     let (period_start, forecast_end) = match query.period {
         LedgerPeriod::ThisWeek => {
             let ws = week_start(today);
@@ -1308,6 +1331,8 @@ pub fn build_ledger_view(store: &Store, today: Date, query: &LedgerQuery) -> Led
             Date::from_ymd_opt(today.year(), 12, 31).unwrap_or(today),
         ),
         LedgerPeriod::All => {
+            let earliest = earliest_priced_date(store);
+            let latest_mat = latest_materialized_priced_date(store);
             let start = earliest.map_or(today, |e| e.min(today));
             let future_cap = shift_days(today, 365);
             let end = latest_mat.map_or(future_cap, |l| l.max(future_cap));
@@ -1320,28 +1345,20 @@ pub fn build_ledger_view(store: &Store, today: Date, query: &LedgerQuery) -> Led
         forecast_end.min(today)
     };
 
-    let collect_start = earliest.map_or(period_start.min(today), |e| {
-        e.min(period_start).min(today)
-    });
-    let collect_end = forecast_end.max(today);
-    let all_items = collect_priced_items(store, collect_start, collect_end);
+    let start_prev = shift_days(period_start, -1);
+    let before_limit = (start_prev < period_start).then_some(start_prev);
+    let (_, start_prev_balance, today_balance_cents) = balance_summary(store, before_limit, today);
+    let window_items = collect_priced_items(store, period_start, forecast_end);
 
     let search_lower = query.search.trim().to_lowercase();
-    let mut running_balance: i64 = 0;
-    let mut today_balance_cents: i64 = 0;
+    let mut running_balance: i64 = start_prev_balance;
     let mut filtered_in_cents: u64 = 0;
     let mut filtered_out_cents: u64 = 0;
     let mut hidden_forecast_count: usize = 0;
     let mut rows = Vec::new();
 
-    for item in all_items {
+    for item in window_items {
         running_balance = running_balance.saturating_add(item.finance.signed_cents());
-        if item.date <= today {
-            today_balance_cents = running_balance;
-        }
-        if item.date < period_start || item.date > forecast_end {
-            continue;
-        }
         if !query.include_forecast && item.date > today {
             if query.category.matches(item.finance.category.as_deref()) {
                 hidden_forecast_count = hidden_forecast_count.saturating_add(1);
@@ -1387,53 +1404,48 @@ pub fn build_ledger_view(store: &Store, today: Date, query: &LedgerQuery) -> Led
         && search_lower.is_empty()
         && query.category == CategoryFilter::All;
 
-    rows.sort_by(|a, b| {
-        let ord = match query.sort_column {
-            LedgerSortColumn::Date => a
-                .item
-                .date
-                .cmp(&b.item.date)
-                .then_with(|| a.item.priority.cmp(&b.item.priority))
-                .then_with(|| {
-                    a.item
-                        .title
-                        .to_lowercase()
-                        .cmp(&b.item.title.to_lowercase())
-                })
-                .then_with(|| a.item.source.cmp(&b.item.source)),
-            LedgerSortColumn::Title => a
-                .item
-                .title
-                .to_lowercase()
-                .cmp(&b.item.title.to_lowercase())
-                .then_with(|| a.item.date.cmp(&b.item.date))
-                .then_with(|| a.item.source.cmp(&b.item.source)),
-            LedgerSortColumn::Category => {
-                let ca = a.item.finance.category.as_deref().map(str::to_lowercase);
-                let cb = b.item.finance.category.as_deref().map(str::to_lowercase);
-                ca.is_none()
-                    .cmp(&cb.is_none())
-                    .then_with(|| ca.cmp(&cb))
-                    .then_with(|| a.item.date.cmp(&b.item.date))
-                    .then_with(|| a.item.source.cmp(&b.item.source))
-            }
-            LedgerSortColumn::Amount => a
-                .item
-                .finance
-                .signed_cents()
-                .cmp(&b.item.finance.signed_cents())
-                .then_with(|| a.item.date.cmp(&b.item.date))
-                .then_with(|| a.item.source.cmp(&b.item.source)),
-            LedgerSortColumn::Status => status_sort_rank(a.status)
-                .cmp(&status_sort_rank(b.status))
-                .then_with(|| a.item.date.cmp(&b.item.date))
-                .then_with(|| a.item.source.cmp(&b.item.source)),
-        };
-        match query.sort_direction {
-            SortDirection::Asc => ord,
-            SortDirection::Desc => ord.reverse(),
+    if query.sort_column == LedgerSortColumn::Date {
+        if query.sort_direction == SortDirection::Desc {
+            rows.reverse();
         }
-    });
+    } else {
+        rows.sort_by(|a, b| {
+            let ord = match query.sort_column {
+                LedgerSortColumn::Date => unreachable!(),
+                LedgerSortColumn::Title => cmp_lowercase(&a.item.title, &b.item.title)
+                    .then_with(|| a.item.date.cmp(&b.item.date))
+                    .then_with(|| a.item.source.cmp(&b.item.source)),
+                LedgerSortColumn::Category => {
+                    let ca = a.item.finance.category.as_deref();
+                    let cb = b.item.finance.category.as_deref();
+                    let cat_ord = match (ca, cb) {
+                        (None, None) => std::cmp::Ordering::Equal,
+                        (None, Some(_)) => std::cmp::Ordering::Greater,
+                        (Some(_), None) => std::cmp::Ordering::Less,
+                        (Some(sa), Some(sb)) => cmp_lowercase(sa, sb),
+                    };
+                    cat_ord
+                        .then_with(|| a.item.date.cmp(&b.item.date))
+                        .then_with(|| a.item.source.cmp(&b.item.source))
+                }
+                LedgerSortColumn::Amount => a
+                    .item
+                    .finance
+                    .signed_cents()
+                    .cmp(&b.item.finance.signed_cents())
+                    .then_with(|| a.item.date.cmp(&b.item.date))
+                    .then_with(|| a.item.source.cmp(&b.item.source)),
+                LedgerSortColumn::Status => status_sort_rank(a.status)
+                    .cmp(&status_sort_rank(b.status))
+                    .then_with(|| a.item.date.cmp(&b.item.date))
+                    .then_with(|| a.item.source.cmp(&b.item.source)),
+            };
+            match query.sort_direction {
+                SortDirection::Asc => ord,
+                SortDirection::Desc => ord.reverse(),
+            }
+        });
+    }
 
     let (unpaid_due_count, unpaid_due_cents) = unpaid_due_totals(store, today);
     let undated_ids = undated_priced_ids(store, &query.category);
@@ -1488,7 +1500,7 @@ fn undated_priced_ids(store: &Store, filter: &CategoryFilter) -> Vec<Id> {
     undated.sort_by(|a, b| {
         a.priority
             .cmp(&b.priority)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+            .then_with(|| cmp_lowercase(&a.title, &b.title))
             .then_with(|| a.id.cmp(&b.id))
     });
     undated.into_iter().map(|t| t.id).collect()
@@ -1571,15 +1583,18 @@ pub fn recurring_income_sources(store: &Store) -> Vec<PayCycleOption> {
             ));
         }
     }
-    options.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.cmp(&b.2)));
+    options.sort_by(|a, b| {
+        cmp_lowercase(&a.0, &b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
     options.into_iter().map(|(_, _, _, opt)| opt).collect()
 }
 
-pub fn resolve_pay_cycle_source(
-    store: &Store,
+fn resolve_pay_cycle_source_from(
+    sources: &[PayCycleOption],
     preferred: Option<PayCycleSource>,
 ) -> Option<PayCycleSource> {
-    let sources = recurring_income_sources(store);
     if let Some(pref) = preferred
         && sources.iter().any(|opt| opt.source == pref)
     {
@@ -1590,6 +1605,14 @@ pub fn resolve_pay_cycle_source(
     } else {
         None
     }
+}
+
+pub fn resolve_pay_cycle_source(
+    store: &Store,
+    preferred: Option<PayCycleSource>,
+) -> Option<PayCycleSource> {
+    let sources = recurring_income_sources(store);
+    resolve_pay_cycle_source_from(&sources, preferred)
 }
 
 fn pay_cycle_series_spec(
@@ -1614,13 +1637,12 @@ fn pay_cycle_series_spec(
     }
 }
 
-pub fn pay_cycle_window(
-    store: &Store,
-    source: PayCycleSource,
+fn pay_cycle_anchor_and_step(
+    start_date: Date,
+    rule: &Rule,
+    stopped_before: Option<u32>,
     anchor: Date,
-    offset: i32,
-) -> Option<(Date, Date)> {
-    let (start_date, rule, stopped_before) = pay_cycle_series_spec(store, source)?;
+) -> Option<(Date, u32)> {
     let occ_at = |i: u32| -> Option<Date> {
         if stopped_before.is_some_and(|stop| i >= stop) {
             None
@@ -1631,6 +1653,27 @@ pub fn pay_cycle_window(
     let first = occ_at(0)?;
     let anchor_idx = if anchor < first {
         0
+    } else if !matches!(rule.frequency, Frequency::RRule { .. }) {
+        let mut lo = 0u32;
+        let mut hi = 1u32;
+        while hi < 10_000 && occ_at(hi).is_some_and(|d| d <= anchor) {
+            lo = hi;
+            hi = (hi * 2).min(10_000);
+        }
+        let mut l = lo;
+        let mut r = hi;
+        while l + 1 < r {
+            let mid = l + (r - l) / 2;
+            if occ_at(mid).is_some_and(|d| d <= anchor) {
+                l = mid;
+            } else {
+                r = mid;
+            }
+        }
+        if occ_at(l + 1).is_some_and(|n| n <= anchor) {
+            return None;
+        }
+        l
     } else {
         let mut found = None;
         for i in 0..10_000u32 {
@@ -1643,7 +1686,23 @@ pub fn pay_cycle_window(
         }
         found?
     };
-    let target_i64 = i64::from(anchor_idx).saturating_add(i64::from(offset));
+    Some((first, anchor_idx))
+}
+
+fn pay_cycle_window_at_index(
+    start_date: Date,
+    rule: &Rule,
+    stopped_before: Option<u32>,
+    first: Date,
+    target_i64: i64,
+) -> Option<(Date, Date)> {
+    let occ_at = |i: u32| -> Option<Date> {
+        if stopped_before.is_some_and(|stop| i >= stop) {
+            None
+        } else {
+            rule.at(start_date, i)
+        }
+    };
     if target_i64 < 0 {
         let step = occ_at(1).map(|d1| (d1 - first).num_days().max(1)).unwrap_or(14);
         let cs = shift_days(first, target_i64.saturating_mul(step));
@@ -1667,11 +1726,60 @@ pub fn pay_cycle_window(
     Some((cs, ce))
 }
 
-pub fn overview_period_window(
+fn pay_cycle_ranges_in_window(
+    store: &Store,
+    source: PayCycleSource,
+    start: Date,
+    end: Date,
+) -> Vec<(Date, Date)> {
+    let Some((start_date, rule, stopped_before)) = pay_cycle_series_spec(store, source) else {
+        return Vec::new();
+    };
+    let Some((first, anchor_idx)) = pay_cycle_anchor_and_step(start_date, rule, stopped_before, start)
+    else {
+        return Vec::new();
+    };
+    let mut ranges = Vec::new();
+    let mut seen_starts = BTreeSet::new();
+    let mut offset = 0i32;
+    while let Some((cs, ce)) = pay_cycle_window_at_index(
+        start_date,
+        rule,
+        stopped_before,
+        first,
+        i64::from(anchor_idx).saturating_add(i64::from(offset)),
+    ) {
+        if cs > end || !seen_starts.insert(cs) {
+            break;
+        }
+        if ce >= start {
+            ranges.push((cs, ce));
+        }
+        if ce >= end || ranges.len() >= 120 {
+            break;
+        }
+        offset = offset.saturating_add(1);
+    }
+    ranges
+}
+
+pub fn pay_cycle_window(
+    store: &Store,
+    source: PayCycleSource,
+    anchor: Date,
+    offset: i32,
+) -> Option<(Date, Date)> {
+    let (start_date, rule, stopped_before) = pay_cycle_series_spec(store, source)?;
+    let (first, anchor_idx) = pay_cycle_anchor_and_step(start_date, rule, stopped_before, anchor)?;
+    let target_i64 = i64::from(anchor_idx).saturating_add(i64::from(offset));
+    pay_cycle_window_at_index(start_date, rule, stopped_before, first, target_i64)
+}
+
+fn overview_period_window_resolved(
     store: &Store,
     today: Date,
     kind: OverviewPeriodKind,
-    pay_source: Option<PayCycleSource>,
+    resolved_pay_cycle: Option<PayCycleSource>,
     offset: i32,
 ) -> (Date, Date, String, bool) {
     match kind {
@@ -1702,7 +1810,7 @@ pub fn overview_period_window(
             (ms, me, label, false)
         }
         OverviewPeriodKind::PayCycle => {
-            if let Some(src) = resolve_pay_cycle_source(store, pay_source)
+            if let Some(src) = resolved_pay_cycle
                 && let Some((cs, ce)) = pay_cycle_window(store, src, today, offset)
             {
                 let label = format_cashflow_range_label(
@@ -1722,6 +1830,21 @@ pub fn overview_period_window(
             (ws, we, label, false)
         }
     }
+}
+
+pub fn overview_period_window(
+    store: &Store,
+    today: Date,
+    kind: OverviewPeriodKind,
+    pay_source: Option<PayCycleSource>,
+    offset: i32,
+) -> (Date, Date, String, bool) {
+    let resolved = if kind == OverviewPeriodKind::PayCycle {
+        resolve_pay_cycle_source(store, pay_source)
+    } else {
+        None
+    };
+    overview_period_window_resolved(store, today, kind, resolved, offset)
 }
 
 pub fn scaled_budget_cents(
@@ -1907,6 +2030,66 @@ fn budget_status_for(total_spent_cents: u64, effective_limit_cents: u64) -> Budg
     }
 }
 
+fn budget_matches_raw(target: &BudgetTarget, category: Option<&str>) -> bool {
+    match target {
+        BudgetTarget::Overall => true,
+        BudgetTarget::Category(cat) => category.is_some_and(|c| c.eq_ignore_ascii_case(cat)),
+    }
+}
+
+fn collect_rollover_expenses(store: &Store, start: Date, end: Date) -> Vec<(Date, u64, Option<&str>)> {
+    if start > end {
+        return Vec::new();
+    }
+    let mut expenses = Vec::new();
+    for task in store.tasks.values() {
+        if let (Some(date), Some(finance)) = (task.due, task.finance.as_ref())
+            && finance.kind == FlowKind::Expense
+            && date >= start
+            && date <= end
+        {
+            expenses.push((date, finance.cents, finance.category.as_deref()));
+        }
+    }
+    for series in store.series.values() {
+        if let Some(finance) = series.finance.as_ref()
+            && finance.kind == FlowKind::Expense
+        {
+            let cat = finance.category.as_deref();
+            for_each_projected_occurrence(
+                series.start,
+                &series.rule,
+                series.next_index,
+                series.stopped_before,
+                &series.excluded,
+                (start, end),
+                |_, date| expenses.push((date, finance.cents, cat)),
+            );
+        }
+    }
+    for tx in store.transactions.values() {
+        if tx.finance.kind == FlowKind::Expense && tx.date >= start && tx.date <= end {
+            expenses.push((tx.date, tx.finance.cents, tx.finance.category.as_deref()));
+        }
+    }
+    for series in store.transaction_series.values() {
+        if series.finance.kind == FlowKind::Expense {
+            let cat = series.finance.category.as_deref();
+            for_each_projected_occurrence(
+                series.start,
+                &series.rule,
+                series.next_index,
+                series.stopped_before,
+                &series.excluded,
+                (start, end),
+                |_, date| expenses.push((date, series.finance.cents, cat)),
+            );
+        }
+    }
+    expenses.sort_unstable_by_key(|&(date, _, _)| date);
+    expenses
+}
+
 pub fn build_overview_report(
     store: &Store,
     today: Date,
@@ -1916,9 +2099,9 @@ pub fn build_overview_report(
     filter: &OverviewFilter,
 ) -> OverviewReport {
     let pay_cycle_options = recurring_income_sources(store);
-    let resolved_pay_cycle = resolve_pay_cycle_source(store, pay_source);
+    let resolved_pay_cycle = resolve_pay_cycle_source_from(&pay_cycle_options, pay_source);
     let (period_start, period_end, period_label, pay_cycle_active) =
-        overview_period_window(store, today, kind, pay_source, offset);
+        overview_period_window_resolved(store, today, kind, resolved_pay_cycle, offset);
 
     let mut rollover_periods_by_budget: BTreeMap<Id, Vec<(Date, Date)>> = BTreeMap::new();
     let mut rollover_earliest: Option<Date> = None;
@@ -1932,36 +2115,30 @@ pub fn build_overview_report(
         }
     }
 
-    let earliest = earliest_priced_date(store);
-    let collect_start = [
-        earliest,
-        rollover_earliest,
-        Some(period_start),
-        Some(today),
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .unwrap_or(period_start);
-    let collect_end = period_end.max(today);
-    let all_items = collect_priced_items(store, collect_start, collect_end);
+    let start_prev = shift_days(period_start, -1);
+    let before_limit = (start_prev < period_start).then_some(start_prev);
+    let (_, start_prev_balance, today_balance_cents) =
+        balance_summary(store, before_limit, today);
+    let window_items = collect_priced_items(store, period_start, period_end);
+    let rollover_expenses = if let Some(r_earliest) = rollover_earliest
+        && r_earliest <= start_prev
+        && start_prev < period_start
+    {
+        collect_rollover_expenses(store, r_earliest, start_prev)
+    } else {
+        Vec::new()
+    };
 
-    let mut running_balance: i64 = 0;
-    let mut today_balance_cents: i64 = 0;
+    let mut running_balance: i64 = start_prev_balance;
     let mut income_actual_cents: u64 = 0;
     let mut income_scheduled_cents: u64 = 0;
     let mut spent_actual_cents: u64 = 0;
     let mut spent_scheduled_cents: u64 = 0;
-    let mut window_items_with_balance: Vec<(PricedItem, i64)> = Vec::new();
+    let mut window_items_with_balance: Vec<(PricedItem, i64)> =
+        Vec::with_capacity(window_items.len());
 
-    for item in &all_items {
+    for item in window_items {
         running_balance = running_balance.saturating_add(item.finance.signed_cents());
-        if item.date <= today {
-            today_balance_cents = running_balance;
-        }
-        if item.date < period_start || item.date > period_end {
-            continue;
-        }
         let is_scheduled = item.date > today;
         match item.finance.kind {
             FlowKind::Income => {
@@ -1979,7 +2156,7 @@ pub fn build_overview_report(
                 }
             }
         }
-        window_items_with_balance.push((item.clone(), running_balance));
+        window_items_with_balance.push((item, running_balance));
     }
 
     let income_total_cents = income_actual_cents.saturating_add(income_scheduled_cents);
@@ -2006,13 +2183,13 @@ pub fn build_overview_report(
             let native_limit = budget.cents.min(i64::MAX as u64) as i64;
             for &(p_start, p_end) in periods {
                 let mut native_spent: u64 = 0;
-                let start_idx = all_items.partition_point(|item| item.date < p_start);
-                for item in &all_items[start_idx..] {
-                    if item.date > p_end {
+                let start_idx = rollover_expenses.partition_point(|&(date, _, _)| date < p_start);
+                for &(date, cents, category) in &rollover_expenses[start_idx..] {
+                    if date > p_end {
                         break;
                     }
-                    if budget_matches_item(&budget.target, item) {
-                        native_spent = native_spent.saturating_add(item.finance.cents);
+                    if budget_matches_raw(&budget.target, category) {
+                        native_spent = native_spent.saturating_add(cents);
                     }
                 }
                 let delta = native_limit.saturating_sub(native_spent.min(i64::MAX as u64) as i64);
@@ -2058,14 +2235,14 @@ pub fn build_overview_report(
 
     category_budgets.sort_by(|a, b| {
         let la = match &a.budget.target {
-            BudgetTarget::Category(s) => s.to_lowercase(),
-            BudgetTarget::Overall => String::new(),
+            BudgetTarget::Category(s) => s.as_str(),
+            BudgetTarget::Overall => "",
         };
         let lb = match &b.budget.target {
-            BudgetTarget::Category(s) => s.to_lowercase(),
-            BudgetTarget::Overall => String::new(),
+            BudgetTarget::Category(s) => s.as_str(),
+            BudgetTarget::Overall => "",
         };
-        la.cmp(&lb).then_with(|| a.budget.id.cmp(&b.budget.id))
+        cmp_lowercase(la, lb).then_with(|| a.budget.id.cmp(&b.budget.id))
     });
 
     let mut other_map: BTreeMap<Option<String>, UnbudgetedCategory> = BTreeMap::new();
@@ -2106,7 +2283,7 @@ pub fn build_overview_report(
         b.total_spent_cents
             .cmp(&a.total_spent_cents)
             .then_with(|| a.category.is_none().cmp(&b.category.is_none()))
-            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+            .then_with(|| cmp_lowercase(&a.label, &b.label))
     });
     let other_spending_total_cents: u64 = other_spending
         .iter()
@@ -2176,12 +2353,7 @@ pub fn build_overview_report(
             .date
             .cmp(&a.item.date)
             .then_with(|| a.item.priority.cmp(&b.item.priority))
-            .then_with(|| {
-                a.item
-                    .title
-                    .to_lowercase()
-                    .cmp(&b.item.title.to_lowercase())
-            })
+            .then_with(|| cmp_lowercase(&a.item.title, &b.item.title))
             .then_with(|| a.item.source.cmp(&b.item.source))
     });
 

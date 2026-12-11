@@ -334,6 +334,78 @@ impl Rule {
     pub fn preview(&self, start: Date) -> Vec<Date> {
         (0..4).map_while(|i| self.at(start, i)).collect()
     }
+
+    pub(crate) fn for_each_occurrence_from(
+        &self,
+        start: Date,
+        from_index: u32,
+        stopped_before: Option<u32>,
+        through: Date,
+        mut on_occurrence: impl FnMut(u32, Date) -> Result<bool>,
+    ) -> Result<()> {
+        if self.interval == 0
+            || matches!(self.ending, Ending::Weeks(0))
+            || (matches!(self.ending, Ending::Weeks(_))
+                && !matches!(self.frequency, Frequency::Weeks { .. }))
+        {
+            return Ok(());
+        }
+        let max_index = match (self.ending.clone(), stopped_before) {
+            (Ending::Count(c), Some(s)) => c.min(s),
+            (Ending::Count(c), None) => c,
+            (_, Some(s)) => s,
+            (_, None) => u32::MAX,
+        };
+        if from_index >= max_index {
+            return Ok(());
+        }
+        if let Frequency::RRule { rrule, exdates } = &self.frequency {
+            let Some(set) = parse_rrule_set(start, rrule, exdates) else {
+                return Ok(());
+            };
+            let max_count = max_index.min(u16::MAX as u32) as usize;
+            for (idx, dt) in set.into_iter().take(max_count).enumerate().skip(from_index as usize) {
+                let date = dt.with_timezone(&Utc).date_naive();
+                if !(1..=9999).contains(&date.year())
+                    || matches!(self.ending, Ending::Until(end) if date > end)
+                    || date > through
+                {
+                    break;
+                }
+                if !on_occurrence(idx as u32, date)? {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        let mut index = from_index;
+        while index < max_index {
+            let Some(date) = self.at(start, index) else {
+                break;
+            };
+            if date > through {
+                break;
+            }
+            if !on_occurrence(index, date)? {
+                break;
+            }
+            let Some(next) = index.checked_add(1) else {
+                break;
+            };
+            index = next;
+        }
+        Ok(())
+    }
+}
+
+fn parse_rrule_set(start: Date, rrule_str: &str, exdates: &[Date]) -> Option<rrule::RRuleSet> {
+    let dtstart = start.format("%Y%m%dT000000Z");
+    let cleaned = rrule_str.trim().trim_start_matches("RRULE:");
+    let mut spec = format!("DTSTART:{dtstart}\nRRULE:{cleaned}");
+    for ex in exdates {
+        spec.push_str(&format!("\nEXDATE:{}", ex.format("%Y%m%dT000000Z")));
+    }
+    spec.parse().ok()
 }
 
 pub fn rrule_occurrence_at(
@@ -342,13 +414,7 @@ pub fn rrule_occurrence_at(
     exdates: &[Date],
     index: u32,
 ) -> Option<Date> {
-    let dtstart = start.format("%Y%m%dT000000Z");
-    let cleaned = rrule_str.trim().trim_start_matches("RRULE:");
-    let mut spec = format!("DTSTART:{dtstart}\nRRULE:{cleaned}");
-    for ex in exdates {
-        spec.push_str(&format!("\nEXDATE:{}", ex.format("%Y%m%dT000000Z")));
-    }
-    let set: rrule::RRuleSet = spec.parse().ok()?;
+    let set = parse_rrule_set(start, rrule_str, exdates)?;
     let limit = (index as usize).saturating_add(1).min(u16::MAX as usize) as u16;
     let res = set.all(limit);
     res.dates
@@ -1758,11 +1824,29 @@ fn ensure_collection<S: RecurringSeries>(
 ) -> Result<bool> {
     let mut changed = false;
     for series in series_map.values_mut() {
-        let cursor = series.next_index();
-        while let Some(item) = series.next_item(through, next_id)? {
-            items.insert(item.id(), item);
-        }
-        changed |= cursor != series.next_index();
+        let start = series.start();
+        let from_index = series.next_index();
+        let stopped_before = series.stopped_before();
+        let rule = series.rule().clone();
+        let mut new_next_index = from_index;
+        rule.for_each_occurrence_from(start, from_index, stopped_before, through, |index, date| {
+            if !series.excluded().contains(&index) {
+                let id = alloc_id(next_id)?;
+                new_next_index = index + 1;
+                let occurrence = Occurrence {
+                    series: series.id(),
+                    index,
+                    original: date,
+                    modified: false,
+                };
+                items.insert(id, series.materialize(id, date, occurrence));
+            } else {
+                new_next_index = index + 1;
+            }
+            Ok(true)
+        })?;
+        *series.next_index_mut() = new_next_index;
+        changed |= from_index != new_next_index;
     }
     Ok(changed)
 }
@@ -1778,16 +1862,35 @@ fn generate_series<S: RecurringSeries>(
     let Some(series) = series_map.get_mut(&id) else {
         return Ok(());
     };
-    let through = series
-        .rule()
-        .at(series.start(), 0)
+    let start = series.start();
+    let rule = series.rule().clone();
+    let through = rule
+        .at(start, 0)
         .map_or(through, |first| through.max(first));
-    while let Some(mut item) = series.next_item(through, next_id)? {
-        if first_done && series.next_index() == 1 {
-            item.set_done(true);
+    let from_index = series.next_index();
+    let stopped_before = series.stopped_before();
+    let mut new_next_index = from_index;
+    rule.for_each_occurrence_from(start, from_index, stopped_before, through, |index, date| {
+        if !series.excluded().contains(&index) {
+            let item_id = alloc_id(next_id)?;
+            new_next_index = index + 1;
+            let occurrence = Occurrence {
+                series: series.id(),
+                index,
+                original: date,
+                modified: false,
+            };
+            let mut item = series.materialize(item_id, date, occurrence);
+            if first_done && new_next_index == 1 {
+                item.set_done(true);
+            }
+            items.insert(item_id, item);
+        } else {
+            new_next_index = index + 1;
         }
-        items.insert(item.id(), item);
-    }
+        Ok(true)
+    })?;
+    *series.next_index_mut() = new_next_index;
     Ok(())
 }
 
