@@ -253,62 +253,86 @@ struct TaskNotice {
 }
 
 fn sort_sidebar_rows(rows: &mut [Row], store: &Store) {
-    rows.sort_by_key(|row| match row {
-        Row::Event(id, display_date) => {
-            let e = &store.events[id];
-            let span = e.day_time_span(*display_date);
-            let start_min = span.map(|(s, _)| s);
-            let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
-            (
-                *display_date,
-                start_min,
-                0u8,
-                end_min,
-                0u32,
-                e.title.to_lowercase(),
-                e.id,
-            )
-        }
-        Row::Reminder(id) => {
-            let r = &store.reminders[id];
-            let (date, time) = r.effective_local_date_time();
-            let start_min = time.map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
-            (
-                date,
-                start_min,
-                1u8,
+    if rows.len() <= 1 {
+        return;
+    }
+    let mut keyed: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| match row {
+            Row::Event(id, display_date) => {
+                let e = &store.events[id];
+                let span = e.day_time_span(*display_date);
+                let start_min = span.map(|(s, _)| s);
+                let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
+                (
+                    *display_date,
+                    start_min,
+                    0u8,
+                    end_min,
+                    0u32,
+                    e.title.as_str(),
+                    e.id,
+                    idx,
+                )
+            }
+            Row::Reminder(id) => {
+                let r = &store.reminders[id];
+                let (date, time) = r.effective_local_date_time();
+                let start_min = time.map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+                (
+                    date,
+                    start_min,
+                    1u8,
+                    u16::MAX,
+                    0u32,
+                    r.title.as_str(),
+                    r.id,
+                    idx,
+                )
+            }
+            Row::Task(id) => {
+                let t = &store.tasks[id];
+                let date = t.due.unwrap_or(Date::MAX);
+                let start_min = t
+                    .effective_local_time()
+                    .map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+                (
+                    date,
+                    start_min,
+                    2u8,
+                    u16::MAX,
+                    t.priority,
+                    t.title.as_str(),
+                    t.id,
+                    idx,
+                )
+            }
+            _ => (
+                Date::MAX,
+                None,
+                3u8,
                 u16::MAX,
-                0u32,
-                r.title.to_lowercase(),
-                r.id,
-            )
-        }
-        Row::Task(id) => {
-            let t = &store.tasks[id];
-            let date = t.due.unwrap_or(Date::MAX);
-            let start_min = t
-                .effective_local_time()
-                .map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
-            (
-                date,
-                start_min,
-                2u8,
-                u16::MAX,
-                t.priority,
-                t.title.to_lowercase(),
-                t.id,
-            )
-        }
-        _ => (
-            Date::MAX,
-            None,
-            3u8,
-            u16::MAX,
-            u32::MAX,
-            String::new(),
-            u64::MAX,
-        ),
+                u32::MAX,
+                "",
+                u64::MAX,
+                idx,
+            ),
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+            .then_with(|| cmp_lowercase(a.5, b.5))
+            .then_with(|| a.6.cmp(&b.6))
     });
+    let snapshot: Vec<Row> = rows.to_vec();
+    for (dst, entry) in rows.iter_mut().zip(keyed) {
+        *dst = snapshot[entry.7].clone();
+    }
 }
 
 fn notice_title(title: &str) -> String {

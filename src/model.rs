@@ -1,6 +1,16 @@
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+pub(crate) fn cmp_lowercase(a: &str, b: &str) -> std::cmp::Ordering {
+    if a.is_ascii() && b.is_ascii() {
+        a.bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    }
+}
 
 pub type Date = NaiveDate;
 pub type Time = NaiveTime;
@@ -1712,7 +1722,7 @@ fn validate_collection<S: RecurringSeries>(
     items: &BTreeMap<Id, S::Item>,
     series_map: &BTreeMap<Id, S>,
     next_id: Id,
-    seen_ids: &mut BTreeSet<Id>,
+    seen_ids: &mut HashSet<Id>,
     errs: (&str, &str, &str),
     validate_item: impl Fn(&S::Item) -> Result<()>,
     validate_series: impl Fn(&S) -> Result<()>,
@@ -1723,7 +1733,7 @@ fn validate_collection<S: RecurringSeries>(
         }
         Ok(())
     };
-    let mut slots = BTreeSet::new();
+    let mut slots = HashSet::with_capacity(items.len().min(64));
     for (&id, item) in items {
         check_id(id, item.id(), errs.0)?;
         validate_item(item)?;
@@ -1903,7 +1913,16 @@ impl Store {
         if self.next_id == 0 {
             return Err("Invalid next task ID.".into());
         }
-        let mut seen_ids = BTreeSet::new();
+        let total_ids = self.tasks.len()
+            + self.series.len()
+            + self.events.len()
+            + self.event_series.len()
+            + self.reminders.len()
+            + self.reminder_series.len()
+            + self.transactions.len()
+            + self.transaction_series.len()
+            + self.budgets.len();
+        let mut seen_ids = HashSet::with_capacity(total_ids);
         validate_collection(
             &self.tasks,
             &self.series,
@@ -1975,7 +1994,7 @@ impl Store {
             |s| validate_transaction_fields(&s.title, s.start, Some(&s.rule), &s.finance),
         )?;
         let mut seen_overall_budget = false;
-        let mut seen_budget_categories = BTreeSet::new();
+        let mut seen_budget_categories = HashSet::with_capacity(self.budgets.len());
         for (&id, budget) in &self.budgets {
             if id != budget.id || id >= self.next_id || !seen_ids.insert(id) {
                 return Err("Invalid budget ID.".into());
@@ -2327,7 +2346,7 @@ pub(crate) fn overdue_position(
             .priority
             .cmp(&task.priority)
             .then_with(|| other.due.cmp(&task.due))
-            .then_with(|| other.title.to_lowercase().cmp(&task.title.to_lowercase()))
+            .then_with(|| cmp_lowercase(&other.title, &task.title))
             .then_with(|| other.id.cmp(&task.id))
     })
 }
@@ -2340,55 +2359,77 @@ pub enum DayItem {
 }
 
 pub fn sort_day_items(items: &mut [DayItem], store: &Store, date: Date) {
-    items.sort_by_key(|item| match *item {
-        DayItem::Event(id) => {
-            let e = &store.events[&id];
-            let span = e.day_time_span(date);
-            let start_min = span.map(|(s, _)| s);
-            let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
-            (
-                start_min,
-                0u8,
-                end_min,
-                0u32,
-                e.start,
-                e.end_date(),
-                e.title.to_lowercase(),
-                e.id,
-            )
-        }
-        DayItem::Reminder(id) => {
-            let r = &store.reminders[&id];
-            let (_, t) = r.effective_local_date_time();
-            let start_min = t.map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
-            (
-                start_min,
-                1u8,
-                u16::MAX,
-                0u32,
-                Date::MIN,
-                Date::MIN,
-                r.title.to_lowercase(),
-                r.id,
-            )
-        }
-        DayItem::Task(id) => {
-            let t = &store.tasks[&id];
-            let start_min = t
-                .effective_local_time()
-                .map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
-            (
-                start_min,
-                2u8,
-                u16::MAX,
-                t.priority,
-                t.due.unwrap_or(Date::MAX),
-                Date::MIN,
-                t.title.to_lowercase(),
-                t.id,
-            )
-        }
+    if items.len() <= 1 {
+        return;
+    }
+    let mut keyed: Vec<_> = items
+        .iter()
+        .map(|&item| match item {
+            DayItem::Event(id) => {
+                let e = &store.events[&id];
+                let span = e.day_time_span(date);
+                let start_min = span.map(|(s, _)| s);
+                let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
+                (
+                    start_min,
+                    0u8,
+                    end_min,
+                    0u32,
+                    e.start,
+                    e.end_date(),
+                    e.title.as_str(),
+                    e.id,
+                    item,
+                )
+            }
+            DayItem::Reminder(id) => {
+                let r = &store.reminders[&id];
+                let (_, t) = r.effective_local_date_time();
+                let start_min = t.map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+                (
+                    start_min,
+                    1u8,
+                    u16::MAX,
+                    0u32,
+                    Date::MIN,
+                    Date::MIN,
+                    r.title.as_str(),
+                    r.id,
+                    item,
+                )
+            }
+            DayItem::Task(id) => {
+                let t = &store.tasks[&id];
+                let start_min = t
+                    .effective_local_time()
+                    .map(|tm| (tm.hour() * 60 + tm.minute()) as u16);
+                (
+                    start_min,
+                    2u8,
+                    u16::MAX,
+                    t.priority,
+                    t.due.unwrap_or(Date::MAX),
+                    Date::MIN,
+                    t.title.as_str(),
+                    t.id,
+                    item,
+                )
+            }
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+            .then_with(|| a.5.cmp(&b.5))
+            .then_with(|| cmp_lowercase(a.6, b.6))
+            .then_with(|| a.7.cmp(&b.7))
     });
+    for (dst, entry) in items.iter_mut().zip(keyed) {
+        *dst = entry.8;
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2448,25 +2489,25 @@ impl Index {
     }
     pub fn new(store: &Store, today: Date) -> Self {
         let mut out = Self::default();
-        let mut sorted: Vec<_> = store
-            .tasks
-            .values()
-            .map(|t| (t, t.title.to_lowercase()))
-            .collect();
-        sorted.sort_by(|(a, at), (b, bt)| {
-            (a.priority, a.due.unwrap_or(Date::MAX), at, a.id).cmp(&(
-                b.priority,
-                b.due.unwrap_or(Date::MAX),
-                bt,
-                b.id,
-            ))
+        let mut sorted: Vec<&Task> = Vec::with_capacity(store.tasks.len());
+        sorted.extend(store.tasks.values());
+        sorted.sort_by(|a, b| {
+            a.priority
+                .cmp(&b.priority)
+                .then_with(|| a.due.unwrap_or(Date::MAX).cmp(&b.due.unwrap_or(Date::MAX)))
+                .then_with(|| cmp_lowercase(&a.title, &b.title))
+                .then_with(|| a.id.cmp(&b.id))
         });
-        for (t, _) in sorted {
+        let mut timed_task_dates = HashSet::new();
+        for t in sorted {
             if !t.done {
                 out.unfinished += 1;
             }
             if let Some(d) = t.due {
                 out.dates.entry(d).or_default().push(t.id);
+                if t.due_time.is_some() {
+                    timed_task_dates.insert(d);
+                }
                 if !t.done {
                     *out.counts.entry(d).or_default() += 1;
                     if d < today {
@@ -2494,30 +2535,43 @@ impl Index {
             .values()
             .map(|r| {
                 let (d, t) = r.effective_local_date_time();
-                (r, d, t, r.title.to_lowercase())
+                (r, d, t)
             })
             .collect();
-        sorted_reminders.sort_by(|(a, ad, at, atitle), (b, bd, bt, btitle)| {
-            (ad, at, atitle, a.id).cmp(&(bd, bt, btitle, b.id))
+        sorted_reminders.sort_by(|(a, ad, at), (b, bd, bt)| {
+            ad.cmp(bd)
+                .then_with(|| at.cmp(bt))
+                .then_with(|| cmp_lowercase(&a.title, &b.title))
+                .then_with(|| a.id.cmp(&b.id))
         });
-        for (r, d, _, _) in sorted_reminders {
+        for (r, d, _) in sorted_reminders {
             out.reminder_dates.entry(d).or_default().push(r.id);
         }
         for (&date, ids) in &mut out.event_dates {
-            ids.sort_by_key(|id| {
-                let e = &store.events[id];
-                let span = e.day_time_span(date);
-                let start_min = span.map(|(s, _)| s);
-                let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
-                (
-                    start_min,
-                    end_min,
-                    e.start,
-                    e.end_date(),
-                    e.title.to_lowercase(),
-                    e.id,
-                )
+            if ids.len() <= 1 {
+                continue;
+            }
+            let mut keyed: Vec<_> = ids
+                .iter()
+                .map(|&id| {
+                    let e = &store.events[&id];
+                    let span = e.day_time_span(date);
+                    let start_min = span.map(|(s, _)| s);
+                    let end_min = span.and_then(|(_, end)| end).unwrap_or(u16::MAX);
+                    (start_min, end_min, e.start, e.end_date(), e.title.as_str(), e.id)
+                })
+                .collect();
+            keyed.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+                    .then_with(|| cmp_lowercase(a.4, b.4))
+                    .then_with(|| a.5.cmp(&b.5))
             });
+            for (dst, entry) in ids.iter_mut().zip(keyed) {
+                *dst = entry.5;
+            }
         }
         let mut all_dates = BTreeSet::new();
         all_dates.extend(out.dates.keys().copied());
@@ -2531,11 +2585,18 @@ impl Index {
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             let tasks = out.dates.get(&date).map(Vec::as_slice).unwrap_or(&[]);
-            let mut items = Vec::with_capacity(events.len() + reminders.len() + tasks.len());
-            items.extend(events.iter().copied().map(DayItem::Event));
-            items.extend(reminders.iter().copied().map(DayItem::Reminder));
-            items.extend(tasks.iter().copied().map(DayItem::Task));
-            sort_day_items(&mut items, store, date);
+            let items = if events.is_empty() && reminders.is_empty() && !timed_task_dates.contains(&date) {
+                tasks.iter().copied().map(DayItem::Task).collect()
+            } else if tasks.is_empty() && reminders.is_empty() {
+                events.iter().copied().map(DayItem::Event).collect()
+            } else {
+                let mut items = Vec::with_capacity(events.len() + reminders.len() + tasks.len());
+                items.extend(events.iter().copied().map(DayItem::Event));
+                items.extend(reminders.iter().copied().map(DayItem::Reminder));
+                items.extend(tasks.iter().copied().map(DayItem::Task));
+                sort_day_items(&mut items, store, date);
+                items
+            };
             out.day_items.insert(date, items);
         }
         out
