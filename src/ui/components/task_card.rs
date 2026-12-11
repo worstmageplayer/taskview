@@ -167,22 +167,26 @@ impl CardLayout {
     }
 }
 
-fn card_date_text(ctx: &Context, due: Date, today: Date, view: TaskView, width: f32) -> String {
+fn card_date_text_with_fonts(
+    fonts: &mut epaint::FontsView<'_>,
+    due: Date,
+    today: Date,
+    view: TaskView,
+    width: f32,
+) -> String {
     if view == TaskView::Sidebar {
         let (date_part, relative_part) = compact_date_parts(due, today);
         let inline = format!("{date_part} · {relative_part}");
-        let fits_one_line = ctx.fonts_mut(|fonts| {
-            fonts
-                .layout(
-                    inline.clone(),
-                    FontId::proportional(11.0),
-                    Color32::PLACEHOLDER,
-                    width.max(15.0),
-                )
-                .rows
-                .len()
-                <= 1
-        });
+        let fits_one_line = fonts
+            .layout(
+                inline.clone(),
+                FontId::proportional(11.0),
+                Color32::PLACEHOLDER,
+                width.max(15.0),
+            )
+            .rows
+            .len()
+            <= 1;
         if fits_one_line {
             inline
         } else {
@@ -191,6 +195,185 @@ fn card_date_text(ctx: &Context, due: Date, today: Date, view: TaskView, width: 
     } else {
         label(due, today)
     }
+}
+
+fn card_date_text(ctx: &Context, due: Date, today: Date, view: TaskView, width: f32) -> String {
+    if view == TaskView::Sidebar {
+        ctx.fonts_mut(|fonts| card_date_text_with_fonts(fonts, due, today, view, width))
+    } else {
+        label(due, today)
+    }
+}
+
+struct FontMetricsCache {
+    size_bits: u32,
+    first_row_height: f32,
+    row_step: f32,
+    empty_height: f32,
+    ascii_widths: [f32; 128],
+}
+
+pub(in crate::ui) struct TextMeasurer {
+    fonts: Vec<FontMetricsCache>,
+}
+
+impl TextMeasurer {
+    pub(in crate::ui) fn new(_ppp: f32) -> Self {
+        Self {
+            fonts: Vec::with_capacity(4),
+        }
+    }
+
+    fn metrics(&mut self, fonts: &mut epaint::FontsView<'_>, size: f32) -> &FontMetricsCache {
+        let size_bits = size.to_bits();
+        if let Some(pos) = self.fonts.iter().position(|f| f.size_bits == size_bits) {
+            return &self.fonts[pos];
+        }
+        let font_id = FontId::proportional(size);
+        let first_row_height = fonts
+            .layout(
+                "x".into(),
+                font_id.clone(),
+                Color32::PLACEHOLDER,
+                f32::INFINITY,
+            )
+            .size()
+            .y;
+        let two_rows_height = fonts
+            .layout(
+                "x\nx".into(),
+                font_id.clone(),
+                Color32::PLACEHOLDER,
+                f32::INFINITY,
+            )
+            .size()
+            .y;
+        let empty_height = fonts
+            .layout(String::new(), font_id.clone(), Color32::PLACEHOLDER, f32::INFINITY)
+            .size()
+            .y;
+        let mut ascii_widths = [0.0_f32; 128];
+        for code in 0x20_u8..=0x7E_u8 {
+            ascii_widths[code as usize] = fonts.glyph_width(&font_id, code as char);
+        }
+        self.fonts.push(FontMetricsCache {
+            size_bits,
+            first_row_height,
+            row_step: two_rows_height - first_row_height,
+            empty_height,
+            ascii_widths,
+        });
+        self.fonts.last().unwrap()
+    }
+
+    pub(in crate::ui) fn height(
+        &mut self,
+        fonts: &mut epaint::FontsView<'_>,
+        text: &str,
+        size: f32,
+        width: f32,
+    ) -> f32 {
+        let max_width = width.max(15.0);
+        if max_width.is_finite() {
+            let margin = 3.0_f32;
+            let cache = self.metrics(fonts, size);
+            if text.is_empty() {
+                return cache.empty_height;
+            }
+            let first = cache.first_row_height;
+            let step = cache.row_step;
+            if let Some(rows) = simulate_ascii_rows(text, &cache.ascii_widths, max_width, margin) {
+                return first + (rows.saturating_sub(1)) as f32 * step;
+            }
+        }
+        fonts
+            .layout(
+                text.to_owned(),
+                FontId::proportional(size),
+                Color32::PLACEHOLDER,
+                max_width,
+            )
+            .size()
+            .y
+    }
+}
+
+fn simulate_ascii_rows(
+    text: &str,
+    widths: &[f32; 128],
+    max_width: f32,
+    margin: f32,
+) -> Option<usize> {
+    if max_width <= margin {
+        return None;
+    }
+    if text.is_empty() {
+        return Some(1);
+    }
+    for &b in text.as_bytes() {
+        if b != b'\n' && !(0x20..=0x7E).contains(&b) {
+            return None;
+        }
+    }
+    let mut total_rows = 0usize;
+    let limit_low = max_width - margin;
+    let limit_high = max_width + margin;
+    for paragraph in text.split('\n') {
+        if paragraph.is_empty() {
+            total_rows += 1;
+            continue;
+        }
+        let bytes = paragraph.as_bytes();
+        let total_w: f32 = bytes.iter().map(|&b| widths[b as usize]).sum();
+        if total_w <= limit_low {
+            total_rows += 1;
+            continue;
+        }
+        let mut line_w = 0.0_f32;
+        let mut i = 0;
+        while i < bytes.len() {
+            let mut space_w = 0.0_f32;
+            while i < bytes.len() && bytes[i] == b' ' {
+                space_w += widths[b' ' as usize];
+                i += 1;
+            }
+            if i >= bytes.len() {
+                if line_w + space_w > limit_low {
+                    return None;
+                }
+                break;
+            }
+            let mut word_w = 0.0_f32;
+            while i < bytes.len() && bytes[i] != b' ' {
+                word_w += widths[bytes[i] as usize];
+                i += 1;
+            }
+            if word_w > limit_low {
+                return None;
+            }
+            if line_w == 0.0 {
+                line_w = space_w + word_w;
+                if line_w > limit_low {
+                    return None;
+                }
+            } else {
+                let next_w = line_w + space_w + word_w;
+                if next_w <= limit_low {
+                    line_w = next_w;
+                } else if next_w >= limit_high {
+                    total_rows += 1;
+                    line_w = word_w;
+                    if line_w > limit_low {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
+            }
+        }
+        total_rows += 1;
+    }
+    Some(total_rows)
 }
 
 fn text_height(ctx: &Context, text: String, size: f32, width: f32) -> f32 {
@@ -227,6 +410,29 @@ fn format_card_details(
         lines.push(notes.to_owned());
     }
     lines.join("\n")
+}
+
+fn card_height_with_measurer(
+    measurer: &mut TextMeasurer,
+    fonts: &mut epaint::FontsView<'_>,
+    title: &str,
+    due_text: Option<&str>,
+    extra: &str,
+    layout: &CardLayout,
+    view: TaskView,
+) -> f32 {
+    let width = layout.text_width;
+    let mut h = layout.inset
+        + measurer
+            .height(fonts, title, title_font_size(view), width)
+            .max(TITLE_MIN_HEIGHT);
+    if let Some(due) = due_text {
+        h += measurer.height(fonts, due, 11.0, width) + DATE_GAP;
+    }
+    if !extra.is_empty() {
+        h += measurer.height(fonts, extra, 13.0, width) + NOTES_GAP;
+    }
+    h + layout.bottom_inset()
 }
 
 fn card_height_in_ctx(
@@ -338,6 +544,37 @@ pub(in crate::ui) fn task_height(
     task_height_in_ctx(ui.ctx(), t, width, today, date, details, view)
 }
 
+pub(in crate::ui) fn task_height_with_measurer(
+    measurer: &mut TextMeasurer,
+    fonts: &mut epaint::FontsView<'_>,
+    t: &Task,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    let layout = CardLayout::for_task(width, t, view);
+    let due_text = t
+        .due
+        .filter(|_| date)
+        .map(|due| card_date_text_with_fonts(fonts, due, today, view, layout.text_width));
+    let extra = if details {
+        task_details(t)
+    } else {
+        String::new()
+    };
+    card_height_with_measurer(
+        measurer,
+        fonts,
+        &t.title,
+        due_text.as_deref(),
+        &extra,
+        &layout,
+        view,
+    )
+}
+
 pub(in crate::ui) fn task_height_in_ctx(
     ctx: &Context,
     t: &Task,
@@ -399,6 +636,35 @@ pub(in crate::ui) fn event_height(
     view: TaskView,
 ) -> f32 {
     event_height_in_ctx(ui.ctx(), event, width, today, date, details, view)
+}
+
+pub(in crate::ui) fn event_height_with_measurer(
+    measurer: &mut TextMeasurer,
+    fonts: &mut epaint::FontsView<'_>,
+    event: &Event,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    let layout = CardLayout::for_event(width, event, view);
+    let due_text =
+        date.then(|| card_date_text_with_fonts(fonts, event.start, today, view, layout.text_width));
+    let extra = if details {
+        event_details(event)
+    } else {
+        String::new()
+    };
+    card_height_with_measurer(
+        measurer,
+        fonts,
+        &event.title,
+        due_text.as_deref(),
+        &extra,
+        &layout,
+        view,
+    )
 }
 
 pub(in crate::ui) fn event_height_in_ctx(
@@ -722,6 +988,42 @@ pub(in crate::ui) fn reminder_height(
     view: TaskView,
 ) -> f32 {
     reminder_height_in_ctx(ui.ctx(), reminder, width, today, date, details, view)
+}
+
+pub(in crate::ui) fn reminder_height_with_measurer(
+    measurer: &mut TextMeasurer,
+    fonts: &mut epaint::FontsView<'_>,
+    reminder: &Reminder,
+    width: f32,
+    today: Date,
+    date: bool,
+    details: bool,
+    view: TaskView,
+) -> f32 {
+    let layout = CardLayout::for_reminder(width, reminder, details, view);
+    let due_text = date.then(|| {
+        card_date_text_with_fonts(
+            fonts,
+            reminder.effective_date(),
+            today,
+            view,
+            layout.text_width,
+        )
+    });
+    let extra = if details {
+        reminder_details(reminder)
+    } else {
+        String::new()
+    };
+    card_height_with_measurer(
+        measurer,
+        fonts,
+        &reminder.title,
+        due_text.as_deref(),
+        &extra,
+        &layout,
+        view,
+    )
 }
 
 pub(in crate::ui) fn reminder_height_in_ctx(
@@ -1229,5 +1531,52 @@ mod tests {
             assert_eq!(narrow, "Sun, 29 Nov\nTomorrow");
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn text_measurer_matches_exact_layout_height_across_widths_and_scales() {
+        let ctx = Context::default();
+        super::super::configure(&ctx);
+        let samples = [
+            "",
+            "Short",
+            "Book a dentist appointment",
+            "Task 00042 with a long title that must remain fully readable",
+            "Task 9999 with a long title that must remain fully readable",
+            "AVATAR To Ta Wa Yo V. A. T. W. Y.",
+            "Line one\nLine two\n\nLine four with more words that wrap onto multiple lines",
+            "Supercalifragilisticexpialidocious and-hyphenated-words-together",
+            "Non-ASCII café naïve résumé",
+            "Tab\tseparated\tcolumns",
+        ];
+        for ppp in [1.0_f32, 1.25_f32, 1.5_f32, 2.0_f32] {
+            ctx.set_pixels_per_point(ppp);
+            let mut output = ctx.run_ui(RawInput::default(), |ui| {
+                let mut measurer = TextMeasurer::new(ppp);
+                ui.fonts_mut(|fonts| {
+                    for &size in &[11.0_f32, 13.0, 14.0] {
+                        for &width in &[40.0_f32, 90.0, 110.0, 180.0, 260.0, 420.0] {
+                            for text in samples {
+                                let fast = measurer.height(fonts, text, size, width);
+                                let exact = fonts
+                                    .layout(
+                                        text.to_owned(),
+                                        FontId::proportional(size),
+                                        Color32::PLACEHOLDER,
+                                        width.max(15.0),
+                                    )
+                                    .size()
+                                    .y;
+                                assert!(
+                                    (fast - exact).abs() < 0.15,
+                                    "mismatch for {text:?} at size={size}, width={width}, ppp={ppp}: fast={fast} vs exact={exact}"
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+            output.textures_delta.clear();
+        }
     }
 }

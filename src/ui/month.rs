@@ -235,63 +235,70 @@ pub(super) fn month_layout(
     width: f32,
     today: Date,
 ) -> MonthLayout {
-    let col_edges = month_column_edges(left, width, ui.ctx().pixels_per_point());
+    let ppp = ui.ctx().pixels_per_point();
+    let col_edges = month_column_edges(left, width, ppp);
     let offset = month.weekday().num_days_from_monday();
     let days = shift_month(month, 1)
         .map(|n| (n - month).num_days() as u32)
         .unwrap_or(31);
     let mut layouts = BTreeMap::new();
     let mut heights = vec![112.0_f32; ((offset + days).div_ceil(7)) as usize];
-    for n in 0..days {
-        let day = month + Duration::days(i64::from(n));
-        let col = ((offset + n) % 7) as usize;
-        let card_width = month_card_width(col_edges, col);
-        let day_items = snapshot.index.day_items_on(day);
-        let mut offsets = Vec::with_capacity(day_items.len() + 1);
-        let mut total = 0.0;
-        offsets.push(total);
-        for item in day_items {
-            match *item {
-                DayItem::Event(id) => {
-                    total += event_height(
-                        ui,
-                        &snapshot.store.events[&id],
-                        card_width,
-                        today,
-                        false,
-                        false,
-                        TaskView::Month,
-                    ) + TASK_GAP;
-                }
-                DayItem::Reminder(id) => {
-                    total += reminder_height(
-                        ui,
-                        &snapshot.store.reminders[&id],
-                        card_width,
-                        today,
-                        false,
-                        false,
-                        TaskView::Month,
-                    ) + TASK_GAP;
-                }
-                DayItem::Task(id) => {
-                    total += task_height(
-                        ui,
-                        &snapshot.store.tasks[&id],
-                        card_width,
-                        today,
-                        false,
-                        false,
-                        TaskView::Month,
-                    ) + TASK_GAP;
-                }
-            }
+    let mut measurer = components::TextMeasurer::new(ppp);
+    ui.fonts_mut(|fonts| {
+        for n in 0..days {
+            let day = month + Duration::days(i64::from(n));
+            let col = ((offset + n) % 7) as usize;
+            let card_width = month_card_width(col_edges, col);
+            let day_items = snapshot.index.day_items_on(day);
+            let mut offsets = Vec::with_capacity(day_items.len() + 1);
+            let mut total = 0.0;
             offsets.push(total);
+            for item in day_items {
+                match *item {
+                    DayItem::Event(id) => {
+                        total += components::event_height_with_measurer(
+                            &mut measurer,
+                            fonts,
+                            &snapshot.store.events[&id],
+                            card_width,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                        ) + TASK_GAP;
+                    }
+                    DayItem::Reminder(id) => {
+                        total += components::reminder_height_with_measurer(
+                            &mut measurer,
+                            fonts,
+                            &snapshot.store.reminders[&id],
+                            card_width,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                        ) + TASK_GAP;
+                    }
+                    DayItem::Task(id) => {
+                        total += components::task_height_with_measurer(
+                            &mut measurer,
+                            fonts,
+                            &snapshot.store.tasks[&id],
+                            card_width,
+                            today,
+                            false,
+                            false,
+                            TaskView::Month,
+                        ) + TASK_GAP;
+                    }
+                }
+                offsets.push(total);
+            }
+            let h = MONTH_TASK_TOP + total;
+            layouts.insert(day, offsets);
+            heights[((offset + n) / 7) as usize] = heights[((offset + n) / 7) as usize].max(h);
         }
-        let h = MONTH_TASK_TOP + total;
-        layouts.insert(day, offsets);
-        heights[((offset + n) / 7) as usize] = heights[((offset + n) / 7) as usize].max(h);
-    }
+    });
     MonthLayout {
         rows: heights,
         days: layouts,

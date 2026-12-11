@@ -2,8 +2,8 @@ use super::theme::*;
 use super::{
     Action, CalendarApp, DateMarker, ListView, MIN_CALENDAR_SIDEBAR_WIDTH, MIN_MONTH_DAY_WIDTH,
     MONTH_GAP, OUTER_GUTTER, SIDEBAR_WIDTH, TASK_GAP, TaskCompletions, TaskView, components,
-    draw_event, draw_reminder, draw_task, event_height, galley, motion, paint_aligned_text,
-    reminder_height, task_height, transition::paint_index,
+    draw_event, draw_reminder, draw_task, galley, motion, paint_aligned_text,
+    transition::paint_index,
 };
 use crate::model::{Date, DayItem, Id, Time, label, sort_day_items};
 use crate::worker::Snapshot;
@@ -261,42 +261,71 @@ impl ListState {
         self.group_task_offsets.clear();
         self.group_offsets.push(0.0);
         let card_width = (width - 2.0 * GROUP_INSET).max(60.0);
-        for group in &self.groups {
-            let header_height = if group.date == today && view == ListView::Tasks {
-                TODAY_HEADER_HEIGHT
-            } else {
-                HEADER_HEIGHT
-            };
-            let mut task_offsets = Vec::with_capacity(group.items.len() + 1);
-            task_offsets.push(0.0);
-            for item in &group.items {
-                let h = match *item {
-                    DayItem::Event(id) => snapshot.store.events.get(&id).map_or(0.0, |e| {
-                        event_height(ui, e, card_width, today, false, true, TaskView::List)
-                            + TASK_GAP
-                    }),
-                    DayItem::Reminder(id) => snapshot.store.reminders.get(&id).map_or(0.0, |r| {
-                        reminder_height(ui, r, card_width, today, false, true, TaskView::List)
-                            + TASK_GAP
-                    }),
-                    DayItem::Task(id) => snapshot.store.tasks.get(&id).map_or(0.0, |t| {
-                        task_height(ui, t, card_width, today, false, true, TaskView::List)
-                            + TASK_GAP
-                    }),
+        let mut measurer = components::TextMeasurer::new(ui.ctx().pixels_per_point());
+        ui.fonts_mut(|fonts| {
+            for group in &self.groups {
+                let header_height = if group.date == today && view == ListView::Tasks {
+                    TODAY_HEADER_HEIGHT
+                } else {
+                    HEADER_HEIGHT
                 };
-                task_offsets.push(task_offsets.last().unwrap() + h);
+                let mut task_offsets = Vec::with_capacity(group.items.len() + 1);
+                task_offsets.push(0.0);
+                for item in &group.items {
+                    let h = match *item {
+                        DayItem::Event(id) => snapshot.store.events.get(&id).map_or(0.0, |e| {
+                            components::event_height_with_measurer(
+                                &mut measurer,
+                                fonts,
+                                e,
+                                card_width,
+                                today,
+                                false,
+                                true,
+                                TaskView::List,
+                            ) + TASK_GAP
+                        }),
+                        DayItem::Reminder(id) => {
+                            snapshot.store.reminders.get(&id).map_or(0.0, |r| {
+                                components::reminder_height_with_measurer(
+                                    &mut measurer,
+                                    fonts,
+                                    r,
+                                    card_width,
+                                    today,
+                                    false,
+                                    true,
+                                    TaskView::List,
+                                ) + TASK_GAP
+                            })
+                        }
+                        DayItem::Task(id) => snapshot.store.tasks.get(&id).map_or(0.0, |t| {
+                            components::task_height_with_measurer(
+                                &mut measurer,
+                                fonts,
+                                t,
+                                card_width,
+                                today,
+                                false,
+                                true,
+                                TaskView::List,
+                            ) + TASK_GAP
+                        }),
+                    };
+                    task_offsets.push(task_offsets.last().unwrap() + h);
+                }
+                let content_height = if group.items.is_empty() {
+                    EMPTY_HEIGHT
+                } else {
+                    (*task_offsets.last().unwrap() - TASK_GAP).max(0.0)
+                };
+                let panel_height =
+                    GROUP_INSET + header_height + HEADER_CONTENT_GAP + content_height + GROUP_INSET;
+                self.group_task_offsets.push(task_offsets);
+                self.group_offsets
+                    .push(self.group_offsets.last().unwrap() + panel_height + GROUP_GAP);
             }
-            let content_height = if group.items.is_empty() {
-                EMPTY_HEIGHT
-            } else {
-                (*task_offsets.last().unwrap() - TASK_GAP).max(0.0)
-            };
-            let panel_height =
-                GROUP_INSET + header_height + HEADER_CONTENT_GAP + content_height + GROUP_INSET;
-            self.group_task_offsets.push(task_offsets);
-            self.group_offsets
-                .push(self.group_offsets.last().unwrap() + panel_height + GROUP_GAP);
-        }
+        });
     }
 
     fn layout_undated(&mut self, ui: &Ui, snapshot: &Snapshot, width: f32, today: Date) {
@@ -308,13 +337,25 @@ impl ListState {
         self.undated_width = width;
         self.undated_offsets.clear();
         self.undated_offsets.push(0.0);
-        for id in &self.undated {
-            let h = snapshot.store.tasks.get(id).map_or(0.0, |t| {
-                task_height(ui, t, width, today, false, true, TaskView::Sidebar) + TASK_GAP
-            });
-            self.undated_offsets
-                .push(self.undated_offsets.last().unwrap() + h);
-        }
+        let mut measurer = components::TextMeasurer::new(ui.ctx().pixels_per_point());
+        ui.fonts_mut(|fonts| {
+            for id in &self.undated {
+                let h = snapshot.store.tasks.get(id).map_or(0.0, |t| {
+                    components::task_height_with_measurer(
+                        &mut measurer,
+                        fonts,
+                        t,
+                        width,
+                        today,
+                        false,
+                        true,
+                        TaskView::Sidebar,
+                    ) + TASK_GAP
+                });
+                self.undated_offsets
+                    .push(self.undated_offsets.last().unwrap() + h);
+            }
+        });
     }
 
     fn find_main_task_top(

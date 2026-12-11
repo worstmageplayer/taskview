@@ -66,6 +66,65 @@ impl Row {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn height_with_measurer(
+        &self,
+        measurer: &mut components::TextMeasurer,
+        fonts: &mut epaint::FontsView<'_>,
+        snapshot: &Snapshot,
+        width: f32,
+        today: Date,
+        details: bool,
+        view: TaskView,
+    ) -> f32 {
+        match self {
+            Self::Event(id, display_date) => {
+                snapshot.store.events.get(id).map_or(0.0, |e| {
+                    components::event_height_with_measurer(
+                        measurer,
+                        fonts,
+                        e,
+                        width,
+                        today,
+                        view == TaskView::Sidebar && *display_date != today,
+                        details,
+                        view,
+                    )
+                }) + TASK_GAP
+            }
+            Self::Reminder(id) => {
+                snapshot.store.reminders.get(id).map_or(0.0, |r| {
+                    components::reminder_height_with_measurer(
+                        measurer,
+                        fonts,
+                        r,
+                        width,
+                        today,
+                        view == TaskView::Sidebar && r.effective_date() != today,
+                        details,
+                        view,
+                    )
+                }) + TASK_GAP
+            }
+            Self::Task(id) => {
+                snapshot.store.tasks.get(id).map_or(0.0, |t| {
+                    components::task_height_with_measurer(
+                        measurer,
+                        fonts,
+                        t,
+                        width,
+                        today,
+                        view == TaskView::Sidebar && t.due != Some(today),
+                        details,
+                        view,
+                    )
+                }) + TASK_GAP
+            }
+            Self::Heading(_) | Self::Today | Self::Undated => 45.0,
+            Self::Later => 60.0,
+        }
+    }
+
     pub(super) fn height(
         &self,
         ui: &Ui,
@@ -136,10 +195,13 @@ impl Rows {
         self.offsets.reserve(self.values.len() + 1);
         let mut y = 0.0;
         self.offsets.push(y);
-        for row in &self.values {
-            y += row.height(ui, snapshot, width, today, details, view);
-            self.offsets.push(y);
-        }
+        let mut measurer = components::TextMeasurer::new(ui.ctx().pixels_per_point());
+        ui.fonts_mut(|fonts| {
+            for row in &self.values {
+                y += row.height_with_measurer(&mut measurer, fonts, snapshot, width, today, details, view);
+                self.offsets.push(y);
+            }
+        });
     }
 }
 
