@@ -675,6 +675,7 @@ impl Worker {
                 let mut added = None;
                 let mut moved = None;
                 let mut saved_change = None;
+                let mut ensured_changed = false;
                 let undo = match &command {
                     Command::UndoRemove(token) => Some(*token),
                     _ => None,
@@ -843,13 +844,19 @@ impl Worker {
                         .and_then(|entry| entry.change.restore(&mut candidate, through, &deletions)),
                     Command::ForgetMove(_) => Ok(()),
                     Command::Toggle(id) => candidate.toggle(id),
-                    Command::Ensure(..) => candidate.ensure(next_through).map(|_| ()),
+                    Command::Ensure(..) => candidate.ensure(next_through).map(|c| {
+                        ensured_changed = c;
+                    }),
                 }
                 .and_then(|_| {
                     if toggle.is_none_or(|id| candidate.tasks[&id].occurrence.is_some()) {
-                        candidate.ensure_next(next_clock)?;
+                        ensured_changed |= candidate.ensure_next(next_clock)?;
                     }
-                    let changed = toggle.is_some() || candidate != current.store;
+                    let changed = if !mutation {
+                        ensured_changed
+                    } else {
+                        toggle.is_some() || candidate != current.store
+                    };
                     let index = if let Some(id) = toggle
                         && candidate.tasks.len() == current.store.tasks.len()
                     {

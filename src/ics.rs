@@ -4,7 +4,7 @@ use crate::model::{
 };
 use chrono::{Duration, Local, NaiveDate, NaiveDateTime};
 use icalendar::{Calendar, CalendarComponent, CalendarDateTime, Component, DatePerhapsTime, EventLike};
-use std::collections::BTreeSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -292,23 +292,19 @@ pub fn parse_ics(content: &str, file_name: String, default_color: EventColor) ->
 }
 
 pub fn count_duplicates(store: &Store, preview: &IcsPreview) -> usize {
-    let ev_uids: BTreeSet<&str> = store
-        .events
-        .values()
-        .filter_map(|e| e.ics_uid.as_deref())
-        .chain(
-            store
-                .event_series
-                .values()
-                .filter_map(|s| s.ics_uid.as_deref()),
-        )
-        .collect();
-    let task_uids: BTreeSet<&str> = store
-        .tasks
-        .values()
-        .filter_map(|t| t.ics_uid.as_deref())
-        .chain(store.series.values().filter_map(|s| s.ics_uid.as_deref()))
-        .collect();
+    let mut ev_uids: HashSet<&str> =
+        HashSet::with_capacity(store.events.len() + store.event_series.len());
+    ev_uids.extend(store.events.values().filter_map(|e| e.ics_uid.as_deref()));
+    ev_uids.extend(
+        store
+            .event_series
+            .values()
+            .filter_map(|s| s.ics_uid.as_deref()),
+    );
+    let mut task_uids: HashSet<&str> =
+        HashSet::with_capacity(store.tasks.len() + store.series.len());
+    task_uids.extend(store.tasks.values().filter_map(|t| t.ics_uid.as_deref()));
+    task_uids.extend(store.series.values().filter_map(|s| s.ics_uid.as_deref()));
     let ev_dups = preview
         .events
         .iter()
@@ -333,22 +329,6 @@ pub fn count_duplicates(store: &Store, preview: &IcsPreview) -> usize {
     ev_dups + task_dups
 }
 
-fn find_by_uid<'a, S, T>(
-    series: &'a std::collections::BTreeMap<Id, S>,
-    series_uid: impl Fn(&S) -> Option<&str>,
-    items: &'a std::collections::BTreeMap<Id, T>,
-    is_standalone_with_uid: impl Fn(&T, &str) -> bool,
-    uid: &str,
-) -> Option<(Id, bool)> {
-    if let Some((&id, _)) = series.iter().find(|(_, s)| series_uid(s) == Some(uid)) {
-        return Some((id, true));
-    }
-    items
-        .iter()
-        .find(|(_, item)| is_standalone_with_uid(item, uid))
-        .map(|(&id, _)| (id, false))
-}
-
 pub fn apply_import(
     store: &mut Store,
     preview: &IcsPreview,
@@ -358,6 +338,20 @@ pub fn apply_import(
 ) -> Result<IcsImportSummary> {
     let mut summary = IcsImportSummary::default();
     let mut overrides = Vec::new();
+    let mut event_uids: HashMap<String, (Id, bool)> =
+        HashMap::with_capacity(store.event_series.len() + store.events.len());
+    for (&id, s) in &store.event_series {
+        if let Some(uid) = s.ics_uid.as_deref() {
+            event_uids.entry(uid.to_owned()).or_insert((id, true));
+        }
+    }
+    for (&id, e) in &store.events {
+        if e.occurrence.is_none()
+            && let Some(uid) = e.ics_uid.as_deref()
+        {
+            event_uids.entry(uid.to_owned()).or_insert((id, false));
+        }
+    }
 
     for parsed in &preview.events {
         if parsed.recurrence_id.is_some() {
@@ -367,13 +361,7 @@ pub fn apply_import(
         let mut draft = parsed.draft.clone();
         draft.color = event_color;
         if let Some(uid) = draft.ics_uid.as_deref()
-            && let Some((existing_id, is_series)) = find_by_uid(
-                &store.event_series,
-                |s| s.ics_uid.as_deref(),
-                &store.events,
-                |e, u| e.occurrence.is_none() && e.ics_uid.as_deref() == Some(u),
-                uid,
-            )
+            && let Some((existing_id, is_series)) = event_uids.get(uid).copied()
         {
             match mode {
                 DuplicateMode::Skip => {
@@ -395,54 +383,76 @@ pub fn apply_import(
                             let _ = store.remove_event(first_occ, true);
                         }
                         store.event_series.remove(&existing_id);
-                        store.add_event(&draft)?;
+                        let new_id = store.add_event(&draft)?;
+                        event_uids.insert(uid.to_owned(), (new_id, draft.rule.is_some()));
                     } else {
                         store.edit_event(existing_id, &draft, false, through)?;
+                        if draft.rule.is_some()
+                            && let Some(&new_series_id) = store.event_series.keys().next_back()
+                        {
+                            event_uids.insert(uid.to_owned(), (new_series_id, true));
+                        }
                     }
                     summary.updated_events += 1;
                     continue;
                 }
             }
         }
-        store.add_event(&draft)?;
+        let new_id = store.add_event(&draft)?;
+        if let Some(uid) = draft.ics_uid.as_deref() {
+            event_uids.insert(uid.to_owned(), (new_id, draft.rule.is_some()));
+        }
         summary.added_events += 1;
     }
 
     store.ensure(through)?;
 
-    for ov in overrides {
-        let Some(rec_date) = ov.recurrence_id else {
-            continue;
-        };
-        let Some(uid) = ov.draft.ics_uid.as_deref() else {
-            continue;
-        };
-        if let Some(occ_id) = store
-            .events
-            .values()
-            .find(|e| {
-                e.ics_uid.as_deref() == Some(uid)
-                    && e.occurrence.as_ref().is_some_and(|o| o.original == rec_date)
-            })
-            .map(|e| e.id)
+    if !overrides.is_empty() {
+        let mut override_targets: HashMap<(String, Date), Id> = HashMap::new();
+        for e in store.events.values() {
+            if let Some(uid) = e.ics_uid.as_deref()
+                && let Some(o) = e.occurrence.as_ref()
+            {
+                override_targets
+                    .entry((uid.to_owned(), o.original))
+                    .or_insert(e.id);
+            }
+        }
+        for ov in overrides {
+            let Some(rec_date) = ov.recurrence_id else {
+                continue;
+            };
+            let Some(uid) = ov.draft.ics_uid.as_deref() else {
+                continue;
+            };
+            if let Some(occ_id) = override_targets.get(&(uid.to_owned(), rec_date)).copied() {
+                let mut draft = ov.draft.clone();
+                draft.color = event_color;
+                draft.rule = None;
+                let _ = store.edit_event(occ_id, &draft, false, through);
+            }
+        }
+    }
+
+    let mut task_uids: HashMap<String, (Id, bool)> =
+        HashMap::with_capacity(store.series.len() + store.tasks.len());
+    for (&id, s) in &store.series {
+        if let Some(uid) = s.ics_uid.as_deref() {
+            task_uids.entry(uid.to_owned()).or_insert((id, true));
+        }
+    }
+    for (&id, t) in &store.tasks {
+        if t.occurrence.is_none()
+            && let Some(uid) = t.ics_uid.as_deref()
         {
-            let mut draft = ov.draft.clone();
-            draft.color = event_color;
-            draft.rule = None;
-            let _ = store.edit_event(occ_id, &draft, false, through);
+            task_uids.entry(uid.to_owned()).or_insert((id, false));
         }
     }
 
     for parsed in &preview.tasks {
         let draft = &parsed.draft;
         if let Some(uid) = draft.ics_uid.as_deref()
-            && let Some((existing_id, is_series)) = find_by_uid(
-                &store.series,
-                |s| s.ics_uid.as_deref(),
-                &store.tasks,
-                |t, u| t.occurrence.is_none() && t.ics_uid.as_deref() == Some(u),
-                uid,
-            )
+            && let Some((existing_id, is_series)) = task_uids.get(uid).copied()
         {
             match mode {
                 DuplicateMode::Skip => {
@@ -468,10 +478,16 @@ pub fn apply_import(
                         if parsed.done && draft.rule.is_none() {
                             let _ = store.toggle(new_id);
                         }
+                        task_uids.insert(uid.to_owned(), (new_id, draft.rule.is_some()));
                     } else {
                         store.edit(existing_id, draft, false, through)?;
                         if let Some(t) = store.tasks.get_mut(&existing_id) {
                             t.done = parsed.done;
+                        }
+                        if draft.rule.is_some()
+                            && let Some(&new_series_id) = store.series.keys().next_back()
+                        {
+                            task_uids.insert(uid.to_owned(), (new_series_id, true));
                         }
                     }
                     summary.updated_tasks += 1;
@@ -482,6 +498,9 @@ pub fn apply_import(
         let new_id = store.add(draft)?;
         if parsed.done && draft.rule.is_none() {
             let _ = store.toggle(new_id);
+        }
+        if let Some(uid) = draft.ics_uid.as_deref() {
+            task_uids.insert(uid.to_owned(), (new_id, draft.rule.is_some()));
         }
         summary.added_tasks += 1;
     }
