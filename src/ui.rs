@@ -2327,13 +2327,22 @@ impl CalendarApp {
                                             ui,
                                             &count_on,
                                             &|date| {
-                                                let mut dots: Vec<Color32> = snapshot
-                                                    .index
-                                                    .event_colors_on(&snapshot.store, date)
-                                                    .into_iter()
-                                                    .map(theme::event_color)
-                                                    .collect();
-                                                if dots.len() < 3
+                                                let mut dots = [Color32::TRANSPARENT; 3];
+                                                let mut len = 0usize;
+                                                for id in snapshot.index.events_on(date) {
+                                                    if let Some(event) = snapshot.store.events.get(id)
+                                                    {
+                                                        let color = theme::event_color(event.color);
+                                                        if !dots[..len].contains(&color) {
+                                                            dots[len] = color;
+                                                            len += 1;
+                                                            if len == 3 {
+                                                                break;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if len < 3
                                                     && snapshot.index.has_active_reminders_on(
                                                         &snapshot.store,
                                                         date,
@@ -2341,9 +2350,10 @@ impl CalendarApp {
                                                         now_time,
                                                     )
                                                 {
-                                                    dots.push(ACCENT);
+                                                    dots[len] = ACCENT;
+                                                    len += 1;
                                                 }
-                                                dots
+                                                (dots, len)
                                             },
                                             &mut actions,
                                         );

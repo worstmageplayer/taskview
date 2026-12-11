@@ -271,10 +271,20 @@ impl CalendarPaint {
     pub fn capture(ctx: &Context, bounds: Rect, cards: BTreeMap<Date, Rect>) -> Self {
         let capture = ctx.data(|d| d.get_temp::<Capture>(capture_id()).unwrap_or_default());
         let mut elements = BTreeMap::new();
-        let mut tagged = std::collections::HashSet::new();
         let mut background = Vec::new();
         let mut raw = Vec::new();
         ctx.graphics(|g| {
+            let single_span = capture.spans.len() == 1;
+            let mut single_tagged = if single_span {
+                vec![false; capture.spans[0].1.len()]
+            } else {
+                Vec::new()
+            };
+            let mut multi_tagged = if single_span {
+                std::collections::HashSet::new()
+            } else {
+                std::collections::HashSet::with_capacity(capture.marks.len() * 2)
+            };
             for (key, layer, range) in &capture.marks {
                 if let Some(list) = g.get(*layer) {
                     let shapes: Vec<_> = list
@@ -283,7 +293,14 @@ impl CalendarPaint {
                         .skip(range.start)
                         .take(range.len())
                         .filter_map(|(n, s)| {
-                            tagged.insert((*layer, n));
+                            if single_span
+                                && *layer == capture.spans[0].0
+                                && capture.spans[0].1.contains(&n)
+                            {
+                                single_tagged[n - capture.spans[0].1.start] = true;
+                            } else {
+                                multi_tagged.insert((*layer, n));
+                            }
                             (!matches!(s.shape, Shape::Noop)
                                 && element_bounds(&s.shape).intersects(s.clip_rect))
                             .then(|| s.clone())
@@ -303,29 +320,30 @@ impl CalendarPaint {
                     }
                 }
             }
-            for (layer, range) in &capture.spans {
+            for (span_idx, (layer, range)) in capture.spans.iter().enumerate() {
                 if let Some(list) = g.get(*layer) {
-                    raw.extend(
-                        list.all_entries()
-                            .skip(range.start)
-                            .take(range.len())
-                            .cloned(),
-                    );
-                    background.extend(
-                        list.all_entries()
-                            .enumerate()
-                            .skip(range.start)
-                            .take(range.len())
-                            .filter(|(n, s)| {
-                                !tagged.contains(&(*layer, *n)) && !matches!(s.shape, Shape::Noop)
-                            })
-                            .map(|(_, s)| s.clone()),
-                    );
+                    raw.reserve(range.len());
+                    for (n, s) in list
+                        .all_entries()
+                        .enumerate()
+                        .skip(range.start)
+                        .take(range.len())
+                    {
+                        raw.push(s.clone());
+                        let is_tagged = if single_span && span_idx == 0 {
+                            single_tagged[n - range.start]
+                        } else {
+                            multi_tagged.contains(&(*layer, n))
+                        };
+                        if !is_tagged && !matches!(s.shape, Shape::Noop) {
+                            background.push(s.clone());
+                        }
+                    }
                 }
             }
         });
-        for (key, geometry) in capture.geometry {
-            elements.entry(key).or_insert(geometry);
+        for (key, geom) in capture.geometry {
+            elements.entry(key).or_insert(geom);
         }
         Self {
             elements,

@@ -453,7 +453,9 @@ impl CalendarApp {
                     actions.push(Action::Day(day));
                 }
                 let date_response =
-                    date_response.on_hover_text(format!("Open {}", day.format("%A, %-d %B")));
+                    date_response.on_hover_ui(move |ui| {
+                        ui.label(format!("Open {}", day.format("%A, %-d %B")));
+                    });
                 let task_y = rect.min.y + MONTH_TASK_TOP;
                 let mut child_hit = date_response.hovered();
                 let offsets = &layout.days[&day];

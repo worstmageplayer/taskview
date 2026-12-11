@@ -532,12 +532,15 @@ fn year_marker_badge_and_prepared_animation_share_exact_glyph_alignment() {
                 ui,
                 &count_on,
                 &|date| {
-                    snapshot
-                        .index
-                        .event_colors_on(&snapshot.store, date)
-                        .into_iter()
-                        .map(theme::event_color)
-                        .collect()
+                    let mut colors = [Color32::TRANSPARENT; 3];
+                    let mut count = 0;
+                    for color in snapshot.index.event_colors_on(&snapshot.store, date) {
+                        if count < 3 {
+                            colors[count] = theme::event_color(color);
+                            count += 1;
+                        }
+                    }
+                    (colors, count)
                 },
                 month(today),
                 today,

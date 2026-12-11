@@ -49,7 +49,7 @@ impl CalendarApp {
         &mut self,
         ui: &mut Ui,
         count_on: &impl Fn(Date) -> usize,
-        dot_colors_on: &impl Fn(Date) -> Vec<Color32>,
+        dot_colors_on: &impl Fn(Date) -> ([Color32; 3], usize),
         actions: &mut Vec<Action>,
     ) {
         let width = ui.available_width();
@@ -213,7 +213,7 @@ fn remap_year_offset(offset: f32, old: &[f32], new: &[f32]) -> f32 {
 fn draw_year(
     ui: &mut Ui,
     count_on: &impl Fn(Date) -> usize,
-    dot_colors_on: &impl Fn(Date) -> Vec<Color32>,
+    dot_colors_on: &impl Fn(Date) -> ([Color32; 3], usize),
     year: i32,
     today: Date,
     selected: Date,
@@ -255,7 +255,7 @@ fn draw_year(
 pub(super) fn mini_month(
     ui: &mut Ui,
     count_on: &impl Fn(Date) -> usize,
-    dot_colors_on: &impl Fn(Date) -> Vec<Color32>,
+    dot_colors_on: &impl Fn(Date) -> ([Color32; 3], usize),
     date: Date,
     today: Date,
     selected: Option<Date>,
@@ -298,24 +298,23 @@ pub(super) fn mini_month(
     for (d, marker) in year_date_markers(rect, date) {
         date_geometry(ui, d, marker, None, today);
         let count = count_on(d);
-        let dot_colors = dot_colors_on(d);
+        let (dot_colors, dot_len) = dot_colors_on(d);
         DateMarker::YEAR.paint(ui, d, marker, d == today, selected == Some(d));
-        if !dot_colors.is_empty() {
+        if dot_len > 0 {
             if count > 0 {
                 let dot_radius = 2.0;
                 let pitch = 4.8;
-                for (i, &color) in dot_colors.iter().take(3).enumerate() {
+                for (i, &color) in dot_colors[..dot_len].iter().enumerate() {
                     let dot_center =
                         pos2(marker.right() + 1.0, marker.top() + 3.0 + i as f32 * pitch);
                     ui.painter().circle_filled(dot_center, dot_radius, color);
                 }
             } else {
-                let dot_radius = if dot_colors.len() == 1 { 2.6 } else { 2.2 };
+                let dot_radius = if dot_len == 1 { 2.6 } else { 2.2 };
                 let pitch = 6.0;
-                let n = dot_colors.len().min(3);
-                let start_x = marker.center().x - (n.saturating_sub(1) as f32) * pitch * 0.5;
+                let start_x = marker.center().x - (dot_len.saturating_sub(1) as f32) * pitch * 0.5;
                 let y = marker.center().y + 14.0;
-                for (i, &color) in dot_colors.iter().take(3).enumerate() {
+                for (i, &color) in dot_colors[..dot_len].iter().enumerate() {
                     let dot_center = pos2(start_x + i as f32 * pitch, y);
                     ui.painter().circle_filled(dot_center, dot_radius, color);
                 }
@@ -330,11 +329,13 @@ pub(super) fn mini_month(
             });
             element(ui, ElementId::TaskCount(d), |ui| ui.painter().add(text));
             ui.interact(badge, ui.scope_id().with(("year_count", d)), Sense::hover())
-                .on_hover_text(format!(
-                    "{count} Unfinished Task{} · {}",
-                    if count == 1 { "" } else { "s" },
-                    d.format("%A, %-d %B")
-                ));
+                .on_hover_ui(move |ui| {
+                    ui.label(format!(
+                        "{count} Unfinished Task{} · {}",
+                        if count == 1 { "" } else { "s" },
+                        d.format("%A, %-d %B")
+                    ));
+                });
         }
     }
 }

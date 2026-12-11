@@ -566,12 +566,15 @@ impl Gallery {
                             .unwrap_or_default()
                     },
                     &|date| {
-                        snapshot
-                            .index
-                            .event_colors_on(&snapshot.store, date)
-                            .into_iter()
-                            .map(theme::event_color)
-                            .collect()
+                        let mut colors = [Color32::TRANSPARENT; 3];
+                        let mut count = 0;
+                        for color in snapshot.index.event_colors_on(&snapshot.store, date) {
+                            if count < 3 {
+                                colors[count] = theme::event_color(color);
+                                count += 1;
+                            }
+                        }
+                        (colors, count)
                     },
                     date,
                     today,
